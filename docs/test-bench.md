@@ -971,7 +971,8 @@ tests are in `plans/BACKLOG.md`, "The bench supply as the pack".
   reads it back and sets a flag (`scripts/bench_flags.py`,
   `~/.local/state/ak820pro/supply-on-pack`); while it is set, `usb_relay.py`
   refuses relay 2 on (and `all` on), for every script that switches the
-  relay through it. Set it before the pack comes out; `relay supply-on-pack
+  relay through it, and `sleep_baseline.py`'s held-handle write checks it
+  too. A flag that can't be read refuses (fail closed). Set it before the pack comes out; `relay supply-on-pack
   off` only once the pack is back in the harness.
 - **The lease's caps:** at most 4.25 V (a full pack rests at ~4.19 V) and
   about 0.3 A. The keyboard is a constant-power load (~307 mW at JD's
@@ -995,16 +996,18 @@ or `--sweep FROM:TO:STEP:HOLD` in whole millivolts, the supply's, the
 logger's and (with `--board`, the daemon paused) the keyboard's readings in
 one CSV row per sample. It refuses above 4.25 V, without supply-on-pack,
 unless relay 2 reads off, with the supply not connected or its output
-already on. It stops when the output goes off by itself (never turning it
-back on), a write fails, the link is lost, relay 2 reads on, a signal
-comes, or (`--stop-below-ma`) the supply's current and fresh logger rows
-both stay low, then runs `--after` once. Every stop sends OFF first and
-retries it for 30 s until a connected read shows the output off;
-`--leave-on` holds only after a complete plan. Its 28 tests run against a
-stand-in for `ridenctl` (`scripts/riden_step_test.py`); each of 20 safety
-rules broken in a copy fails them. Reviewed by Astra twice
-(`plans/review-codex-riden-step-2026-12-03.md`). Not yet run on the
-supply.
+already on, or while another run holds the bench's lock. It stops when the
+output goes off by itself (never turning it back on), a write fails, the
+link is lost, relay 2 reads on (switching it off first) or can't be read, a
+signal comes, or (`--stop-below-ma`) the supply's current and every logger
+row in that time stay low, then runs `--after` once. Every stop sends OFF
+before logging anything and retries it for 30 s until ridenctl confirms it
+and a read shows the output off; `--leave-on` holds only after a complete
+plan with no signal. Its 39 tests run against a stand-in for `ridenctl`
+and a fake relay (`scripts/riden_step_test.py`); 30 mutants, one per rule,
+are caught, the only survivors being one of two layers over the same case.
+Two Astra rounds (`plans/review-codex-riden-step-2026-12-03.md`). Not yet
+run on the supply.
 
 **On 11-18:** the supply was off, as it had been since 23:29 11-17 (when
 ridenboard's link dropped), and the bench note said nothing was connected

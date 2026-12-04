@@ -97,25 +97,29 @@ def switch(dev, n, on):
 
 
 def main(argv):
-    # Either order: `relay power on` reads as naturally as `relay on power`.
-    if len(argv) == 2 and argv[1] in ("on", "off", "toggle") and argv[0] not in ("on", "off", "toggle"):
-        argv = [argv[1], argv[0]]
-    if argv and argv[0] == "supply-on-pack" and len(argv) <= 2:
-        sub = argv[1] if len(argv) == 2 else "status"
+    # supply-on-pack first: the word-order swap below would turn `supply-on-pack on` into nonsense.
+    arm = False
+    if argv and argv[0] == "supply-on-pack":
+        sub = argv[1] if len(argv) == 2 else "status" if len(argv) == 1 else None
         if sub == "off":
             bench_flags.set_supply_on_pack(False)
             print("supply-on-pack off: relay 2 may be switched on again (is the pack back in the harness?)")
             return
         if sub == "status":
-            print(f"supply-on-pack {'ON' if bench_flags.supply_on_pack() else 'off'}")
+            s = bench_flags.supply_on_pack()
+            print(f"supply-on-pack {'ON' if s else 'off' if s is False else 'UNKNOWN (the flag cannot be read)'}")
             return
         if sub != "on":
             sys.exit(USAGE)
+        arm = True
+    # Either order: `relay power on` reads as naturally as `relay on power`.
+    elif len(argv) == 2 and argv[1] in ("on", "off", "toggle") and argv[0] not in ("on", "off", "toggle"):
+        argv = [argv[1], argv[0]]
     devs = hid.enumerate(VID, PID)
     if len(devs) != 1:
         sys.exit(f"expected one USB relay ({VID:04x}:{PID:04x}), found {len(devs)}")
     with hid.Device(path=devs[0]["path"]) as dev:
-        if argv[:1] == ["supply-on-pack"]:          # on: relay 2 off, read back, then the flag
+        if arm:                                     # on: relay 2 off, read back, then the flag
             state = switch(dev, 2, False)
             bench_flags.set_supply_on_pack(True)
             print(describe(state) + "\nsupply-on-pack ON: relay 2 refused on until `relay supply-on-pack off`")

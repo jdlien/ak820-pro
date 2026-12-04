@@ -29,7 +29,8 @@ import hid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import current_map as cm  # noqa: E402  (xfer, force_stage, relay_on, run, measure, ak820text)
+import current_map as cm  # noqa: E402
+import bench_flags  # noqa: E402  (xfer, force_stage, relay_on, run, measure, ak820text)
 sys.path.insert(0, os.path.join(cm.ROOT, "hostagent"))
 import ak820health as health  # noqa: E402
 
@@ -56,6 +57,9 @@ def hold_relay(dev):
 
 
 def _relay2_inproc(on):
+    why = bench_flags.relay2_on_refused(2, on)   # the Riden in the pack's place: relay 2 stays off
+    if why:
+        raise SystemExit(why)
     _dev.send_feature_report(bytes([0, 0xFF if on else 0xFD, 2, 0, 0, 0, 0, 0, 0]))
     if bool(relay_state(_dev) & 2) != on:
         raise SystemExit("relay 2's read-back does not match the command")
