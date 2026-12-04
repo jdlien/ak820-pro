@@ -969,7 +969,7 @@ tests are in `plans/BACKLOG.md`, "The bench supply as the pack".
   cut's restore, which needs external power, is tested on the pack.
   **The interlock (12-03):** `relay supply-on-pack on` switches relay 2 off,
   reads it back and sets a flag (`scripts/bench_flags.py`,
-  `~/.local/state/ak820pro/supply-on-pack`); while it is set, `usb_relay.py`
+  `/Users/Shared/ak820pro-bench/supply-on-pack`, machine-wide, whoever runs the tool); while it is set, `usb_relay.py`
   refuses relay 2 on (and `all` on), for every script that switches the
   relay through it, and `sleep_baseline.py`'s held-handle write checks it
   too. A flag that can't be read refuses (fail closed). Set it before the pack comes out; `relay supply-on-pack
@@ -1003,11 +1003,16 @@ signal comes, or (`--stop-below-ma`) the supply's current and every logger
 row in that time stay low, then runs `--after` once. Every stop sends OFF
 before logging anything and retries it for 30 s until ridenctl confirms it
 and a read shows the output off; `--leave-on` holds only after a complete
-plan with no signal. Its 39 tests run against a stand-in for `ridenctl`
-and a fake relay (`scripts/riden_step_test.py`); 30 mutants, one per rule,
-are caught, the only survivors being one of two layers over the same case.
-Two Astra rounds (`plans/review-codex-riden-step-2026-12-03.md`). Not yet
-run on the supply.
+plan with no signal. Its 49 tests run against a stand-in for `ridenctl`
+and a fake relay (`scripts/riden_step_test.py`). Three Astra rounds
+(`plans/review-codex-riden-step-2026-12-03.md`). **Run on the supply
+12-03/04** (four runs, `history/riden-*-2026120[34]/`): every stop and OFF
+as designed. ⚠️ **`--board` crashed the process** at 00:17:28 12-04: hidapi
+trapped in the worker thread when the keyboard reappeared on USB, and the
+output stayed on (11 s, until a manual `ridenctl off`). Don't use `--board`
+until its reads run in a helper process. To stop a run, signal its own
+Python process (`pgrep -f 'MacOS/Python scripts/riden_step.py'`), not the
+shell that started it.
 
 **On 11-18:** the supply was off, as it had been since 23:29 11-17 (when
 ridenboard's link dropped), and the bench note said nothing was connected

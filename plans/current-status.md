@@ -84,11 +84,10 @@ Raising the cap to 8 h (where it was before a review cut it) is JD's call:
 an edit to riden-bridge and a sudo deploy on bun. ⚠️ **ridenboard has had
 no link to the supply since 09:09 11-29** ("no reply for 31s"; `ridenctl
 status` at 20:39 12-03), and the bench note is from 11-16: the supply's
-power and Wi-Fi need a look before any lease. **The stepping script is
-written:** `scripts/riden_step.py` (12-03; docs/test-bench.md), revised
-after two Astra reviews (`plans/review-codex-riden-step-2026-12-03.md`),
-39 tests against a stand-in for `ridenctl`, its keyboard read checked on
-white, not yet run on the supply. To stand in for the pack: the red and
+power and Wi-Fi need a look before any lease. **The stepping script:**
+`scripts/riden_step.py` (12-03; docs/test-bench.md), revised after three
+Astra reviews (`plans/review-codex-riden-step-2026-12-03.md`), 49 tests,
+run on the supply 12-03/04 (`--board` owed a helper process: owed 3). To stand in for the pack: the red and
 black posts, not the green battery terminal; one plug from JD's SH lead
 kit into the harness's in-line socket, no soldering, the polarity by pin
 position. **Before the pack comes out:** `venv/bin/python

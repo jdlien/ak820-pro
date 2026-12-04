@@ -110,6 +110,31 @@ three survivors each one of two layers over one case (the two signal checks,
 and the logger-alias check behind "the output must be new"), and every pair
 removed together is caught; the control passes.
 
+## Round 3: dispositions
+
+Round 3 reviewed `e2d272f`. The fixes are in `65749e6`; its output is
+summarized here, not kept verbatim.
+
+| # | Rating | Finding | Disposition |
+|---|---|---|---|
+| 1 | P0 | The flag and the run lock lived under `$HOME`: a process with another HOME read the flag as absent and could switch relay 2 on (round 2's 7 and 13 partial) | **Fixed:** one machine-wide directory, `/Users/Shared/ak820pro-bench` (`/var/tmp/ak820pro-bench` elsewhere), whoever runs the tool; a test arms under one HOME and tries relay 2 under another |
+| 2 | P0 | An armed stepper could exit with relay 2 closed: ON at the preflight only returned 3; unreadable twice turned off the supply only; one relay-off attempt mid-run (round 2's 1 partial) | **Fixed:** with the flag set, relay 2 read ON at the preflight, ON mid-run or unreadable twice is switched off and read back, retried for 15 s, before the supply; a failure says to pull the keyboard's USB cable |
+| 3 | P1 | A full stdout pipe blocked `print(flush=True)` and so the OFF | **Fixed:** a bounded queue drained by a daemon thread; lines are dropped, never waited for; tested with a full pipe |
+| 4 | P1 | `--leave-on` committed before the HID and CSV close; a signal or a close error there returned 0 with the output on | **Fixed:** the hand-off needs a clean close and no signal seen; otherwise OFF |
+| 5 | P1 | A signal inside a blocking call went on to the relay, logger, ioreg, HID and CSV before the next checkpoint, and could map to the wrong exit | **Fixed:** a checkpoint after each blocking call, before any optional work or error mapping; tested |
+| 6 | P1 | Polling faster than the logger reset both counts at every empty poll | **Fixed:** an empty poll with a fresh last row keeps the streak; tested at exact counts |
+| 7 | P1 | Replayed, backwards or malformed rows voted for death | **Fixed:** the last accepted epoch is kept across reads; replayed, backwards and malformed rows restart the count; unfinished lines wait |
+| 8 | P1 | Freshness judged before a slow ioreg or HID read | **Fixed:** death is judged before ioreg and HID |
+| 9 | P1 | OFF could spend its budget on one call, or be resent after its acknowledgement into a new lease | **Fixed:** each call bounded by what's left; an acknowledged OFF is never resent, only polled for |
+| 10 | P1 | ON confirmed one mV or mA above the request | **Fixed:** compared exactly at the command's resolution |
+| 11 | P2 | HID isolation partial: a native crash in HID would take the power control with it | **Deferred, and it happened:** at 00:17:28 12-04 hidapi trapped in the `--board` worker thread at a USB arrival, the process died, and the output sat on at 2.25 V for 11 s until a manual OFF (`history/riden-brownout-20261204/`). **`--board` must move to a helper process before it runs again** |
+| 12 | P2 | Decimal validation rounded some inputs; `1e1000000` overflowed; a huge sweep was expanded before its bounds | **Fixed:** limits parsed from the text (at most three decimals, whole thousandths); a sweep's step count is checked before the plan is built |
+| 13 | P2 | The shutdown-order tests couldn't see the order | **Partly:** one ordered event trace for the supply and the relay, with relay-off faults injected on their own. `sleep_baseline`'s held-handle cleanup (`_relay2_inproc`) is still not exercised by the suite |
+| 14 | P2 | The death tests lost their exact counts | **Fixed:** `DeathRule`, in process, asserts the exact triggering sample, empty polls, an intervening high and recovery |
+| 15 | P2 | Error-path tests accepted the wrong outcome | **Partly:** a one-shot refusal then a clean shutdown keeps exit 2; the absent-path alias case added. The CSV failure is still tested through `Run.log()`, not through `main()` with `--leave-on` |
+
+After the fixes: 49 tests.
+
 ## Round 2, verbatim
 
 I would keep `56f8384` off the live bench. I reproduced two cases with in-memory stand-ins where the script returned exit 0 and left the output on. I also found a relay 2 write that bypasses the interlock and a parser bug that prevents the documented command from arming it.
