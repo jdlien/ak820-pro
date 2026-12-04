@@ -45,12 +45,15 @@ fonts, Help's More info). Release notes are on GitHub; the process is in
   module's slow-ACK mode
   ([`../docs/wireless.md`](../docs/wireless.md)). `cfg`: `lights_cut 0`,
   `reserve 0`, the pack full (`level 100.0 %`).
-- ⚠️ **The power mode read Lights out** at 20:42 11-26, after the flash's
-  restore set Power saver; the health counters show one power-mode write
-  since. JD hasn't said whether they switched it. If not, it's the same
-  unexplained switch as 10:12 11-14 (the archive's 11-13 block). It
-  doesn't matter on USB power; set it back with `Fn`+`B` before a test on
-  battery.
+- **The power mode** read Lights out at 20:42 11-26 (the flash's restore
+  had set Power saver) and Always on at 20:38 12-03. JD doesn't remember
+  switching it but recalls testing with the modes around then, so it is
+  taken as theirs, not a repeat of 11-14's unexplained switch (the
+  archive's 11-13 block). Set the mode JD wants with `Fn`+`B` before a
+  test on battery.
+- **The battery log** was dumped at 20:38 12-03 before the swap to the
+  Riden (`~/Documents/ak820pro-battlogs/log-20261203-203843-preriden.csv`,
+  720 entries).
 - **Keymap:** (0,13) is Play/Pause again (`0x00AE` on layers 0 and 2,
   since 19:37 11-24). JD took both of the presser's switches off white on
   11-23, so the presser can't press keys there.
@@ -121,8 +124,8 @@ relay 2 off, so the charger never pushes into the supply.
    `scripts/sandbox-6b.ps1 -Tag v0.5.0 -Wait`. Owed since v0.3.0;
    gremlin's Windows Sandbox is off, and every release since has shipped
    without it.
-4. **The power mode on white** (above): ask JD whether the Lights out was
-   theirs.
+4. **The Riden's stand-in lead:** JD is making it (12-03): one SH plug
+   from the kit, to the supply's red and black posts.
 5. **Measurements owed on v0.4.0's curve** (`plans/BACKLOG.md`,
    "Brightness after the new curve"): the knobs sweep, and the gauge
    model's gap at middling brightness (the board draws 3-5.5% more than
