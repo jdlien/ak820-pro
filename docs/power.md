@@ -66,8 +66,10 @@ not on `b2a07e0d37` before it ("Known issues", below).
   - **Full:** ~4.19 V when the charger stops.
   - **"Battery low":** 3.68 V.
   - **0%, the RGB cut:** 3.40 V. The LEDs go off; typing goes on.
-  - **The end:** about 5 h after the cut, somewhere below ~3.16 V. The board
-    cannot see below that, and the voltage it dies at is unknown.
+  - **The end:** 5-8 h after the cut, when the pack's protector opens: at
+    2.32 V on 11-23 (`docs/battery.md`, "The reserve below 0%"). The board
+    itself runs down to ~2.20-2.21 V at its input (measured on the bench
+    supply, 12-04), so the protector always ends it first.
 - **The connector:** 3 pins, 1.0 mm pitch, JST SH or compatible (+, −, and
   the cell's NTC thermistor).
 - **The charger:** an ASC4056, a TP4056-class linear charger

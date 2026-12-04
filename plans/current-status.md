@@ -1,6 +1,6 @@
 # Current status
 
-Updated 2026-11-26, at v0.5.0. Written to be read cold. The day-by-day log
+Updated 2026-12-04 (v0.5.0; the bench supply's first sessions). Written to be read cold. The day-by-day log
 this file used to carry, from the September crash hunt to the v0.5.0
 release, is in
 [`../history/current-status-to-20261126.md`](../history/current-status-to-20261126.md);
@@ -55,12 +55,13 @@ fonts, Help's More info). Release notes are on GitHub; the process is in
   Riden (`~/Documents/ak820pro-battlogs/log-20261203-203843-preriden.csv`,
   720 entries).
 - **Keymap:** (0,13) is Play/Pause again (`0x00AE` on layers 0 and 2,
-  since 19:37 11-24). JD took both of the presser's switches off white on
-  11-23, so the presser can't press keys there.
-- **Power:** relay 2 on (the board on the bench's 5 V); the data line off;
-  the daemon running (now playing and the clock over Bluetooth, the
-  lock-light channel).
-- **The pack:** charged. The recharge from empty ran from 21:47:46 11-23
+  since 19:37 11-24). ⚠️ **F19 there since 22:16 12-03** for the presser:
+  JD plugged (0,13)'s switch back onto the QT Py's A1 on 12-03.
+- **Power, since 12-03 (owed 1 below):** the pack is out and the bench
+  supply stands in for it, its output off since 00:21 12-04, so **white is
+  dead until the pack goes back**; relay 2 off and held off
+  (`supply-on-pack`); the data line off; the daemon running.
+- **The pack** (out of the harness since 12-03): charged. The recharge from empty ran from 21:47:46 11-23
   to 10:17:18 11-24 (the last row under -5 mA): **4,103.7 mAh in over 12 h
   30 min**, 17 mAh more than the drain took out. FULL's reference for a
   new drain: `charge_mah` **-3864.725** at 10:17:18 11-24, so mAh since
@@ -98,45 +99,42 @@ dumped at 20:38 12-03 for the swap.
 
 ## Owed, in order
 
-1. **The reserve's last stage on the board.** The simulator covers
-   `battery.c`'s and `power.c`'s decisions (264 cases) but not `sleep.c`,
-   the real menu or the alert's timing on the screen, so those have never
-   run: "Charge now" after a key, a knob and a keep-alive wake, and the
-   30 s sleep in each mode. JD released without it. If something is wrong
-   there, it only shows in the last hours of a charge. Two ways to run it
-   (`docs/battery.md`, "The reserve's last stage"):
-   - **With the pack (no hardware change, about an hour of awake use).**
-     ⚠️ **Not on a full pack:** the firmware ignores the cut while the
-     estimate sits at its top clamp (>= 4036 mV), whatever the threshold
-     (Astra, 11-26). So first run on battery until `ak820battery.py`'s
-     `pack` line shows a number, not `>=4036`. Then `Fn`+`B` to Power
-     saver; relay 2 off and the data line off (a live data bus holds sleep
-     off); `ak820battery.py cfg 3680 <the estimate + 100>` (RAM only); the
-     hour starts when `lights_cut` reads 1, ~30 s later. JD types until the
-     board has been awake an hour, longer by the clock, since sleep
-     doesn't count. Then check: dark, asleep ~30 s after the last key,
-     "Charge now" lit 4 s at each key or knob wake; after a keep-alive
-     wake, at the first key. Afterwards `cfg 3680 3400` and relay 2 on
-     (~5 s of cable lifts the cut and the stage).
-   - **With the Riden (faster, and tests one more thing):** the supply at
-     ~3.2 V in place of the pack. The estimate falls under 3225 mV in
-     ~2-2.5 min (a trimmed mean of 64 reports) and the stage starts 30 s
-     after that, which also tests the voltage rule on hardware (so far
-     only in the simulator, on 11-23's readings). Best done inside test 2
-     below, with the same setup; the data line off here too.
-2. **The bench supply's tests** (`plans/BACKLOG.md`, "The bench supply as
-   the pack"; tasks 22-26 in `.taskmaster/tasks/tasks.json`). Unblocked
-   since the drain ended. Test 2 (Battery low and the RGB cut on demand)
-   takes the reserve's voltage rule too. Test 3 (where the keyboard dies)
-   starts at 2.40 V, because the board still ran at 2.32 V on 11-23. Test
-   5 (the charge measured from the USB end) waits for a charge. Each needs
-   JD's lease and the plug swap.
-3. **The clean-Windows install of the release zip:**
+1. **Put the bench back (JD's hands first).** Since 12-03 the bench
+   supply stands in for white's pack (JD's SH lead with Y-clips, the output
+   off since 00:21 12-04, so white is dead), relay 2 off and held off by
+   `relay supply-on-pack`. To restore: JD plugs the pack back into the
+   harness; then `usb_relay.py supply-on-pack off`, relay 2 on, and (0,13)
+   back to Play/Pause (`0x006E` F19 → `0x00AE` on layers 0 and 2; it was
+   set to F19 for the QT Py's presses at 22:16 12-03).
+2. **The reserve's last stage on the board: done but for two paths**
+   (12-03/04; `docs/battery.md`, "The reserve's last stage";
+   `history/riden-test2-20261203/`, `riden-timer-20261203/`,
+   `riden-brownout-20261204/`). All three triggers fired (the voltage
+   rule, the one-hour timer to the second, the zero rule); dark and asleep
+   in Always on; a key wake shows "Charge now" and sleeps 30 s later; the
+   keep-alive's passive wake stays dark. Not reached: "Charge now" at the
+   first input after a passive wake, and the knob's wake (a hand). **To
+   look at:** a wake 3 s into a sleep at 22:26:14 12-03 that lit the screen
+   as a key's would (JD asked whether a hand touched the keyboard; if not,
+   the stray-wake IRQ taken as a key's), and a first sleep ~65 s after the
+   data line dropped (once; 14 s the next time).
+3. **The bench supply's tests** (`plans/BACKLOG.md`, "The bench supply as
+   the pack"). 2 and 3 run (12-03/04): **the board stops at ~2.20-2.21 V at
+   its input and boots by itself at 2.30 V**. Open: test 1 (calibration,
+   two leases), 2's dwell timing and the ladder below 15% in Balanced, 3 at
+   2 min steps, 4 (the analyser), 5 (the charge from the USB end).
+   **Before `--board` runs again:** its HID reads must move to a helper
+   process (the worker thread crashed hidapi at a USB arrival, 00:17:28
+   12-04, and the output sat on for 11 s until a manual OFF). Signal the
+   script's own Python process to stop a run, not its shell (12-03's first
+   SIGTERM killed the shell and left the run going). ⚠️ The logger's
+   INA228 can come up mis-set after a QT Py restart: on 12-03 it read
+   0.24 of the true current until `code.py` restarted (22:27:13); compare
+   it with the supply before trusting its current.
+4. **The clean-Windows install of the release zip:**
    `scripts/sandbox-6b.ps1 -Tag v0.5.0 -Wait`. Owed since v0.3.0;
    gremlin's Windows Sandbox is off, and every release since has shipped
    without it.
-4. **The Riden's stand-in lead:** JD is making it (12-03): one SH plug
-   from the kit, to the supply's red and black posts.
 5. **Measurements owed on v0.4.0's curve** (`plans/BACKLOG.md`,
    "Brightness after the new curve"): the knobs sweep, and the gauge
    model's gap at middling brightness (the board draws 3-5.5% more than

@@ -746,8 +746,13 @@ the cut**, JD typing on and off in Power saver (`history/current-status-to-20261
 66.7 mA, then the current fell to nothing in one second, the terminals
 collapsed to ~0 in 8 s and the MAX17048 lost power, with no cycling after.
 **The board was still running at 2.32 V**, so the regulator holds below
-that and the protector, not a brownout, is what stops the board (at least
-at ~67 mA; the Riden's test 3 finds the board's own floor).
+that and the protector, not a brownout, is what stops the board. **The
+board's own floor, measured on the bench supply (12-04): ~2.20-2.21 V at
+its input**, awake at ~57 mA: it ran at 2.237 V at the supply's terminals
+and stopped at 2.218, cleanly, into a steady ~2 mA in reset with no reboot
+loop; from cold it stays off at 2.20-2.25 V and boots by itself at 2.30 V
+(`history/riden-brownout-20261204/`). The protector's 2.32 V is ~0.1 V
+above it.
 
 ⚠️ **Near empty `5C` flattens above 0, and reads high.** The calibration's
 "within ~10 mV of a meter" holds from 4.01 to ~3.22 V only. On 11-23 the
@@ -811,22 +816,27 @@ prints `reserve`).
 `power.c` and covers their decisions (264 cases in all), with regression
 cases for the review fixes in those two files, each failing without its fix.
 Three Astra reviews (`plans/review-codex-low-reserve-2026-11-23.md`).
-⚠️ **Not yet run on a board:** the simulator calls `power_woke()`
-directly, paints alerts at once and stands a flag in for the menu, so the
-wake paths in `sleep.c`, the real menu and the alert's visible timing have
-never run. Two ways to run them:
+**On the board (12-03/04, the bench supply in the pack's place, Always
+on):** all three triggers fired: **the voltage rule** at 3.18 V
+(`history/riden-test2-20261203/`), **the one-hour timer** at 3.35 V, 60 min
+6 s after the cut with the estimate 100 mV above the voltage rule
+(`history/riden-timer-20261203/`), and **the zero rule** at 2.38-2.40 V
+(`history/riden-brownout-20261204/`). Dark and asleep in Always on; a key
+wake shows "Charge now" at once (JD saw it) and the sleep follows 30-37 s
+after the key; the keep-alive's passive wake (25 min 43 s into a sleep,
+~3 s awake) leaves the screen dark. Not reached: "Charge now" at the first
+input after a passive wake (the keep-alive's 3 s is too short to aim a key
+at), and the knob's wake. **Two oddities:** the first sleep after the data
+line dropped came after ~65 s, not ≤30 (the overnight run's came in 14 s);
+and a wake 3 s into a sleep (22:26:14 12-03) lit the screen as a key's
+would, its source not established.
 
-- **With the pack:** the cut is ignored while the estimate sits at its top
-  clamp (>= 4036 mV, `c5_top()`), whatever the threshold, so a full pack
-  won't do. Use the pack once its estimate reads under the clamp
-  (`ak820battery.py`'s `pack` line shows a number, not `>=4036`); raise the
-  cut above it over `HC_BATTCFG` op 1 (`ak820battery.py cfg 3680 <mV>`, RAM
-  only); start the hour when `lights_cut` reads 1. Relay 2 off, and the USB
-  data line off too: a live data bus holds sleep off.
-- **With the Riden at ~3.2 V** in place of the pack: the stage starts 30 s
-  after the estimate falls under 3225 mV, ~2.5-3 min after the step, and
-  this tests the voltage rule on hardware as well. The data line off here
-  too.
+**Running it again on the pack** needs a pack under the top clamp: the cut
+is ignored while the estimate sits at >= 4036 mV (`c5_top()`), whatever the
+threshold. Raise the cut above the estimate over `HC_BATTCFG` op 1
+(`ak820battery.py cfg 3680 <mV>`, RAM only), start the hour at
+`lights_cut` 1, relay 2 off and the data line off (a live bus holds sleep
+off). On the bench supply: `scripts/riden_step.py` (`docs/test-bench.md`).
 
 ### Internal-flash writes: the blink, and how few are left
 

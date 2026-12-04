@@ -41,7 +41,7 @@ warning is wanted.
 **Wait for:** the `warned` read at the cut, to know whether it fired. Then
 JD's call; any of these can ride along with a later firmware change.
 
-## The bench supply as the pack: tests that no longer need a drain (2026-11-18) -- planned; unblocked since the drain ended on 11-23
+## The bench supply as the pack: tests that no longer need a drain (2026-11-18) -- tests 2 and 3 run 12-03/04; 1, 4 and 5 open
 
 The bench's Riden RD6006P ([docs/test-bench.md](../docs/test-bench.md),
 "The bench supply") can stand in for the pack at any voltage, for as long
@@ -49,6 +49,17 @@ as a test wants, with the logger still measuring. Each test below is a lease
 of up to 2 h that JD grants on the supply's page. The wiring is one
 hands-on step: the supply's plug goes into the harness's in-line socket,
 with relay 2 off. None of these runs during the drain.
+
+**Run 12-03/04** (`history/riden-test2-20261203/`, `riden-timer-20261203/`,
+`riden-brownout-20261204/`): test 2's warning and cut, and the reserve's
+last stage by all three of its triggers; test 3 in a short form (45 s
+steps): **the board stops at ~2.20-2.21 V at its input, cleanly, and boots
+by itself at 2.30 V**. Left of 2 and 3: the threshold-dwell timing (2, the
+2/5/10 mV holds) and the ladder below 15% in Balanced (2); test 3 at 2 min
+steps with `--board` once that runs in a helper process (the worker
+thread crashed hidapi at a USB arrival, 00:17:28 12-04). The wiring held:
+`relay supply-on-pack` (12-03) keeps relay 2 off while the supply is on
+the harness.
 
 1. **Calibrate the voltage readings (two leases).** Step from 4.10 V down
    to 3.10 V. Read the reference at the harness: the meter, then the

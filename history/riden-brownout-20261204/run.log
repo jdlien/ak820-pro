@@ -1,0 +1,165 @@
+riden_step: 22 step(s), 16.8 min; logging to history/riden-brownout-20261204/step.csv
+  2026-12-04 00:03:59  step 0  set 3.700  sup 3.699 V 74.8 mA  logger 3653.750 mV 75.240 mA  est  cut 0 res 0  [step]
+  2026-12-04 00:04:03  step 0  set 3.700  sup 3.699 V 75.2 mA  logger 3670.000 mV 75.650 mA  est  cut 0 res 0
+  2026-12-04 00:04:08  step 0  set 3.700  sup 3.699 V 75.3 mA  logger 3662.500 mV 75.660 mA  est  cut 0 res 0
+  2026-12-04 00:04:11  step 0  set 3.700  sup 3.699 V 75.2 mA  logger 3661.250 mV 75.435 mA  est  cut 0 res 0
+  2026-12-04 00:04:14  step 0  set 3.700  sup 3.699 V 75.2 mA  logger 3666.250 mV 75.565 mA  est  cut 0 res 0
+  2026-12-04 00:04:17  step 0  set 3.700  sup 3.699 V 75.2 mA  logger 3661.250 mV 75.500 mA  est  cut 0 res 0
+  2026-12-04 00:04:21  step 0  set 3.700  sup 3.699 V 75.0 mA  logger 3663.750 mV 75.360 mA  est  cut 0 res 0
+  2026-12-04 00:04:25  step 0  set 3.700  sup 3.699 V 52.4 mA  logger 3677.500 mV 52.630 mA  est 3644 cut 0 res 0
+  2026-12-04 00:04:29  step 0  set 3.700  sup 3.699 V 52.3 mA  logger 3676.250 mV 52.590 mA  est 3644 cut 0 res 0
+  2026-12-04 00:04:32  step 0  set 3.700  sup 3.699 V 52.3 mA  logger 3678.750 mV 52.570 mA  est 3644 cut 0 res 0
+  2026-12-04 00:04:35  step 0  set 3.700  sup 3.699 V 52.3 mA  logger 3673.750 mV 52.665 mA  est 3645 cut 0 res 0
+  2026-12-04 00:04:39  step 0  set 3.700  sup 3.699 V 52.4 mA  logger 3670.000 mV 52.615 mA  est 3645 cut 0 res 0
+  2026-12-04 00:04:42  step 0  set 3.700  sup 3.699 V 52.3 mA  logger 3676.250 mV 52.675 mA  est 3647 cut 0 res 0
+  2026-12-04 00:04:45  step 0  set 3.700  sup 3.699 V 52.2 mA  logger 3673.750 mV 52.560 mA  est 3649 cut 0 res 0
+  2026-12-04 00:04:48  step 0  set 3.700  sup 3.699 V 52.2 mA  logger 3672.500 mV 52.435 mA  est 3649 cut 0 res 0
+  2026-12-04 00:04:51  step 0  set 3.700  sup 3.699 V 52.2 mA  logger 3671.250 mV 52.625 mA  est 3651 cut 0 res 0
+  2026-12-04 00:04:55  step 0  set 3.700  sup 3.699 V 52.2 mA  logger 3675.000 mV 52.755 mA  est 3652 cut 0 res 0
+  2026-12-04 00:04:58  step 0  set 3.700  sup 3.699 V 51.5 mA  logger 3671.250 mV 52.585 mA  est 3652 cut 0 res 0
+  2026-12-04 00:04:59  step 0  set 3.700  sup 3.699 V 47.1 mA  logger 3678.750 mV 47.455 mA  est 3653 cut 0 res 0
+  2026-12-04 00:05:02  step 1  set 2.400  sup 2.398 V 77.5 mA  logger 2361.250 mV 77.790 mA  est 3653 cut 0 res 0  [step]
+  2026-12-04 00:05:05  step 1  set 2.400  sup 2.399 V 77.3 mA  logger 2360.000 mV 77.720 mA  est 3651 cut 0 res 0
+  2026-12-04 00:05:08  step 1  set 2.400  sup 2.399 V 77.4 mA  logger 2362.500 mV 77.750 mA  est 3651 cut 0 res 0
+  2026-12-04 00:05:12  step 1  set 2.400  sup 2.398 V 77.5 mA  logger 2362.500 mV 77.770 mA  est 3642 cut 0 res 0
+  2026-12-04 00:05:15  step 1  set 2.400  sup 2.398 V 77.4 mA  logger 2361.250 mV 77.655 mA  est 3620 cut 0 res 0
+  2026-12-04 00:05:18  step 1  set 2.400  sup 2.398 V 77.4 mA  logger 2362.500 mV 77.655 mA  est 3620 cut 0 res 0
+  2026-12-04 00:05:21  step 1  set 2.400  sup 2.398 V 77.5 mA  logger 2360.000 mV 77.860 mA  est 3616 cut 0 res 0
+  2026-12-04 00:05:25  step 1  set 2.400  sup 2.398 V 77.5 mA  logger 2360.000 mV 77.775 mA  est 3585 cut 0 res 0
+  2026-12-04 00:05:30  step 1  set 2.400  sup 2.398 V 77.5 mA  logger 2362.500 mV 77.800 mA  est 3556 cut 0 res 0
+  2026-12-04 00:05:33  step 1  set 2.400  sup 2.398 V 77.3 mA  logger 2361.250 mV 77.660 mA  est 3556 cut 0 res 0
+  2026-12-04 00:05:36  step 1  set 2.400  sup 2.398 V 69.9 mA  logger 2365.000 mV 70.285 mA  est 3529 cut 1 res 1
+  2026-12-04 00:05:39  step 1  set 2.400  sup 2.398 V 52.0 mA  logger 2371.250 mV 51.460 mA  est 3506 cut 1 res 1
+  2026-12-04 00:05:43  step 1  set 2.400  sup 2.398 V 52.0 mA  logger 2332.500 mV 52.225 mA  est 3506 cut 1 res 1
+  2026-12-04 00:05:47  step 1  set 2.400  sup 2.398 V 52.0 mA  logger 2332.500 mV 52.355 mA  est 3486 cut 1 res 1
+  2026-12-04 00:05:47  step 2  set 2.380  sup 2.385 V 52.6 mA  logger 2311.250 mV 52.380 mA  est 3486 cut 1 res 1  [step]
+  2026-12-04 00:05:51  step 2  set 2.380  sup 2.378 V 52.5 mA  logger 2308.750 mV 52.900 mA  est 3468 cut 1 res 1
+  2026-12-04 00:05:54  step 2  set 2.380  sup 2.378 V 52.5 mA  logger 2308.750 mV 52.805 mA  est 3452 cut 1 res 1
+  2026-12-04 00:05:57  step 2  set 2.380  sup 2.378 V 52.6 mA  logger 2310.000 mV 52.860 mA  est 3452 cut 1 res 1
+  2026-12-04 00:06:02  step 2  set 2.380  sup 2.378 V 52.5 mA  logger 2311.250 mV 52.945 mA  est 3440 cut 1 res 1
+  2026-12-04 00:06:06  step 2  set 2.380  sup 2.378 V 52.6 mA  logger 2308.750 mV 52.815 mA  est 3425 cut 1 res 1
+  2026-12-04 00:06:09  step 2  set 2.380  sup 2.378 V 52.6 mA  logger 2308.750 mV 52.945 mA  est 3412 cut 1 res 1
+  2026-12-04 00:06:12  step 2  set 2.380  sup 2.378 V 52.6 mA  logger 2308.750 mV 52.805 mA  est 3412 cut 1 res 1
+  2026-12-04 00:06:16  step 2  set 2.380  sup 2.378 V 52.6 mA  logger 2311.250 mV 52.830 mA  est 3400 cut 1 res 1
+  2026-12-04 00:06:20  step 2  set 2.380  sup 2.378 V 52.5 mA  logger 2311.250 mV 52.075 mA  est 3389 cut 1 res 1
+  2026-12-04 00:06:23  step 2  set 2.380  sup 2.378 V 52.5 mA  logger 2308.750 mV 52.940 mA  est 3389 cut 1 res 1
+  2026-12-04 00:06:26  step 2  set 2.380  sup 2.378 V 52.6 mA  logger 2312.500 mV 52.905 mA  est 3379 cut 1 res 1
+  2026-12-04 00:06:29  step 2  set 2.380  sup 2.378 V 52.5 mA  logger 2310.000 mV 52.835 mA  est 3370 cut 1 res 1
+  2026-12-04 00:06:32  step 2  set 2.380  sup 2.378 V 52.6 mA  logger 2310.000 mV 52.910 mA  est 3370 cut 1 res 1
+  2026-12-04 00:06:33  step 3  set 2.360  sup 2.361 V 53.0 mA  logger 2291.250 mV 53.390 mA  est 3370 cut 1 res 1  [step]
+  2026-12-04 00:06:37  step 3  set 2.360  sup 2.358 V 52.9 mA  logger 2288.750 mV 53.450 mA  est 3362 cut 1 res 1
+  2026-12-04 00:06:40  step 3  set 2.360  sup 2.358 V 53.1 mA  logger 2290.000 mV 53.295 mA  est 3350 cut 1 res 1
+  2026-12-04 00:06:44  step 3  set 2.360  sup 2.358 V 52.9 mA  logger 2290.000 mV 53.390 mA  est 3342 cut 1 res 1
+  2026-12-04 00:06:47  step 3  set 2.360  sup 2.358 V 53.1 mA  logger 2290.000 mV 53.400 mA  est 3342 cut 1 res 1
+  2026-12-04 00:06:51  step 3  set 2.360  sup 2.358 V 53.0 mA  logger 2291.250 mV 53.420 mA  est 3335 cut 1 res 1
+  2026-12-04 00:06:55  step 3  set 2.360  sup 2.358 V 53.0 mA  logger 2290.000 mV 53.410 mA  est 3329 cut 1 res 1
+  2026-12-04 00:06:59  step 3  set 2.360  sup 2.358 V 53.1 mA  logger 2290.000 mV 53.365 mA  est 3323 cut 1 res 1
+  2026-12-04 00:07:02  step 3  set 2.360  sup 2.358 V 53.0 mA  logger 2291.250 mV 53.410 mA  est 3323 cut 1 res 1
+  2026-12-04 00:07:05  step 3  set 2.360  sup 2.358 V 53.1 mA  logger 2291.250 mV 53.430 mA  est 3317 cut 1 res 1
+  2026-12-04 00:07:09  step 3  set 2.360  sup 2.358 V 53.1 mA  logger 2290.000 mV 53.410 mA  est 3312 cut 1 res 1
+  2026-12-04 00:07:13  step 3  set 2.360  sup 2.358 V 53.1 mA  logger 2291.250 mV 53.420 mA  est 3312 cut 1 res 1
+  2026-12-04 00:07:16  step 3  set 2.360  sup 2.358 V 53.0 mA  logger 2291.250 mV 53.390 mA  est 3307 cut 1 res 1
+  2026-12-04 00:07:18  step 3  set 2.360  sup 2.358 V 53.1 mA  logger 2290.000 mV 53.355 mA  est 3307 cut 1 res 1
+  2026-12-04 00:07:18  step 4  set 2.340  sup 2.344 V 53.6 mA  logger 2273.750 mV 53.835 mA  est 3295 cut 1 res 1  [step]
+  2026-12-04 00:07:22  step 4  set 2.340  sup 2.337 V 53.7 mA  logger 2270.000 mV 54.035 mA  est 3295 cut 1 res 1
+  2026-12-04 00:07:25  step 4  set 2.340  sup 2.338 V 53.6 mA  logger 2270.000 mV 53.975 mA  est 3291 cut 1 res 1
+  2026-12-04 00:07:29  step 4  set 2.340  sup 2.337 V 53.5 mA  logger 2268.750 mV 53.950 mA  est 3291 cut 1 res 1
+  2026-12-04 00:07:32  step 4  set 2.340  sup 2.338 V 53.7 mA  logger 2270.000 mV 53.965 mA  est 3287 cut 1 res 1
+  2026-12-04 00:07:36  step 4  set 2.340  sup 2.337 V 53.6 mA  logger 2270.000 mV 54.025 mA  est 3283 cut 1 res 1
+  2026-12-04 00:07:39  step 4  set 2.340  sup 2.337 V 53.6 mA  logger 2268.750 mV 53.950 mA  est 3279 cut 1 res 1
+  2026-12-04 00:07:43  step 4  set 2.340  sup 2.337 V 53.6 mA  logger 2270.000 mV 53.900 mA  est 3279 cut 1 res 1
+  2026-12-04 00:07:46  step 4  set 2.340  sup 2.338 V 53.7 mA  logger 2270.000 mV 53.980 mA  est 3276 cut 1 res 1
+  2026-12-04 00:07:50  step 4  set 2.340  sup 2.337 V 53.6 mA  logger 2271.250 mV 53.990 mA  est 3273 cut 1 res 1
+  2026-12-04 00:07:54  step 4  set 2.340  sup 2.338 V 53.6 mA  logger 2272.500 mV 53.865 mA  est 3270 cut 1 res 1
+  2026-12-04 00:07:58  step 4  set 2.340  sup 2.338 V 53.6 mA  logger 2268.750 mV 53.900 mA  est 3259 cut 1 res 1
+  2026-12-04 00:08:02  step 4  set 2.340  sup 2.337 V 53.5 mA  logger 2267.500 mV 53.910 mA  est 3259 cut 1 res 1
+  2026-12-04 00:08:04  step 5  set 2.320  sup 2.328 V 54.1 mA  logger 2251.250 mV 54.350 mA  est 3257 cut 1 res 1  [step]
+  2026-12-04 00:08:08  step 5  set 2.320  sup 2.318 V 54.1 mA  logger 2248.750 mV 54.525 mA  est 3257 cut 1 res 1
+  2026-12-04 00:08:12  step 5  set 2.320  sup 2.318 V 54.2 mA  logger 2248.750 mV 54.460 mA  est 3254 cut 1 res 1
+  2026-12-04 00:08:15  step 5  set 2.320  sup 2.318 V 54.1 mA  logger 2248.750 mV 54.575 mA  est 3252 cut 1 res 1
+  2026-12-04 00:08:19  step 5  set 2.320  sup 2.318 V 54.2 mA  logger 2250.000 mV 54.565 mA  est 3249 cut 1 res 1
+  2026-12-04 00:08:23  step 5  set 2.320  sup 2.318 V 54.2 mA  logger 2248.750 mV 54.440 mA  est 3249 cut 1 res 1
+  2026-12-04 00:08:27  step 5  set 2.320  sup 2.318 V 54.3 mA  logger 2250.000 mV 54.440 mA  est 3247 cut 1 res 1
+  2026-12-04 00:08:30  step 5  set 2.320  sup 2.318 V 54.2 mA  logger 2251.250 mV 54.490 mA  est 3245 cut 1 res 1
+  2026-12-04 00:08:34  step 5  set 2.320  sup 2.318 V 54.1 mA  logger 2250.000 mV 54.535 mA  est 3243 cut 1 res 1
+  2026-12-04 00:08:37  step 5  set 2.320  sup 2.318 V 54.1 mA  logger 2250.000 mV 54.480 mA  est 3243 cut 1 res 1
+  2026-12-04 00:08:41  step 5  set 2.320  sup 2.318 V 54.2 mA  logger 2252.500 mV 54.565 mA  est 3233 cut 1 res 1
+  2026-12-04 00:08:45  step 5  set 2.320  sup 2.318 V 54.1 mA  logger 2248.750 mV 54.470 mA  est 3232 cut 1 res 1
+  2026-12-04 00:08:48  step 5  set 2.320  sup 2.318 V 54.2 mA  logger 2250.000 mV 54.440 mA  est 3230 cut 1 res 1
+  2026-12-04 00:08:49  step 6  set 2.300  sup 2.308 V 54.7 mA  logger 2230.000 mV 54.965 mA  est 3230 cut 1 res 1  [step]
+  2026-12-04 00:08:53  step 6  set 2.300  sup 2.298 V 54.8 mA  logger 2227.500 mV 55.080 mA  est 3230 cut 1 res 1
+  2026-12-04 00:08:57  step 6  set 2.300  sup 2.298 V 54.6 mA  logger 2227.500 mV 55.070 mA  est 3229 cut 1 res 1
+  2026-12-04 00:09:02  step 6  set 2.300  sup 2.298 V 54.6 mA  logger 2228.750 mV 55.100 mA  est 3227 cut 1 res 1
+  2026-12-04 00:09:06  step 6  set 2.300  sup 2.298 V 54.7 mA  logger 2230.000 mV 55.130 mA  est 3226 cut 1 res 1
+  2026-12-04 00:09:11  step 6  set 2.300  sup 2.298 V 54.8 mA  logger 2230.000 mV 55.080 mA  est 3224 cut 1 res 1
+  2026-12-04 00:09:15  step 6  set 2.300  sup 2.298 V 54.7 mA  logger 2231.250 mV 55.185 mA  est 3223 cut 1 res 1
+  2026-12-04 00:09:19  step 6  set 2.300  sup 2.298 V 54.8 mA  logger 2230.000 mV 55.100 mA  est 3214 cut 1 res 1
+  2026-12-04 00:09:23  step 6  set 2.300  sup 2.298 V 54.7 mA  logger 2232.500 mV 55.145 mA  est 3214 cut 1 res 1
+  2026-12-04 00:09:26  step 6  set 2.300  sup 2.298 V 54.8 mA  logger 2231.250 mV 55.180 mA  est 3204 cut 1 res 1
+  2026-12-04 00:09:29  step 6  set 2.300  sup 2.298 V 54.7 mA  logger 2228.750 mV 55.705 mA  est 3194 cut 1 res 1
+  2026-12-04 00:09:32  step 6  set 2.300  sup 2.298 V 54.7 mA  logger 2228.750 mV 55.045 mA  est 3194 cut 1 res 1
+  2026-12-04 00:09:34  step 6  set 2.300  sup 2.298 V 54.8 mA  logger 2230.000 mV 54.985 mA  est 3184 cut 1 res 1
+  2026-12-04 00:09:35  step 7  set 2.280  sup 2.285 V 55.2 mA  logger 2208.750 mV 55.085 mA  est 3184 cut 1 res 1  [step]
+  2026-12-04 00:09:39  step 7  set 2.280  sup 2.278 V 55.2 mA  logger 2210.000 mV 55.730 mA  est 3184 cut 1 res 1
+  2026-12-04 00:09:42  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2208.750 mV 55.795 mA  est 3174 cut 1 res 1
+  2026-12-04 00:09:45  step 7  set 2.280  sup 2.278 V 55.2 mA  logger 2207.500 mV 55.805 mA  est 3166 cut 1 res 1
+  2026-12-04 00:09:49  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2206.250 mV 55.775 mA  est 3162 cut 1 res 1
+  2026-12-04 00:09:53  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2210.000 mV 55.695 mA  est 3162 cut 1 res 1
+  2026-12-04 00:09:57  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2210.000 mV 55.705 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:00  step 7  set 2.280  sup 2.278 V 55.3 mA  logger 2207.500 mV 55.615 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:03  step 7  set 2.280  sup 2.278 V 55.3 mA  logger 2211.250 mV 55.685 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:07  step 7  set 2.280  sup 2.278 V 55.5 mA  logger 2207.500 mV 55.790 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:11  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2208.750 mV 55.730 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:14  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2208.750 mV 55.575 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:18  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2208.750 mV 55.675 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:20  step 7  set 2.280  sup 2.278 V 55.4 mA  logger 2208.750 mV 55.720 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:21  step 8  set 2.260  sup 2.268 V 56.0 mA  logger 2188.750 mV 56.390 mA  est 3161 cut 1 res 1  [step]
+  2026-12-04 00:10:25  step 8  set 2.260  sup 2.258 V 56.0 mA  logger 2191.250 mV 56.395 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:29  step 8  set 2.260  sup 2.258 V 56.0 mA  logger 2188.750 mV 56.370 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:32  step 8  set 2.260  sup 2.258 V 56.0 mA  logger 2188.750 mV 56.210 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:36  step 8  set 2.260  sup 2.258 V 56.1 mA  logger 2187.500 mV 56.480 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:39  step 8  set 2.260  sup 2.258 V 56.1 mA  logger 2188.750 mV 56.275 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:43  step 8  set 2.260  sup 2.258 V 56.0 mA  logger 2187.500 mV 56.385 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:48  step 8  set 2.260  sup 2.258 V 56.1 mA  logger 2188.750 mV 56.405 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:51  step 8  set 2.260  sup 2.258 V 56.0 mA  logger 2187.500 mV 56.415 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:55  step 8  set 2.260  sup 2.258 V 56.1 mA  logger 2187.500 mV 56.480 mA  est 3161 cut 1 res 1
+  2026-12-04 00:10:58  step 8  set 2.260  sup 2.258 V 56.1 mA  logger 2188.750 mV 56.425 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:02  step 8  set 2.260  sup 2.258 V 56.0 mA  logger 2188.750 mV 56.350 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:06  step 8  set 2.260  sup 2.258 V 56.1 mA  logger 2190.000 mV 56.405 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:07  step 9  set 2.240  sup 2.244 V 56.6 mA  logger 2166.250 mV 57.130 mA  est 3161 cut 1 res 1  [step]
+  2026-12-04 00:11:11  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2166.250 mV 57.100 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:15  step 9  set 2.240  sup 2.237 V 56.6 mA  logger 2167.500 mV 57.100 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:18  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2168.750 mV 57.110 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:22  step 9  set 2.240  sup 2.237 V 56.7 mA  logger 2167.500 mV 57.085 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:26  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2167.500 mV 57.135 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:31  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2167.500 mV 57.075 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:34  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2168.750 mV 57.130 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:38  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2167.500 mV 57.155 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:42  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2167.500 mV 57.055 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:46  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2166.250 mV 57.145 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:50  step 9  set 2.240  sup 2.237 V 56.8 mA  logger 2170.000 mV 57.105 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:52  step 9  set 2.240  sup 2.237 V 56.6 mA  logger 2168.750 mV 56.995 mA  est 3161 cut 1 res 1
+  2026-12-04 00:11:53  step 10  set 2.220  sup 2.224 V 7.5 mA  logger 2167.500 mV 57.075 mA  est None cut None res None  [step]
+  2026-12-04 00:11:57  step 10  set 2.220  sup 2.218 V 2.1 mA  logger 2171.250 mV 2.025 mA  est None cut None res None
+  2026-12-04 00:12:00  step 10  set 2.220  sup 2.217 V 2.0 mA  logger 2170.000 mV 2.255 mA  est None cut None res None
+  2026-12-04 00:12:04  step 10  set 2.220  sup 2.218 V 2.0 mA  logger 2171.250 mV 2.310 mA  est None cut None res None
+  2026-12-04 00:12:08  step 10  set 2.220  sup 2.217 V 1.9 mA  logger 2171.250 mV 2.110 mA  est None cut None res None
+  2026-12-04 00:12:12  step 10  set 2.220  sup 2.218 V 2.2 mA  logger 2171.250 mV 2.060 mA  est None cut None res None
+  2026-12-04 00:12:16  step 10  set 2.220  sup 2.218 V 2.2 mA  logger 2171.250 mV 2.310 mA  est None cut None res None
+  2026-12-04 00:12:20  step 10  set 2.220  sup 2.218 V 2.3 mA  logger 2171.250 mV 2.310 mA  est None cut None res None
+  2026-12-04 00:12:24  step 10  set 2.220  sup 2.218 V 1.9 mA  logger 2170.000 mV 2.255 mA  est None cut None res None
+  2026-12-04 00:12:28  step 10  set 2.220  sup 2.218 V 2.2 mA  logger 2172.500 mV 2.175 mA  est None cut None res None
+  2026-12-04 00:12:32  step 10  set 2.220  sup 2.218 V 1.9 mA  logger 2171.250 mV 2.110 mA  est None cut None res None
+  2026-12-04 00:12:35  step 10  set 2.220  sup 2.218 V 1.9 mA  logger 2172.500 mV 2.095 mA  est None cut None res None
+  2026-12-04 00:12:38  step 10  set 2.220  sup 2.217 V 2.2 mA  logger 2171.250 mV 2.275 mA  est None cut None res None
+  2026-12-04 00:12:40  step 11  set 2.200  sup 2.2 V 2.1 mA  logger 2151.250 mV 2.175 mA  est None cut None res None  [step]
+  2026-12-04 00:12:44  step 11  set 2.200  sup 2.197 V 2.0 mA  logger 2151.250 mV 2.185 mA  est None cut None res None
+  2026-12-04 00:12:47  step 11  set 2.200  sup 2.197 V 1.9 mA  logger 2150.000 mV 2.245 mA  est None cut None res None
+  2026-12-04 00:12:50  step 11  set 2.200  sup 2.197 V 2.1 mA  logger 2150.000 mV 2.185 mA  est None cut None res None
+  2026-12-04 00:12:54  step 11  set 2.200  sup 2.197 V 2.3 mA  logger 2151.250 mV 2.345 mA  est None cut None res None
+  2026-12-04 00:12:58  step 11  set 2.200  sup 2.197 V 1.8 mA  logger 2151.250 mV 2.250 mA  est None cut None res None
+  2026-12-04 00:13:02  step 11  set 2.200  sup 2.197 V 1.9 mA  logger 2151.250 mV 2.250 mA  est None cut None res None
+  2026-12-04 00:13:07  step 11  set 2.200  sup 2.197 V 1.9 mA  logger 2151.250 mV 2.165 mA  est None cut None res None
+  2026-12-04 00:13:13  step end  set   sup 0.0 V None mA  logger None mV None mA  est None cut None res None  [off confirmed]
+riden_step: signal; exit 130
+exit=130
