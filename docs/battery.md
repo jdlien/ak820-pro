@@ -829,7 +829,8 @@ input after a passive wake (the keep-alive's 3 s is too short to aim a key
 at), and the knob's wake. **Two oddities:** the first sleep after the data
 line dropped came after ~65 s, not ≤30 (the overnight run's came in 14 s);
 and a wake 3 s into a sleep (22:26:14 12-03) lit the screen as a key's
-would, its source not established.
+would, most likely a hand (JD was at the desk; no stray wake in the
+overnight run's 26 min asleep).
 
 **Running it again on the pack** needs a pack under the top clamp: the cut
 is ignored while the estimate sits at >= 4036 mV (`c5_top()`), whatever the

@@ -51,7 +51,7 @@ on-board test, owed since the release, ran here.
 | 22:24:53 | 3.18 V | 3213 mV, `5C` 6 | **the reserve's last stage, by the voltage rule** (30 s under 3225); JD saw "Charge now", then the screen dark (50.7 → 35 mA) |
 | 22:24:58 | | | the data line off (a live bus holds sleep off) |
 | 22:26:06-11 | 17 → 4.1 mA | | **asleep**, ~65 s after the data line went off |
-| 22:26:14 | 30 → 48 → 35 mA | | **a wake**, the screen lit ~2-3 s (JD saw "Charge now"); its source not established (JD asked whether a hand touched the keyboard) |
+| 22:26:14 | 30 → 48 → 35 mA | | **a wake**, the screen lit ~2-3 s (JD saw "Charge now"); most likely JD's hand (still in the office then, not sure) |
 | 22:27:01 | 4.5 mA | | asleep, ~47 s after that wake |
 | 22:27:12 | 22 → 48 → 35 mA | | **the QT Py's key (F19): woke, the screen lit at once ("Charge now")** |
 | 22:27:49 | 4.0 mA | | **asleep, 37 s after the key**: 30 s, then the sleep's entry |
@@ -69,8 +69,10 @@ it.
   on time. Something in the sleep's preconditions after a USB disconnect
   (the bus's live state, the radio's quiet) is the first suspect;
 - the 22:26:14 wake, 3 s into a sleep, lit the screen as a key or knob
-  wake would. If no hand touched the keyboard, it was a stray wake taken
-  as a key's (the known stray-wake IRQ, `plans/BACKLOG.md`);
+  wake would. Most likely a hand: JD was still in the office and thinks
+  they probably touched the keyboard. Otherwise it was a stray wake taken
+  as a key's (the known stray-wake IRQ, `plans/BACKLOG.md`); none came in
+  the overnight run's 26 min asleep;
 - the knob's wake (needs a hand) and the keep-alive's (the overnight run,
   `../riden-timer-20261203/`).
 

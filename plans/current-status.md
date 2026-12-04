@@ -113,10 +113,9 @@ dumped at 20:38 12-03 for the swap.
    in Always on; a key wake shows "Charge now" and sleeps 30 s later; the
    keep-alive's passive wake stays dark. Not reached: "Charge now" at the
    first input after a passive wake, and the knob's wake (a hand). **To
-   look at:** a wake 3 s into a sleep at 22:26:14 12-03 that lit the screen
-   as a key's would (JD asked whether a hand touched the keyboard; if not,
-   the stray-wake IRQ taken as a key's), and a first sleep ~65 s after the
-   data line dropped (once; 14 s the next time).
+   look at:** a first sleep ~65 s after the data line dropped (once; 14 s
+   the next time). A wake 3 s into a sleep at 22:26:14 12-03 that lit the
+   screen was most likely JD's hand (at the desk then, not sure).
 3. **The bench supply's tests** (`plans/BACKLOG.md`, "The bench supply as
    the pack"). 2 and 3 run (12-03/04): **the board stops at ~2.20-2.21 V at
    its input and boots by itself at 2.30 V**. Open: test 1 (calibration,
