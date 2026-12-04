@@ -9,18 +9,26 @@ it is. Set it with `relay supply-on-pack on` (which switches relay 2 off and
 reads it back first) before the pack comes out; clear it with `relay
 supply-on-pack off` only once the pack is back in the harness.
 
-One path for every process: ~/.local/state/ak820pro/supply-on-pack, under
-the bench user's home (the tests run with HOME pointed elsewhere). A flag
-that can't be read counts as set for the relay's guard (fail closed) and
-as not set for riden_step.py's requirement (refuse).
+One place for the whole machine, whoever runs the script and whatever HOME
+says: BENCH_DIR (also the stepper's run lock). A flag that can't be read
+counts as set for the relay's guard (fail closed) and as not set for
+riden_step.py's requirement (refuse). The tests copy this file with
+BENCH_DIR pointed at their own directory.
 """
 import os
 import stat
+import sys
 import time
+
+BENCH_DIR = "/Users/Shared/ak820pro-bench" if sys.platform == "darwin" else "/var/tmp/ak820pro-bench"
 
 
 def flag_path():
-    return os.path.join(os.path.expanduser("~"), ".local", "state", "ak820pro", "supply-on-pack")
+    return os.path.join(BENCH_DIR, "supply-on-pack")
+
+
+def lock_path():
+    return os.path.join(BENCH_DIR, "riden-step.lock")
 
 
 def supply_on_pack():
@@ -37,9 +45,10 @@ def supply_on_pack():
 def set_supply_on_pack(on):
     p = flag_path()
     if on:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
+        os.makedirs(BENCH_DIR, exist_ok=True)
         with open(p, "w") as f:
-            f.write(f"set {time.strftime('%Y-%m-%d %H:%M:%S')}: the bench supply stands in for the pack\n")
+            f.write(f"set {time.strftime('%Y-%m-%d %H:%M:%S')} by uid {os.getuid()}: "
+                    "the bench supply stands in for the pack\n")
     else:
         try:
             os.remove(p)

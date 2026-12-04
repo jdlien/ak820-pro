@@ -20,10 +20,11 @@ current limit at every step (0.3 A; at most 0.5, in whole mA).
 Refuses, before touching the supply (exit 2 unless noted):
   - any voltage above 4.25 V (an absolute ceiling, whatever --vmax says: a
     full pack rests at ~4.19 V) or below --vmin (2.0 V);
-  - unless `relay supply-on-pack on` has been run (scripts/bench_flags.py;
-    the relay's guard then refuses relay 2 on) and relay 2 reads OFF
-    (exit 3). The cable's 5 V would start the charger, which would push
-    current back into a supply that can't sink it;
+  - unless `relay supply-on-pack on` has been run (scripts/bench_flags.py,
+    one flag for the machine; the relay's guard then refuses relay 2 on)
+    and relay 2 reads OFF (exit 3; read ON with the flag set, it is
+    switched off first). The cable's 5 V would start the charger, which
+    would push current back into a supply that can't sink it;
   - a second run while one holds the bench's lock;
   - a supply that isn't connected and writable, or whose output isn't
     read as off (exit 3);
@@ -37,29 +38,32 @@ Stops when:
   - a ridenctl write fails, a status is refused (2) or the token is (4),
     three status reads in a row fail, show the link down or don't say
     whether the output is on;
-  - relay 2 reads ON, or can't be read twice in a row (another bench
-    process holding it): then relay 2 is switched off first, then the
-    supply;
-  - with --stop-below-ma: the supply's current under it, the output on, for
-    --stop-samples samples in a row, and every logger row written in that
-    time under it too (at least --stop-samples fresh rows): the keyboard
-    has died. Then --after's V:HOLD runs once (does it come back?);
+  - relay 2 reads ON, or can't be read twice in a row: relay 2 is then
+    switched off and read back (retried for 15 s) before the supply, and a
+    failure says to pull the keyboard's USB cable;
+  - with --stop-below-ma: the supply's current under it with the output
+    on, for --stop-samples samples in a row, while every logger row in that
+    time is under it too, at least --stop-samples of them, each later than
+    the last, the newest fresh: the keyboard has died. Then --after's
+    V:HOLD runs once (does it come back?);
   - Ctrl-C or SIGTERM (exit 130), or any error in the script itself,
     including a CSV write.
-On any stop OFF goes out first, before anything is logged, and is retried
-within 30 s until ridenctl acknowledges it (exit 0, which it gives only
-once the server confirms) AND a connected read shows the output false.
---leave-on keeps the output on only after a plan (and its --after) that
-ran to its end with no signal.
+On any stop OFF goes out before anything is logged, and once ridenctl has
+acknowledged it (exit 0: the server's confirmation; never sent twice) a
+connected read must show the output false, all within 30 s. --leave-on
+keeps the output on only after a plan (and its --after) that ran to its
+end, with the files closed and no signal. The console is a queue a thread
+drains, so a pipe nobody reads can't hold an OFF.
 
 --board reads HC_CONN and HC_BATTCFG each sample (the estimate in mV, the
 5C median, the level, lights_cut, warned, reserve) in a worker thread with
-a 2 s deadline, so a wedged HID call can't hold the run; pause the daemon
-first (`launchctl bootout gui/$UID/com.jdlien.ak820pro.agent`). `present`
-is the keyboard (0C45:8009, exact) in ioreg's USB plane, never an HID
-enumeration of the machine, empty when ioreg fails. A 5 s sample: a reboot
-loop faster than that needs the Mac's USB log (`log stream --predicate
-'subsystem == "com.apple.iokit"'`) or the analyser.
+a 2 s deadline (a native crash in hid would still end the process, and
+the lease with it); pause the daemon first (`launchctl bootout
+gui/$UID/com.jdlien.ak820pro.agent`). `present` is the keyboard
+(0C45:8009, exact) in ioreg's USB plane, never an HID enumeration of the
+machine, empty when ioreg fails. A 5 s sample: a reboot loop faster than
+that needs the Mac's USB log (`log stream --predicate 'subsystem ==
+"com.apple.iokit"'`) or the analyser.
 
 The CSV: time, step, v_set, sup_v, sup_i_ma, sup_mode, sup_output,
 sup_protect, log_vbus_mv, log_vcell_mv, log_ma, log_mah, log_age_s,
@@ -67,19 +71,19 @@ log_rows, present, relay2, est_mv, c5, level_pm, lights_cut, warned,
 reserve, note.
 
 Exit: 0 the plan ran to its end (or the keyboard died and --after ran);
-2 a refusal (here or by ridenctl); 3 the supply (link, output off by
-itself, relay 2, OFF unconfirmed); 4 ridenctl's token; 130 a signal; 1
-anything else. Tested against a stand-in for ridenctl
-(scripts/riden_step_test.py); reviewed by Astra
+2 a refusal (here or by ridenctl); 3 the supply or relay 2 (link, output
+off by itself, relay 2, an OFF unconfirmed); 4 ridenctl's token; 130 a
+signal; 1 anything else. Tested against a stand-in for ridenctl and a fake
+relay (scripts/riden_step_test.py); reviewed by Astra
 (plans/review-codex-riden-step-2026-12-03.md).
 """
 import argparse
 import csv
-import decimal
 import fcntl
 import json
 import math
 import os
+import queue
 import re
 import signal
 import subprocess
@@ -94,6 +98,7 @@ import bench_flags  # noqa: E402
 
 V_CEILING_MV = 4250       # never above, whatever --vmax says
 I_CEILING_MA = 500
+MAX_STEPS = 1000
 LOGGER_CSV = os.path.join(ROOT, "history/power-bench-2026-10-15/power.csv")
 LOGGER_FRESH_S = 3.0      # the logger writes once a second
 LOGGER_FUTURE_S = 2.0     # a row's epoch no further ahead than this
@@ -103,6 +108,7 @@ HC_CONN, HC_BATTCFG = 0x02, 0x0B
 SET_VALUE, HEALTH_CHANNEL = 0x07, 0x13
 OFF_DEADLINE_S = 30.0
 ON_CONFIRM_S = 5.0
+RELAY_OFF_S = 15.0
 CMD_TIMEOUT_S = 30.0
 HID_DEADLINE_S = 2.0
 
@@ -139,12 +145,47 @@ def on_signal(signum, frame):
     stop_requested = True
 
 
+class Console:
+    """The console through a bounded queue a daemon thread drains: a full
+    or stalled pipe drops lines instead of holding the run."""
+
+    def __init__(self):
+        self.q = queue.Queue(maxsize=500)
+        self.dropped = 0
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        while True:
+            msg, err = self.q.get()
+            try:
+                print(msg, file=sys.stderr if err else sys.stdout, flush=True)
+            except Exception:
+                pass
+            self.q.task_done()
+
+    def say(self, msg, err=False):
+        try:
+            self.q.put_nowait((msg, err))
+        except queue.Full:
+            self.dropped += 1
+
+    def flush(self, within=2.0):
+        end = time.monotonic() + within
+        while self.q.unfinished_tasks and time.monotonic() < end:
+            time.sleep(0.02)
+
+
+console = None
+
+
 def say(msg, err=False):
-    """Best effort: a closed or full pipe must not stop the run's shutdown."""
-    try:
-        print(msg, file=sys.stderr if err else sys.stdout, flush=True)
-    except Exception:
-        pass
+    if console is not None:
+        console.say(msg, err)
+    else:
+        try:
+            print(msg, file=sys.stderr if err else sys.stdout, flush=True)
+        except Exception:
+            pass
 
 
 # --- the plan ---------------------------------------------------------------
@@ -154,23 +195,18 @@ def seconds(s):
     if not m:
         raise ValueError(f"not a duration: {s!r}")
     v = float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
-    if not (math.isfinite(v) and v > 0):
+    if not v > 0:
         raise ValueError(f"a hold must be above 0: {s!r}")
     return v
 
 
 def thousandths(s, what):
-    """A decimal string in whole thousandths (mV from V, mA from A), exactly."""
-    try:
-        d = decimal.Decimal(s.strip())
-    except decimal.InvalidOperation:
-        raise ValueError(f"{what} {s!r}: not a number")
-    if not d.is_finite():
-        raise ValueError(f"{what} {s!r}: not a number")
-    t = d * 1000
-    if t != t.to_integral_value():
-        raise ValueError(f"{what} {s}: whole thousandths only")
-    return int(t)
+    """A plain decimal (up to three digits, then up to three places) in whole
+    thousandths: mV from V, mA from A. Exact, from the text itself."""
+    m = re.fullmatch(r"(\d{1,3})(?:\.(\d{1,3}))?", s.strip())
+    if not m:
+        raise ValueError(f"{what} {s!r}: a plain number with at most three decimals")
+    return int(m.group(1)) * 1000 + int((m.group(2) or "").ljust(3, "0"))
 
 
 def parse_steps(text):
@@ -178,17 +214,21 @@ def parse_steps(text):
     for part in text.split(","):
         v, hold = part.split(":")
         out.append((thousandths(v, "voltage"), seconds(hold)))
+    if len(out) > MAX_STEPS:
+        raise ValueError(f"more than {MAX_STEPS} steps")
     return out
 
 
 def parse_sweep(text):
     a, b, step, hold = text.split(":")
     a, b = thousandths(a, "voltage"), thousandths(b, "voltage")
-    step, h = abs(thousandths(step, "step")), seconds(hold)
+    step, h = thousandths(step, "step"), seconds(hold)
     if step == 0:
         raise ValueError("a sweep's step must be above 0")
     if abs(b - a) % step:
         raise ValueError(f"the step {step} mV doesn't divide {a}-{b} mV")
+    if abs(b - a) // step + 1 > MAX_STEPS:
+        raise ValueError(f"more than {MAX_STEPS} steps")
     sign = -1 if b < a else 1
     return [(a + sign * i * step, h) for i in range(abs(b - a) // step + 1)]
 
@@ -200,11 +240,13 @@ class Supply:
         self.base = [exe] + (["--host", host] if host else [])
 
     def run(self, *args, timeout=CMD_TIMEOUT_S):
-        timeout = max(0.5, min(CMD_TIMEOUT_S, timeout))
+        timeout = min(CMD_TIMEOUT_S, timeout)
+        if timeout < 0.2:
+            return 124, "", f"ridenctl {args[0]}: no time left"
         try:
             r = subprocess.run(self.base + list(args), capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return 124, "", f"ridenctl {args[0]}: no answer in {timeout:.0f} s"
+            return 124, "", f"ridenctl {args[0]}: no answer in {timeout:.1f} s"
         except OSError as e:
             return 127, "", f"ridenctl: {e}"
         return r.returncode, r.stdout, r.stderr
@@ -262,7 +304,7 @@ LOG_COLS = ["time", "epoch", "qt_ms", "vbus_mv", "vshunt_uv", "current_ma", "cha
 class Logger:
     """The power logger's CSV, read from where the last read stopped: every
     complete (newline-ended) row since, so a row between two samples is
-    never skipped."""
+    never skipped; an unfinished line waits for the next read."""
 
     def __init__(self, path):
         self.path = path
@@ -273,6 +315,7 @@ class Logger:
         self.last = {}
 
     def new_rows(self):
+        """(the complete rows since the last read, how many complete lines were malformed)."""
         try:
             with open(self.path, "rb") as f:
                 f.seek(0, os.SEEK_END)
@@ -282,19 +325,23 @@ class Logger:
                 f.seek(self.pos)
                 data = f.read(size - self.pos)
         except OSError:
-            return []
+            return [], 0
         end = data.rfind(b"\n")
         if end < 0:
-            return []
+            return [], 0
         self.pos += end + 1
-        rows = []
+        rows, bad = [], 0
         for line in data[:end].decode(errors="replace").split("\n"):
+            if not line.strip() or line.startswith("time,"):
+                continue
             vals = line.strip().split(",")
-            if len(vals) == len(LOG_COLS) and not line.startswith("time,"):
+            if len(vals) == len(LOG_COLS):
                 rows.append(dict(zip(LOG_COLS, vals)))
+            else:
+                bad += 1
         if rows:
             self.last = rows[-1]
-        return rows
+        return rows, bad
 
 
 def relay2():
@@ -312,12 +359,21 @@ def relay2():
     return None
 
 
-def relay2_off():
-    try:
-        r = subprocess.run(RELAY + ["off", "2"], capture_output=True, text=True, timeout=10)
-        return r.returncode == 0
-    except (subprocess.TimeoutExpired, OSError):
-        return False
+def relay2_force_off(within=RELAY_OFF_S):
+    """Relay 2 off, read back by usb_relay.py, retried until `within` s:
+    True once it reads off. Never interrupted: it stops a back-feed."""
+    end = time.monotonic() + within
+    while True:
+        try:
+            r = subprocess.run(RELAY + ["off", "2"], capture_output=True, text=True,
+                               timeout=max(1.0, min(10.0, end - time.monotonic())))
+            if r.returncode == 0:
+                return True
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(1.0)
 
 
 def board_present():
@@ -399,10 +455,13 @@ class Board:
         self.h = None
 
     def close(self):
-        if self.worker is None or not self.worker.is_alive():
-            t = threading.Thread(target=self._close, daemon=True)
-            t.start()
-            t.join(HID_DEADLINE_S)
+        """True once closed within the deadline."""
+        if self.worker is not None and self.worker.is_alive():
+            return False
+        t = threading.Thread(target=self._close, daemon=True)
+        t.start()
+        t.join(HID_DEADLINE_S)
+        return not t.is_alive()
 
 
 def agent_running():
@@ -417,11 +476,11 @@ def agent_running():
 
 
 def take_lock():
-    """One run at a time on this bench: held from before the preflight
+    """One run at a time on this machine: held from before the preflight
     through the shutdown (released when the process ends)."""
-    p = os.path.join(os.path.dirname(bench_flags.flag_path()), "riden-step.lock")
+    p = bench_flags.lock_path()
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o644)
+    fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o666)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -450,10 +509,11 @@ class Run:
         self.set_mv = None
         self.lost = 0
         self.relay_blind = 0
+        self.relay_suspect = False # relay 2 seen ON, or lost from view: switch it off before the supply
         self.sup_low = 0           # samples in a row with the supply's current low and the output on
         self.log_low = 0           # logger rows in a row under the threshold
+        self.last_ep = None        # the newest logger epoch accepted, across reads
         self.pending = []          # rows held until after OFF
-        self.relay_on_seen = False
 
     def log(self, row, strict=True):
         """The CSV row, then the console. A CSV failure while energized raises
@@ -478,98 +538,111 @@ class Run:
         return {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "step": step,
                 "v_set": "" if mv is None else f"{mv / 1000:.3f}", "note": note}
 
+    def stop(self, row, why, rc):
+        self.pending.append(row)
+        raise Stop(why, rc)
+
     def sample(self, step, mv, note=""):
-        """One sample, raising Stop the moment the supply's read says to: the
-        row then waits in `pending` until OFF has gone out."""
+        """One sample. A stop raises at once, its row held in `pending` until
+        the power actions have gone out; the death rule is judged on fresh
+        evidence before any optional reads (ioreg, HID)."""
         row = self.row(step, mv, note)
         st, code, err = self.sup.status()
+        checkpoint()
         facts = live(st) if st is not None else None
         if code in (2, 4):
-            self.pending.append(dict(row, note=(note + " " + err).strip()))
-            raise Stop("token" if code == 4 else "status refused", code)
+            self.stop(dict(row, note=(note + " " + err).strip()), "token" if code == 4 else "status refused", code)
         usable = facts is not None and facts["connected"] is True and facts["output"] is not None
         if usable:
             self.lost = 0
             row.update(sup_v=facts["vOut"], sup_i_ma=None if facts["iOut"] is None else round(facts["iOut"] * 1000, 3),
                        sup_mode=facts["mode"], sup_output=facts["output"], sup_protect=facts["protect"])
             if facts["output"] is False and self.turned_on:
-                self.pending.append(row)
-                raise Stop("output off", 3)
+                self.stop(row, "output off", 3)
         else:
             self.lost += 1
             row["note"] = (note + " " + (err or "the link is down or the output unknown")).strip()
             if self.lost >= 3:
-                self.pending.append(row)
-                raise Stop("supply lost", 3)
+                self.stop(row, "supply lost", 3)
         r2 = relay2()
+        checkpoint()
         row["relay2"] = "" if r2 is None else int(r2)
         if r2 is True:
-            self.relay_on_seen = True
-            self.pending.append(row)
-            raise Stop("relay 2 on", 3)
+            self.relay_suspect = True
+            self.stop(row, "relay 2 on", 3)
         self.relay_blind = self.relay_blind + 1 if r2 is None else 0
         if self.relay_blind >= 2:
-            self.pending.append(row)
-            raise Stop("relay 2 unreadable", 3)
-        rows = self.logger.new_rows()
+            self.relay_suspect = True
+            self.stop(row, "relay 2 unreadable", 3)
+        rows, bad = self.logger.new_rows()
         lg = self.logger.last
         ep = number(lg.get("epoch"))
-        age = None if ep is None else time.time() - ep
         row.update(log_vbus_mv=lg.get("vbus_mv"), log_vcell_mv=lg.get("vcell_mv"), log_ma=lg.get("current_ma"),
-                   log_mah=lg.get("charge_mah"), log_age_s=None if age is None else round(age, 1),
+                   log_mah=lg.get("charge_mah"), log_age_s=None if ep is None else round(time.time() - ep, 1),
                    log_rows=len(rows))
+        if self.a.stop_below_ma is not None and step.isdigit():
+            if self.judge_death(facts if usable else None, rows, bad):
+                self.stop(row, "died", 0)
         if not self.a.no_presence:
             p = board_present()
             row["present"] = "" if p is None else int(p)
         if self.board is not None:
             row.update(self.board.read())
-        died = False
-        if self.a.stop_below_ma is not None and step.isdigit():
-            died = self.judge_death(facts if usable else None, rows, age)
+        checkpoint()
         self.log(row)
-        if died:
-            raise Stop("died", 0)
 
-    def judge_death(self, facts, rows, age):
+    def judge_death(self, facts, rows, bad, now=None):
         """The supply's current low with the output on, for --stop-samples
-        samples in a row, and every logger row in that time low, at least
-        --stop-samples of them, the newest fresh. Missing, stale or
-        future-dated evidence restarts the count; so does any high row."""
+        samples in a row, while every logger row in that time is low, at
+        least --stop-samples of them, each later than the last accepted, the
+        newest fresh. A sample with no new row keeps the streak while the
+        last row is fresh. A high reading on either meter, a malformed,
+        replayed, out-of-order or future-dated row, or stale evidence
+        restarts the count."""
         thr = self.a.stop_below_ma
+        now = time.time() if now is None else now
+        broken = bad > 0
+        new = []
+        for r in rows:
+            ep, c = number(r.get("epoch")), number(r.get("current_ma"))
+            if ep is None or c is None or (self.last_ep is not None and ep <= self.last_ep):
+                broken = True
+                continue
+            self.last_ep = ep
+            new.append(c)
         si = None if facts is None or facts["output"] is not True else facts["iOut"]
-        cur = [number(r.get("current_ma")) for r in rows]
-        eps = [number(r.get("epoch")) for r in rows]
-        fresh = (age is not None and -LOGGER_FUTURE_S <= age <= LOGGER_FRESH_S and bool(rows)
-                 and None not in cur and None not in eps and eps == sorted(eps))
-        if si is None or not fresh or abs(si * 1000) >= thr or any(abs(c) >= thr for c in cur):
+        age = None if self.last_ep is None else now - self.last_ep
+        if (broken or si is None or abs(si * 1000) >= thr or any(abs(c) >= thr for c in new)
+                or age is None or not -LOGGER_FUTURE_S <= age <= LOGGER_FRESH_S):
             self.sup_low = self.log_low = 0
             return False
         self.sup_low += 1
-        self.log_low += len(rows)
+        self.log_low += len(new)
         return self.sup_low >= self.a.stop_samples and self.log_low >= self.a.stop_samples
 
     def write(self, *args):
-        """A write that must succeed, or Stop."""
+        """A write that must succeed, or Stop; a signal during it wins."""
         code, msg = self.sup.write(*args)
+        checkpoint()
         if code != 0:
             raise Stop(f"{args[0]} failed (exit {code}): {msg}", 4 if code == 4 else 2 if code == 2 else 3)
 
     def confirm_on(self):
-        """A connected read showing the output on at our settings, within
-        ON_CONFIRM_S (a status read can lag the write)."""
+        """A connected read showing the output on at exactly our settings,
+        within ON_CONFIRM_S (a status read can lag the write)."""
         end = time.monotonic() + ON_CONFIRM_S
         while True:
             checkpoint()
             st, code, err = self.sup.status(timeout=end - time.monotonic())
+            checkpoint()
             if code in (2, 4):
                 raise Stop("token" if code == 4 else "status refused", code)
             f = live(st) if st is not None else None
             if f and f["connected"] is True and f["output"] is True:
-                if (f["vSet"] is None or abs(f["vSet"] * 1000 - self.set_mv) > 1
-                        or f["iSet"] is None or abs(f["iSet"] * 1000 - self.a.imax_ma) > 1):
+                if (f["vSet"] is None or round(f["vSet"] * 1000) != self.set_mv
+                        or f["iSet"] is None or round(f["iSet"] * 1000) != self.a.imax_ma):
                     raise Stop(f"on at other settings ({f['vSet']} V, {f['iSet']} A): another client?", 3)
                 return
-            checkpoint()
             left = end - time.monotonic()
             if left <= 0:
                 raise Stop("on not confirmed", 3)
@@ -581,7 +654,6 @@ class Run:
             checkpoint()
             self.write("set", f"{mv / 1000:.3f}", f"{self.a.imax_ma / 1000:.3f}")
             self.set_mv = mv
-            checkpoint()
             if not self.turned_on:
                 self.live = True                     # before `on`: its reply can be lost
                 self.write("on")
@@ -593,7 +665,6 @@ class Run:
                 checkpoint()
                 self.sample(step, mv, note)
                 note = ""
-                checkpoint()
                 left = end - time.monotonic()
                 if left <= 0:
                     break
@@ -602,32 +673,38 @@ class Run:
         return "done"
 
     def shut_off(self):
-        """OFF until ridenctl acknowledges it (exit 0: confirmed by the
-        server) and a connected read shows the output false, within
-        --off-deadline. Returns (confirmed, the last facts, a note)."""
+        """OFF until ridenctl acknowledges it (exit 0: the server's
+        confirmation), then reads until a connected one shows the output
+        false, within --off-deadline. OFF is never sent after an
+        acknowledgement (OFF ends any lease, a new one included). Returns
+        (confirmed, the last facts, a note)."""
         end = time.monotonic() + self.a.off_deadline
-        notes, facts = [], None
+        notes, facts, acked = [], None, False
         while True:
+            left = end - time.monotonic()
+            if left < 0.2:
+                return False, facts, "; ".join(notes[-3:])
             try:
-                code, msg = self.sup.write("off", timeout=end - time.monotonic())
-                if code != 0:
-                    notes.append(f"off exit {code}: {msg}")
-                st, scode, err = self.sup.status(timeout=end - time.monotonic())
-                facts = live(st) if st is not None else None
-                if code == 0 and facts and facts["connected"] is True and facts["output"] is False:
-                    return True, facts, "; ".join(notes)
-                if code == 0:
+                if not acked:
+                    code, msg = self.sup.write("off", timeout=min(10.0, left))
+                    if code == 0:
+                        acked = True
+                    else:
+                        notes.append(f"off exit {code}: {msg}")
+                if acked:
+                    st, scode, err = self.sup.status(timeout=min(10.0, end - time.monotonic()))
+                    facts = live(st) if st is not None else None
+                    if facts and facts["connected"] is True and facts["output"] is False:
+                        return True, facts, "; ".join(notes)
                     notes.append(err or f"read: connected {facts and facts['connected']}, output "
                                         f"{facts and facts['output']}")
             except Exception as e:          # whatever happens, keep trying until the deadline
                 notes.append(f"error: {e!r}")
-            left = end - time.monotonic()
-            if left <= 0:
-                return False, facts, "; ".join(notes[-3:])
-            time.sleep(min(2.0, left))
+            time.sleep(max(0.0, min(1.0, end - time.monotonic() - 0.2)))
 
 
 def main(argv=None):
+    global console
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--steps", help="V:HOLD[,V:HOLD...]")
@@ -653,6 +730,8 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, on_signal)
 
     def refuse(msg, code=2):
+        if stop_requested:
+            return 130
         say(f"riden_step: {msg}", err=True)
         return code
 
@@ -681,10 +760,10 @@ def main(argv=None):
     if not (math.isfinite(a.off_deadline) and 0 < a.off_deadline <= 120):
         return refuse("--off-deadline: above 0 and at most 120 s")
     out = a.out or f"riden-step-{time.strftime('%Y%m%d-%H%M%S')}.csv"
-    if os.path.exists(out):
-        return refuse(f"{out} exists: the output must be a new file")
     if os.path.realpath(out) == os.path.realpath(a.logger):
         return refuse("--out is the logger's own file")
+    if os.path.exists(out):
+        return refuse(f"{out} exists: the output must be a new file")
 
     try:
         lock = take_lock()  # noqa: F841 -- held until the process ends
@@ -698,8 +777,15 @@ def main(argv=None):
                       ": run `venv/bin/python scripts/usb_relay.py supply-on-pack on` (relay 2 off and held off) "
                       "before the pack comes out")
     r2 = relay2()
-    if r2 is not False:
-        return refuse("relay 2 must read off: " + ("it is ON" if r2 else "its state can't be read"), 3)
+    if stop_requested:
+        return 130
+    if r2 is True:                            # armed, yet ON: the back-feed is happening now
+        ok = relay2_force_off()
+        say("riden_step: relay 2 read ON with supply-on-pack set: " +
+            ("switched off and read back" if ok else "NOT switched off -- pull the keyboard's USB cable"), err=True)
+        return 3
+    if r2 is None:
+        return refuse("relay 2's state can't be read (another bench process holding the relay?)", 3)
     if a.board and agent_running():
         return refuse(f"the daemon is running and holds raw HID: `launchctl bootout gui/$UID/{AGENT}` first")
     if stop_requested:
@@ -707,6 +793,8 @@ def main(argv=None):
 
     sup = Supply(a.ridenctl, a.host)
     st, code, err = sup.status()
+    if stop_requested:
+        return 130
     if st is None:
         return refuse(err, code if code in (2, 4) else 3)
     facts = live(st)
@@ -716,57 +804,80 @@ def main(argv=None):
     if facts["output"] is not False:
         return refuse(f"the supply's output reads {facts['output']}, not off: turn it off and check what's on "
                       "the terminals first", 3)
-    if stop_requested:
-        return 130
 
+    console = Console()
     board = Board() if a.board else None
     logger = Logger(a.logger)
-    say(f"riden_step: {len(plan)} step(s), {sum(h for _, h in plan) / 60:.1f} min; logging to {out}")
-    with open(out, "x", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=Run.FIELDS)
-        w.writeheader()
-        run = Run(a, sup, w, f, board, logger)
-        outcome, rc = None, 1
+    f = open(out, "x", newline="")
+    run = Run(a, sup, csv.DictWriter(f, fieldnames=Run.FIELDS), f, board, logger)
+    outcome, rc = None, 1
+    try:
+        run.w.writeheader()
+        say(f"riden_step: {len(plan)} step(s), {sum(h for _, h in plan) / 60:.1f} min; logging to {out}")
         try:
-            try:
-                outcome, rc = run.steps(plan, ""), 0
-            except Stop as e:
-                if e.why != "died" or not after:
-                    raise
-                say("riden_step: the keyboard died; --after")
-                run.steps(after, "after")
-                outcome, rc = "died, after done", 0
+            outcome, rc = run.steps(plan, ""), 0
         except Stop as e:
-            outcome, rc = e.why, e.rc if e.why != "died" else 1
-        except Interrupted:
-            outcome, rc = "signal", 130
-        except BaseException as e:
-            outcome, rc = f"error: {e!r}", 1
-        finally:
-            complete = outcome in ("done", "died, after done") and not stop_requested
-            if not complete and outcome in ("done", "died, after done"):
-                outcome, rc = "signal", 130
-            if run.relay_on_seen:
-                ok = relay2_off()            # the back-feed first: OFF at the supply doesn't stop it
-                run.pending.append(run.row("end", None, f"relay 2 off {'confirmed' if ok else 'FAILED'}"))
-                if not ok:
-                    rc = 3
-            if run.live and not (a.leave_on and complete):
-                confirmed, facts, note = run.shut_off()
-                end = run.row("end", None, ("off confirmed" if confirmed else "OFF NOT CONFIRMED") +
-                              (f" ({note})" if note else ""))
-                if facts:
-                    end.update(sup_v=facts["vOut"], sup_output=facts["output"], sup_protect=facts["protect"])
-                run.pending.append(end)
-                if not confirmed:
-                    say("riden_step: WARNING the output's OFF was not confirmed: `ridenctl off`, and look at the "
-                        "supply", err=True)
-                    rc = 3
-            for r in run.pending:
-                run.log(r, strict=False)
-            if board is not None:
-                board.close()
+            if e.why != "died" or not after:
+                raise
+            say("riden_step: the keyboard died; --after")
+            run.steps(after, "after")
+            outcome, rc = "died, after done", 0
+    except Stop as e:
+        outcome, rc = e.why, e.rc if e.why != "died" else 1
+    except Interrupted:
+        outcome, rc = "signal", 130
+    except BaseException as e:
+        outcome, rc = f"error: {e!r}", 1
+
+    # The power actions, in order, each guarded: relay 2 first (OFF at the
+    # supply doesn't stop a back-feed), then the supply.
+    complete = outcome in ("done", "died, after done") and not stop_requested
+    if not complete and outcome in ("done", "died, after done"):
+        outcome, rc = "signal", 130
+    if run.relay_suspect:
+        ok = relay2_force_off()
+        run.pending.append(run.row("end", None, "relay 2 off " + ("confirmed" if ok else "FAILED")))
+        if not ok:
+            say("riden_step: WARNING relay 2 could not be switched off: pull the keyboard's USB cable now",
+                err=True)
+            rc = 3
+    leave_on = run.live and a.leave_on and complete
+
+    def supply_off():
+        nonlocal rc
+        confirmed, facts, note = run.shut_off()
+        end = run.row("end", None, ("off confirmed" if confirmed else "OFF NOT CONFIRMED") +
+                      (f" ({note})" if note else ""))
+        if facts:
+            end.update(sup_v=facts["vOut"], sup_output=facts["output"], sup_protect=facts["protect"])
+        run.pending.append(end)
+        if not confirmed:
+            say("riden_step: WARNING the output's OFF was not confirmed: `ridenctl off`, and look at the supply",
+                err=True)
+            rc = 3
+
+    if run.live and not leave_on:
+        supply_off()
+    for r in run.pending:
+        run.log(r, strict=False)
+    run.pending = []
+    closed = True
+    if board is not None:
+        closed = board.close() and closed
+    try:
+        f.close()
+    except Exception as e:
+        closed = False
+        say(f"riden_step: closing the CSV failed: {e}", err=True)
+    if leave_on and (stop_requested or not closed):   # the hand-off needs a clean close and no signal
+        outcome, rc = ("signal", 130) if stop_requested else ("close failed", 1)
+        supply_off()
+        for r in run.pending:
+            say(f"  {r.get('time')}  step end  [{r.get('note')}]")
     say(f"riden_step: {outcome}; exit {rc}")
+    if console.dropped:
+        say(f"riden_step: {console.dropped} console lines dropped (the pipe was full)", err=True)
+    console.flush()
     return rc
 
 
