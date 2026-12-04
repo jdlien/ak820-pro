@@ -13,6 +13,11 @@ A DCT Tech HID relay (VID 16c0, PID 05df), two relays:
   usb_relay.py on R | off R | toggle R    R = 1, 2, key, power, or "all" (on/off)
   usb_relay.py tap [ms]                   press the key once: relay 1 closed
                                           for ms (default 100), then open
+  usb_relay.py supply-on-pack on|off|status
+                                          the bench supply stands in for the
+                                          pack: `on` switches relay 2 off and
+                                          then refuses it on until `off`
+                                          (scripts/bench_flags.py)
 
 `scripts/relay` runs this from anywhere (`relay tap`, `relay off power`).
 
@@ -37,6 +42,8 @@ import time
 
 import hid
 
+import bench_flags
+
 VID, PID = 0x16C0, 0x05DF
 NRELAYS = 2
 NAMES = {"key": 1, "power": 2}
@@ -46,6 +53,7 @@ USAGE = """usage: relay status
        relay tap [ms]                  press the key (F19) once, default 100 ms
        relay on|off key|power|1|2|all  key: hold F19; power: the keyboard's 5 V
        relay toggle key|power|1|2
+       relay supply-on-pack on|off|status   the Riden in the pack's place: relay 2 held off
        (either order: `relay power on` works too)
 (power off = on battery; keep the slider on BT or 2.4G. Details: scripts/usb_relay.py)"""
 
@@ -75,6 +83,9 @@ def relay_number(arg, allow_all):
 
 def switch(dev, n, on):
     """Relay n on or off (n 0: all of them); exits unless the read-back agrees."""
+    why = bench_flags.relay2_on_refused(n, on)
+    if why:
+        sys.exit(why)
     cmd = (0xFE if on else 0xFC) if n == 0 else (0xFF if on else 0xFD)
     dev.send_feature_report(bytes([0, cmd, n, 0, 0, 0, 0, 0, 0]))
     state = read_state(dev)
@@ -89,10 +100,26 @@ def main(argv):
     # Either order: `relay power on` reads as naturally as `relay on power`.
     if len(argv) == 2 and argv[1] in ("on", "off", "toggle") and argv[0] not in ("on", "off", "toggle"):
         argv = [argv[1], argv[0]]
+    if argv and argv[0] == "supply-on-pack" and len(argv) <= 2:
+        sub = argv[1] if len(argv) == 2 else "status"
+        if sub == "off":
+            bench_flags.set_supply_on_pack(False)
+            print("supply-on-pack off: relay 2 may be switched on again (is the pack back in the harness?)")
+            return
+        if sub == "status":
+            print(f"supply-on-pack {'ON' if bench_flags.supply_on_pack() else 'off'}")
+            return
+        if sub != "on":
+            sys.exit(USAGE)
     devs = hid.enumerate(VID, PID)
     if len(devs) != 1:
         sys.exit(f"expected one USB relay ({VID:04x}:{PID:04x}), found {len(devs)}")
     with hid.Device(path=devs[0]["path"]) as dev:
+        if argv[:1] == ["supply-on-pack"]:          # on: relay 2 off, read back, then the flag
+            state = switch(dev, 2, False)
+            bench_flags.set_supply_on_pack(True)
+            print(describe(state) + "\nsupply-on-pack ON: relay 2 refused on until `relay supply-on-pack off`")
+            return
         if argv == ["status"]:
             print(describe(read_state(dev)))
             return
