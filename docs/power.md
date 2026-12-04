@@ -476,9 +476,6 @@ one way only, so charging work stays on the INA228.
   under a changing load. At JD's use, about 12½ days modelled.
 - **2.4G with the lights on,** and everything at maximum measured directly: a
   load map of about 15 minutes.
-- **What ends the reserve:** whether the board's regulator or the pack's
-  protection gives out first, and at what voltage. This is R5 run on past the
-  cut, about 5 h more.
 - **The awake base's split.** The 27 mA is shared between the MCU, the radio,
   the panel and the regulator. A light-sleep test measured the MCU's share at
   ~4.7 mA, about 17%; light sleep is not built.
