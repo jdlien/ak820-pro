@@ -983,8 +983,16 @@ tests are in `plans/BACKLOG.md`, "The bench supply as the pack".
 
 **Not built yet:** ridenboard's sweep. It would step the voltage, hold each
 step, and stop when the current falls, all run by the server under a lease
-(riden-bridge's phase D). Until it's built, a test steps the voltage from
-its own loop under `lease hold`.
+(riden-bridge's phase D). Until it's built, a test steps the voltage with
+**`scripts/riden_step.py`** under `lease hold` (12-03): `--steps V:HOLD,...`
+or `--sweep FROM:TO:STEP:HOLD`, the supply's, the logger's and (with
+`--board`, the daemon paused) the keyboard's readings in one CSV per
+sample. It refuses above 4.25 V, with relay 2 on, or with the supply not
+connected; it stops with the output off when the output goes off by itself,
+a write is refused, the link is lost, or (`--stop-below-ma`) both currents
+fall, then runs `--after` once. Its 14 tests run against a stand-in for
+`ridenctl` (`scripts/riden_step_test.py`); each safety rule removed fails
+them. Not yet run on the supply.
 
 **On 11-18:** the supply was off, as it had been since 23:29 11-17 (when
 ridenboard's link dropped), and the bench note said nothing was connected

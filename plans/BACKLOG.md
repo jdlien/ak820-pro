@@ -126,7 +126,8 @@ with relay 2 off. None of these runs during the drain.
 
    This is the brownout sweep ridenboard plans (riden-bridge's phase D,
    `sweep --from … --to … --step … --hold 2m --stop-if 'i<0.005'`). Until
-   that's built, it runs as a loop under `lease hold`.
+   that's built, `scripts/riden_step.py --sweep 2.40:2.00:0.02:2m
+   --stop-below-ma 5 --after 3.70:2m --board` runs it under `lease hold`.
 4. **The module's `5C` near empty, with the analyser (one lease, the case
    open).** This is the 10-31 audit's second optional check
    (`plans/AUDIT-2026-10-31.md`): whether a poll's three `5C` frames
