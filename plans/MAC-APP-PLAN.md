@@ -189,6 +189,28 @@ through MediaRemote (no fallback in the log). Input Monitoring carried over.
 So the helper stays in `Contents/Frameworks/`; no copy-out (change 1's
 fallback isn't needed).
 
+## The clean-Mac gate (12-07, Parallels, macOS 15.6.1)
+
+A fresh VM (Apple's 15.6.1 restore image, user `test`, Parallels Tools only;
+no developer tools), reset to its "clean" snapshot between runs; the
+notarized disk image from `release-macos.sh --no-upload`, downloaded in the
+VM's Safari from the Mac over Parallels' private network.
+- **First run** (`02194a5` and before): the download carried Safari's
+  quarantine; macOS's downloaded-app question; the Finder drag put it in
+  `/Applications` (not translocated); "Notarized Developer ID". But the
+  switch was off at first launch: JD, "a slider nobody thinks to click is a
+  support ticket". Hence `84b77dd` (switched on at the first launch) and,
+  after the "you should know" plugin's catch, `6db1915`/`02194a5` (never
+  from the disk image or a translocated copy; the LetsMove question).
+- **Second run, from the clean snapshot:** opened straight from the disk
+  image → "Move AK820 Agent to Applications?" → moved, opened from
+  `/Applications`, switched on by itself; the helper loaded from
+  `/Applications`; the image ejected and the agent killed: launchd restarted
+  it from `/Applications`. A reboot: the agent started at login. Switched
+  off: the job and its process gone.
+- **Still owed:** Bluetooth and the dongle on JD's Mac (a VM can't see the
+  keyboard's BLE); an update end to end with a release candidate.
+
 ## The window's look (12-07)
 
 Small and light: a compact window of menu-like rows, an icon, a label and

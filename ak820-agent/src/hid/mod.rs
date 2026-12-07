@@ -243,8 +243,8 @@ impl std::fmt::Display for Error {
         match self {
             Error::Absent => write!(
                 f,
-                "no AK820 Pro ({:04X}:{:04X}) is present -- check the cable and that the \
-                 slider is on `cable`",
+                "no AK820 Pro ({:04X}:{:04X}) on USB -- is the cable plugged in? (Bluetooth and \
+                 the 2.4G dongle don't need it; the slider's position doesn't matter)",
                 VID,
                 PID
             ),
