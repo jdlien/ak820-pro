@@ -1,59 +1,71 @@
-ak820-agent for macOS -- the host agent for an AJAZZ AK820 Pro running the QMK
+AK820 Agent for macOS -- for an AJAZZ AK820 Pro running the "Jackrabbit"
 firmware from this repository's Releases (https://github.com/jdlien/ak820-pro/releases)
 
-What it does: keeps the keyboard's LCD clock in sync with this Mac to within a
-few milliseconds, and shows the track you are playing -- Music, Spotify, any
-browser tab -- read through macOS's own now-playing service.
+What it does: keeps the keyboard's screen clock in sync with this Mac to within
+a few milliseconds, and shows the song you're playing -- Music, Spotify, a
+browser tab -- over USB, Bluetooth or the 2.4G dongle. It runs quietly in the
+background; its window is only for checking on it.
 
-Needs: a Mac with Apple silicon, macOS 15 or later, and the firmware from the
-SAME release on the keyboard. Nothing else: no Homebrew, no Python, no admin
-password.
+Needs: a Mac with Apple silicon, macOS 15 (Sequoia) or later, and the firmware
+from the SAME release on the keyboard (flash it first: README, "Get started").
+Nothing else: no Homebrew, no Python, no Terminal.
 
-1. Open the disk image. Leave it mounted.
-2. Open Terminal and run (the quotes matter, the volume name has spaces):
+Installing
+1. Download AK820Agent-x.y.z.dmg from the release and open it.
+2. Drag AK820 Agent onto the Applications folder beside it. Eject the disk.
+3. Open AK820 Agent from Applications. macOS asks whether to open an app
+   downloaded from the internet: Open.
+4. Turn the switch at the top on. macOS notes that AK820 Agent added a
+   background item: that's the agent, which now starts at every login. It
+   appears in System Settings > General > Login Items as "AK820 Agent".
+5. Bluetooth: click "Allow..." on the Bluetooth line, then turn AK820 Agent on
+   in the Input Monitoring list that opens. The agent restarts by itself to
+   pick it up. (It needs this only to send to the keyboard over Bluetooth, by
+   its lock lights; USB and the dongle don't.)
+6. Music or Spotify: the first time macOS's own now-playing service says
+   nothing while one of them is open, macOS asks whether AK820 Agent may
+   control it. Allow: it only reads what's playing.
 
-       "/Volumes/AK820 Agent/ak820" install --clock
+Close the window whenever you like: the agent keeps running without it.
 
-   That copies ak820, ak820-agent and nowplaying-mediaremote.dylib to
-   ~/Library/Application Support/ak820pro/bin, writes a LaunchAgent
-   (com.jdlien.ak820pro.agent) that starts at login, and starts it now. You
-   can eject and delete the disk image afterwards.
+The window
+  Keyboard     how the keyboard is connected now (USB, Bluetooth, 2.4G dongle)
+  Now playing  what the keyboard was last sent
+  Clock        in sync, with the last sync's offset in milliseconds
+  Firmware     which release the keyboard runs, read over USB, and whether it's
+               healthy (no stalls, no watchdog resets)
+  Bluetooth    whether the agent may use the Bluetooth channel
+  Updates      when it last checked; Check looks now
+  Open Log     the agent's log, in Console
 
-   --clock makes the daemon sync the clock as well as show the track. Leave it
-   off only if you run the repository's Python timekeeper from hostagent/ and
-   want to keep it. With --clock, install stops and disables that timekeeper,
-   because two clock writers corrupt each other's learning; the daemon refuses
-   --clock while it is still enabled. If the repository's bash now-playing
-   agent is installed, install stops and disables it too: the daemon replaces it.
+Updates
+  Once a week the agent checks for a new version, without opening the window.
+  If there is one, macOS shows Sparkle's update window: it asks before
+  installing, and installs only an update signed by this project. An update
+  that needs newer keyboard firmware says so first.
 
-3. Useful afterwards. The installed copy is not on your PATH:
+Uninstalling
+  Turn the switch off, quit, and drag AK820 Agent to the Trash. (Turn it off
+  first: trashed while on, the agent keeps running until it next stops, and
+  macOS keeps a dead entry for it until then.) The log and status files stay in
+  ~/Library/Logs/ak820pro and ~/Library/Application Support/ak820pro; delete
+  them by hand if you want them gone.
 
-       ~/Library/Application\ Support/ak820pro/bin/ak820 status
+If you installed the agent from the repository by hand before
+  (ak820 install, or hostagent/install-agents.sh), the app won't switch on beside
+  it: two agents would fight over the clock. Remove the old one first:
+    ~/Library/Application\ Support/ak820pro/bin/ak820 uninstall
+  and, if you ran the older scripts, hostagent/install-agents.sh --uninstall.
 
-   ak820 status          is it running, the last sync and push, the board's health counters
-   ak820 clock           read the keyboard's clock once (refuses while something else owns it)
-   ak820 probe           what macOS says is playing, without touching the keyboard
-   ak820 health          the firmware's counters
+Known limits
+  Now playing reads macOS's private now-playing service through a small helper
+  that /usr/bin/perl hosts (Apple limits that service to its own programs since
+  macOS 15.4; source in ak820-agent/helper). A future macOS may close that off;
+  the agent then says so in its log, falls back to asking Music and Spotify
+  directly, and the clock keeps working regardless.
 
-   Log:    ~/Library/Logs/ak820pro/ak820-agent.log
-   Status: ~/Library/Application Support/ak820pro/ak820-agent.status
-
-4. Automation permission. Normally nothing asks. If macOS reports nothing
-   playing while Music or Spotify is open, the daemon asks the player directly
-   (at most once a minute), and macOS shows "ak820-agent wants access to
-   control Music". Allow it. A refusal is logged and shown in `ak820 status`,
-   never mistaken for "nothing playing".
-
-5. Uninstall:
-
-       ~/Library/Application\ Support/ak820pro/bin/ak820 uninstall
-
-   It stops and removes the LaunchAgent. If it replaced the repository's bash
-   now-playing agent or Python timekeeper, it enables and starts them again
-   (--keep-bash-off / --keep-timekeeper-off to leave them off). The binaries
-   and logs stay in the folders above; delete them by hand if you want them gone.
-
-Known limits: the now-playing half depends on a private macOS framework through
-a small helper hosted by /usr/bin/perl (source in the repository, ak820-agent/
-helper). A future macOS may close that off; the daemon then says so in its log
-and status, and the clock keeps working regardless.
+For developers
+  The app is ak820-agent/macos-app (SwiftUI) around the Rust agent;
+  scripts/build-macos-app.sh builds it, scripts/release-macos.sh releases it
+  (plans/MAC-APP-PLAN.md). `ak820 install` still installs the agent alone,
+  without the app, from a clone.
