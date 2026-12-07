@@ -214,6 +214,24 @@ def convert(block, g):
     return bytes([g.magic, a]) + b"".join(recs)
 
 
+def check_records(block):
+    """Every occupied record in a backup's block whole: a saved profile's
+    state and crc, the last record's (0xA4's eighth) state and crc. Checked
+    before anything is written: the fallbacks below take a record's crc again
+    as they clear a field, so a damaged record the board refused would come
+    back stamped valid (codex, the Music plan's review of the code, 1)."""
+    for s in range(block_slots(block)):
+        r = block[2 + s * REC:2 + (s + 1) * REC]
+        if r[0] == 0:
+            continue
+        last = block[0] == MAGIC_V4 and s == LAST
+        state_ok = (r[0] & ~1) == PS_LAST if last else r[0] == 0x01
+        if not state_ok or r[26] != crc8(r[1:26]):
+            what = "the other side's settings as left (the last record)" if last else f"slot {s + 1}"
+            raise SystemExit(f"the backup's {what} is damaged (its state or crc) -- not restoring the profiles; "
+                             "flash with --no-profiles, or restore from another backup")
+
+
 def normalized(block):
     """The block as the board's commit leaves it: an active slot that points
     at an empty slot, or past the profiles, reads none (0xFF; since 10-27
@@ -500,6 +518,11 @@ def decode_block(b):
     return d
 
 
+def music_note(d):
+    """", music <value>" for a record that holds the clock byte, else nothing (12-07)."""
+    return f", music {d['music']}" if "music" in d else ""
+
+
 def describe(doc):
     lines = []
     blk = doc.get("decoded", {}).get("block", {})
@@ -523,13 +546,13 @@ def describe(doc):
             else:
                 l = s.get("lighting", {})
                 lines.append(f" {mark} slot {i + 1}: {s['name']}: {l.get('effect')} h{l.get('hue')} s{l.get('sat')} "
-                             f"v{l.get('val')}, screen {s.get('screen')}%, clock {s.get('clock')}, music {s.get('music')}")
+                             f"v{l.get('val')}, screen {s.get('screen')}%, clock {s.get('clock')}" + music_note(s))
         last = blk.get("last")
         if isinstance(last, dict):
             l = last.get("lighting", {})
             lines.append(f"    {'Windows' if last['side'] == 'windows' else 'the Mac'}'s settings as left: "
                          f"{l.get('effect')} h{l.get('hue')} s{l.get('sat')} v{l.get('val')}, screen "
-                         f"{last.get('screen')}%, clock {last.get('clock')}, music {last.get('music')}")
+                         f"{last.get('screen')}%, clock {last.get('clock')}" + music_note(last))
         elif last == "damaged":
             lines.append("    the other side's settings as left: damaged (reads as none)")
     lv = doc.get("decoded", {}).get("live")
@@ -537,7 +560,7 @@ def describe(doc):
         l = lv.get("lighting", {})
         lines.append(f"live: {l.get('effect')} {'on' if l.get('on') else 'off'} h{l.get('hue')} s{l.get('sat')} "
                      f"v{l.get('val')} speed {l.get('speed')}, screen {lv.get('screen')}%, locks {lv.get('lock_lights')}, "
-                     f"charging {lv.get('charging_light')}, clock {lv.get('clock')}, music {lv.get('music')}, "
+                     f"charging {lv.get('charging_light')}, clock {lv.get('clock')}{music_note(lv)}, "
                      f"battery {lv.get('battery')}, "
                      + (f"font {lv['font']}, " if "font" in lv else "") + f"power {lv.get('power')}")
     return "\n".join(lines)
@@ -595,6 +618,7 @@ def cmd_restore(path, block_only, live_only):
         if not live_only:
             if SLOTS_OF.get(block[0]) == block_slots(block):
                 try:   # codex (10-27): a backup that won't fit leaves the live settings to restore all the same
+                    check_records(block)
                     want = convert(block, g)
                 except SystemExit as e:
                     block_err = str(e)
@@ -671,6 +695,18 @@ def cmd_fits(path):
     return 0
 
 
+def decoded_again(saved):
+    """A backup with its records decoded by this tool, not the decode it was
+    saved with: an older tool's lacks what it didn't know (Music, 12-07), and
+    the same bytes would read differently from the board's (codex)."""
+    out = dict(saved)
+    try:
+        out["decoded"] = {"block": decode_block(bytes.fromhex(saved["block"])), "live": decode(bytes.fromhex(saved["live"]))}
+    except (KeyError, ValueError, IndexError):
+        pass   # a malformed backup: its own decode, as before
+    return out
+
+
 def cmd_show(path):
     h = open_device()
     try:
@@ -684,7 +720,7 @@ def cmd_show(path):
             saved = json.load(f)
         same = saved.get("block") == doc["block"] and saved.get("live") == doc["live"]
         print(f"\nbackup ({saved.get('saved', '?')}, {'same' if same else 'DIFFERENT'}):")
-        print(describe(saved))
+        print(describe(decoded_again(saved)))
     else:
         print(f"\nbackup: none at {path}")
     return 0

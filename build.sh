@@ -230,6 +230,29 @@ else
   echo "RAM: heap gap $heap_gap B (floor 128)"
   (( heap_gap >= 128 )) || { echo "FAIL: the heap gap is $heap_gap B, under the 128 B floor (C5)" >&2; fail=1; }
 fi
+# The image against the settings store (codex, plans/review-codex-music-plan-2026-12-07.md, the code's review):
+# the linker knows only the 256 KB, but the emulated EEPROM's backing store sits at the flash's top, below its
+# last 1 KiB sector (the board's WEAR_LEVELING_EFL_OMIT_LAST_SECTOR_COUNT 1, the sector of the bootloader's
+# flag at 0x3FFFC): 2 KiB (QMK's default WEAR_LEVELING_BACKING_SIZE) from 0x3F400. Every loadable byte but that
+# flag -- the code, the vectors, .data's load image -- must end below it, or a settings write erases code. A
+# change to the backing size or the omitted sectors moves this line.
+store=$((0x3F400))
+img_end=$(arm-none-eabi-readelf -lW "$s_elf" | python3 -c '
+import sys
+m = 0
+for l in sys.stdin:
+    f = l.split()
+    if f and f[0] == "LOAD":
+        pa, fs = int(f[3], 16), int(f[4], 16)
+        if fs and pa < 0x20000000 and pa != 0x3FFFC:
+            m = max(m, pa + fs)
+print(m)')
+if [[ -z "$img_end" || "$img_end" == 0 ]]; then
+  echo "FAIL: no loadable flash segment found in the ELF (readelf)" >&2; fail=1
+else
+  printf 'flash: the image ends at 0x%05X, %d B below the settings store at 0x%05X\n' "$img_end" $(( store - img_end )) "$store"
+  (( img_end <= store )) || { echo "FAIL: the image reaches the settings store (0x3F400): a settings write would erase code" >&2; fail=1; }
+fi
 if (( fail )); then echo "Structural checks FAILED; nothing published." >&2; exit 1; fi
 
 # The manifest scripts/symbolize.sh resolves a board-reported token through.

@@ -670,7 +670,8 @@ Display-only: `rtc/` still keeps the time.
   ends and the overlap test is half-open. Every whole-band clear goes
   through `clock_band_clear()` so the two shadows cannot disagree.
 - **off** clears the band once; the playback timer still takes it while
-  playing. A forced clock-band repaint (mode or owner change) now paints on
+  playing (on `music-setting`: unless the Music setting is Title only or
+  Off, below). A forced clock-band repaint (mode or owner change) now paints on
   the next 10 Hz tick instead of waiting for the second edge.
 
 ## Playback position (replaces the clock while playing)
@@ -690,6 +691,52 @@ MILLISECONDS.** Wrong handling shows a 3-min track as 3 s and looks exactly
 like a firmware bug. ⚠️ Browser media is invisible (no scripting
 dictionary); the only route is the private MediaRemote framework,
 deliberately not used.
+
+## The Music setting: who draws the song (12-07)
+
+⚠️ **On the branch `music-setting` (`5dd9731a99`), not yet in a release or on
+a board.** The menu's Music page and `Fn`+`M` (`MUSIC_MODE`) pick how the dashboard
+shows a song ([`plans/MUSIC-DISPLAY-PLAN.md`](../plans/MUSIC-DISPLAY-PLAN.md)):
+
+| Value | The song's lines | The clock's band while playing |
+|---|---|---|
+| Elapsed (the default) | shown | `2:34/18:45` |
+| Remaining | shown | `-16:11` (the position alone without a duration) |
+| Title only | shown | the clock, in its format (Off included) |
+| Off | hidden | the clock |
+
+- **The band's owner is `pb_owns()`**: playing, in Elapsed or Remaining.
+  `draw_clock()` and the deep sleep's wake check (`display_wake_repainted()`)
+  decide by it, and every whole-band clear asks whether *it* changed, not
+  `pb.active`: a song starting, stopping or expiring under Title only or Off
+  clears nothing, so the clock doesn't flash. The anchor and the position
+  are kept in every value, so Elapsed shows the right time the moment it is
+  picked.
+- **The text slot draws by `text_shown()`** (`text_present` and not Off): an
+  Off slot paints as an empty one, `BAND_NONE`, so it notes no message and
+  Lights out stays dark for a new song. `text_present` still drives the
+  20 s expiry, the readout's lease that the radio's playback words are
+  checked against (`display_text_lease_left()`), the icon's updates and the
+  getters: the host text is kept, and shows again at once.
+- **A change of value repaints what it moved**, through the paths a song's
+  own changes use (`display_set_music_mode()`): the band's owner flips
+  through `clock_force_repaint`, Elapsed and Remaining through the readout's
+  diff path (`pb_repaint`), the lines into or out of Off through
+  `text_dirty`. **A staged text sequence under way runs on**, its steps
+  reading `text_shown()` as they go: its icon steps draw no icon once the
+  lines are hidden (they hold the icon chosen when the sequence began), its
+  clear removes the one up, and `text_dirty` brings the next. Its icon clear
+  records the icon as not drawn, and `icon_clobbered` is kept until the icon
+  is repainted or gone, not reset at a sequence's start. (Dropping the
+  sequence instead could leave an old line's remains or a clipped icon:
+  codex's reviews, `plans/review-codex-music-plan-2026-12-07.md`.)
+- **The wake** waits for the clock's own paint: `draw_clock()` records the
+  RTC generation only on the clock's path, so a readout that hands the band
+  back during a wake (its end, or `Fn`+`M`) holds the backlight until the
+  clock is up.
+- **Saved in the clock byte's bits 3-4** (`kb_clock_byte()`), beside the
+  clock in bits 0-2, in kb_eeconfig and in a profile's `PR_CLOCK`; 0 is
+  Elapsed, so a zeroed or older byte reads it.
 
 ## The animation slot (stock, orphaned, empty)
 

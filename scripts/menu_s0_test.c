@@ -5916,17 +5916,25 @@ static void music_face(uint8_t font, uint8_t face) {
     m_settle();
     CHECK(fk_music == PLAYBACK_MUSIC_ELAPSED && row_bad(T_MUSIC % page, cells2(FONT_MONO_I_MUSIC "Music", tops[0]), MENU_LIT) == 0);
     m_unflash();
-    /* About's snapshot, then Music within one RTC second: the page's own
-     * time, not About's bytes (the page-scoped union). */
+    /* About's snapshot, then Music at the very tick About's bytes would say
+     * the time was read: the page reads the RTC afresh as it opens (one
+     * read), not About's bytes (the page-scoped union; codex, the code's
+     * review: the tick must collide for the test to mean it). */
     m_turn(T_DIAG - T_MUSIC);
     m_click();
     m_click();   /* System info */
+    m_settle();
     CHECK(title_bad(FONT_MONO_I_DIAG " System info") == 0);
     m_hold();
     m_hold();
+    union { env_about_t a; struct { env_time_t t; uint16_t tick; uint8_t have, st; } c; } u = {.a = fk_about};
+    CHECK(u.c.have && (u.c.st & 1u));
+    fk_tick       = u.c.tick;
+    fk_time_reads = 0;
     m_turn(T_MUSIC - T_DIAG);
     m_click();
-    CHECK(sub5_screen() == SC_MUSIC && music_rows_bad(1, 0, "15:54") == 0);
+    m_settle();
+    CHECK(sub5_screen() == SC_MUSIC && fk_time_reads == 1 && music_rows_bad(1, 0, "15:54") == 0);
     m_hold();
     CHECK(op27(11, 0, 0) == MI_OK && po_session() == SESSION_NONE);
     CHECK(fk_oob == oob && max_pass_bytes <= MB_PASS_BYTES && menu_max_lit <= 1 && menu_max_cursor <= 1);

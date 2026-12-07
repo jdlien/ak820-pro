@@ -1,19 +1,21 @@
 # How the dashboard shows what's playing: a Music setting (plan, revision 3, 2026-12-07)
 
 **Status: built, host-tested, not yet on a board.** Revision 3 answers
-codex's review of revision 2
+codex's review of revision 2, and its review of the code after
 ([`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md),
-every finding dispositioned). It's built on `music-setting`
+every finding of both dispositioned). It's built on `music-setting`
 (qmk_firmware-ak820pro, from `radio-clock` `066ba5e215`) while the dongle
 clock's accuracy gate runs
 (`plans/RADIO-CLOCK-PLAN.md`, G2). Nothing is flashed to white until G2 has
 passed and JD says so. Black (Warren's, on gremlin) can take it sooner, on
 Warren's word. It goes in a release after the dongle clock.
 
-**Revision 3** (codex's review): Music takes nodes 11 and 12 and Shortcuts
+**Revision 3** (codex's reviews): Music takes nodes 11 and 12 and Shortcuts
 keeps 13; the host's restore strips Music's bits for an older firmware, as it
-does the face's; a staged repaint of the song's lines is dropped when they go
-into or out of Off; the board scripts name their rows and stop at the first
+does the face's, and refuses a damaged backup record first; a staged repaint
+of the song's lines draws no icon once they're hidden, and the icon's damage
+is kept until it's repaired; the wake waits for the clock's own paint;
+`build.sh` checks the image against the settings store; the board scripts name their rows and stop at the first
 surprise; the fakes are the harnesses', not `menu_fixture.c`'s; the board list
 gains codex's cases.
 
@@ -308,12 +310,18 @@ What follows the topics:
   `clock_force_repaint` when `pb_owns()` changes, `pb_repaint` between
   Elapsed and Remaining while the readout owns the band, and `text_dirty`
   into or out of Off. All three paint through the paths a song's own changes
-  use: the glyph queue, the staged text slot. Into or out of Off it also
-  drops a staged text sequence under way (codex: its icon steps hold the
-  icon chosen when it began, and would paint the play icon after Off), and
-  the sequence's icon clear records the icon as no longer drawn, so a
-  sequence dropped between its clear and its draw leaves the next one to
-  draw it.
+  use: the glyph queue, the staged text slot. A staged sequence under way
+  runs on: its steps read `text_shown()` as they go, so its icon steps draw
+  no icon once the lines are hidden (codex: they held the icon chosen when it
+  began) and its clear removes the one up. Its icon clear records the icon as
+  not drawn; `icon_clobbered` is kept until the icon is repainted or gone,
+  not reset at a sequence's start. (Dropping the sequence, revision 3's
+  first answer, could leave an old line's remains or a clipped icon: codex's
+  review of the code.)
+- **The wake:** `draw_clock()` records the RTC generation the deep sleep's
+  hold waits on only when it paints the clock, so a readout that hands the
+  band back during the wake (its end, or `Fn`+`M`) leaves the hold waiting
+  for the clock.
 
 ### The rest
 
@@ -328,8 +336,14 @@ What follows the topics:
 - `profiles.c`: `body_ok()`, `capture_body()`, `prof_apply()` as above; and
   `menu.c`'s profile summary reads the clock's bits alone.
 - `ak820pro.c`: `MUSIC_MODE` as `CLK_MODE`, with its overlay names.
-- `hostagent/ak820profiles.py`: decodes and shows `music`, and its restore
-  falls back for an older firmware (above).
+- `hostagent/ak820profiles.py`: decodes and shows `music` (only where a
+  record holds the clock byte; `show` decodes a backup's bytes afresh), its
+  restore refuses a backup with a damaged record before writing anything
+  (the fallbacks take a record's crc again), and falls back for an older
+  firmware (above).
+- `build.sh`: every loadable byte but the bootloader's flag must end below
+  the settings store at 0x3F400 (the backing store's 2 KiB under the flash's
+  last, omitted 1 KiB sector); it prints the margin.
 
 ## Tests and gates
 
@@ -362,9 +376,11 @@ What follows the topics:
     `scripts/check_via_sync.py`; `gen_menu_text.py --check` and
     `gen_mono_font.py --check`.
 - **Builds:** dev and daily clean, `build.sh`'s checks. Against
-  `066ba5e215`'s: the dev heap gap unchanged at 272 B (daily 1,784 B), text
-  +1,420 B on dev (256,142 B, about 3.9 KB below the 2 KB settings store at
-  the top of the 256 KB flash) and +1,044 B on daily.
+  `066ba5e215`'s: the dev heap gap unchanged at 272 B (daily 1,784 B); the
+  image grows about 1.5 KB on dev and 1.1 KB on daily. ⚠️ **The dev image
+  ends 2,856 B below the settings store** (0x3E8D8 against 0x3F400; daily
+  29,276 B): the next dev-only feature may not fit, and `build.sh` now fails
+  a build that reaches it.
 - **On a board, with a track playing** (CLAUDE.md's rule for display
   changes): black first, through Warren; white after G2, on JD's word.
   Each value across the clock formats (Off included); a track over an hour;
@@ -385,10 +401,16 @@ What follows the topics:
   asked for: the band's owner change, and Elapsed to Remaining past an hour,
   each with a two-line title, a lock change and an RTC edge together.
 
-## Docs to update at build
+## Docs
 
-`plans/MENU-TEXT.md` (the top level, Music, Diagnostics, Help's two rows and
-Shortcuts), [docs/display.md](../docs/display.md) (the band's owners, the
-text slot under Off), the README's shortcuts, `CLAUDE.md`'s "Stock Fn
-shortcuts" (`Fn`+`M`, Bootloader's place, Help), and the release notes (the
-`Fn`+`M` binding for existing boards, the downgrade).
+Done with the build: `plans/MENU-TEXT.md` (the top level, Music,
+Diagnostics, Help's two rows and Shortcuts) and
+[docs/display.md](../docs/display.md) ("The Music setting: who draws the
+song", marked as the branch's).
+
+**At the merge, not before** (they describe what boards run): the README
+(the menu's list gains Music and Diagnostics' bootloader, Help loses its
+controls; Profiles names the Music setting; the shortcut table gains
+`Fn`+`M`), `CLAUDE.md`'s "Stock Fn shortcuts" (`Fn`+`M`; Bootloader in
+Diagnostics; Help's two rows), and the release notes (the `Fn`+`M` binding
+for existing boards, the downgrade).

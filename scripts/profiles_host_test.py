@@ -223,7 +223,8 @@ class FakeBoard:
         elif sub == 3:
             self.commits += 1
             recs = [bytes(self.staged[2 + i * ap.REC:2 + (i + 1) * ap.REC]) for i in range(8)]
-            bad = self.refuse or any(r[0] != 0 and (self.bv_bad(r[12]) or self.clock_bad(r[11])) for r in recs)
+            bad = self.refuse or any(r[0] != 0 and (r[26] != ap.crc8(r[1:26]) or self.bv_bad(r[12]) or
+                                                    self.clock_bad(r[11])) for r in recs)   # 12-07: the crc too
             if bad:
                 self.block = bytes([ap.MAGIC_V4, 0xFF]) + bytes(8 * ap.REC)
             else:
@@ -459,6 +460,47 @@ for where in ("slot", "last"):
                   ((got_slot[12] & ap.BV_REG) != 0) == (not kw.get("old")) and
                   "profiles restored and read back" in out and ("with Elapsed" in out) == bool(kw),
                   f"cmd_restore, Music in the {where}, {kw or 'this firmware'}: {res} {b.commits} {out}")
+
+# Codex's review of the code (1): a damaged record in the backup is refused before anything is written, never
+# taken for an older firmware's refusal and stamped valid by a fallback's crc. Its reproduction: a profile with
+# Music set to Remaining, its hue flipped from 36 to 37 after its crc.
+dmg = bytearray(mrec(4 | 1 << 3, 2, 36)); dmg[4] = 37
+for where, at in (("slot 1", 0), ("the last record", 7)):
+    blk = bytearray(bytes([ap.MAGIC_V4, 0xF0]) + bytes(8 * ap.REC))
+    rec_ = bytearray(dmg)
+    if at == 7:
+        rec_[0] = ap.PS_LAST | 1
+    blk[2 + at * ap.REC:2 + (at + 1) * ap.REC] = rec_
+    try:
+        ap.check_records(bytes(blk))
+        check(False, f"check_records: a damaged {where} passed")
+    except SystemExit as e:
+        check("damaged" in str(e), f"check_records names it: {e}")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "p.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"format": 4, "block": bytes(blk).hex(), "live": e_l.hex()}, f)
+        for kw in ({}, {"pre_music": True}):
+            b = FakeBoard(live_rec(1), **kw)
+            ap.open_device = lambda: b
+            (res, out) = quiet(ap.cmd_restore, path, False, False)
+            check(res == 4 and b.commits == 0 and not any(x in (1, 2, 3) for x in b.subs) and b.live == e_l and
+                  "NOT restored" in out and "damaged" in out and "with Elapsed" not in out,
+                  f"cmd_restore, a damaged {where}, {kw or 'this firmware'}: {res} {b.commits} {b.subs} {out}")
+ok_blk = bytes([ap.MAGIC_V4, 0xF0]) + mrec(4 | 1 << 3, 2, 36) + bytes(6 * ap.REC) + mrec(0, 1, 36, ap.PS_LAST | 1)
+try:
+    ap.check_records(ok_blk)
+    ap.check_records(bytes([ap.MAGIC_V4, 0xFF]) + bytes(8 * ap.REC))
+    check(True, "")
+except SystemExit as e:
+    check(False, f"check_records refused a whole block: {e}")
+# Codex (7): describe names Music only where the record holds the clock byte; show decodes a backup's bytes
+# afresh, so an older tool's backup (no "music" in its decode) shows Elapsed as the board would.
+check("music" not in ap.describe({"decoded": {"live": ap.decode(rec(11))}}), "describe: no Music without the clock byte")
+old_doc = {"block": (bytes([ap.MAGIC_V4, 0xFF]) + bytes(8 * ap.REC)).hex(), "live": e_l.hex(),
+           "decoded": {"block": {"formatted": True, "slots": []}, "live": {"clock": "24h"}}}
+check("clock 24h, music elapsed" in ap.describe(ap.decoded_again(old_doc)) and
+      "music" not in ap.describe(old_doc), "decoded_again: an older backup's records read as the board reads them")
 
 print("host conversion:", "all checks passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

@@ -98,12 +98,20 @@ static bool kb_write(const char *why) {
     char w[48];
     if (!memcmp(&c_kb, &kb, sizeof kb)) return true;
     c_kb = kb;
+    /* The block's lines as kb_eeconfig.c lays it out, four value bytes a
+     * line (12-07, codex: the screen level and the clock byte lie on either
+     * side of a line): bytes 0-3 the slot, the RTC period and the screen;
+     * 4-7 the clock byte (the clock and Music), the battery level, the power
+     * mode, the lock lights; 8-9 the charging light, the readout and face. */
     snprintf(w, sizeof w, "kb_eeconfig line 0 (%s)", why);
     if (!line(w)) return false;
-    d_kb.lcd = kb.lcd; d_kb.ind[0] = kb.ind[0]; d_kb.ind[1] = kb.ind[1]; d_kb.clock = kb.clock; d_kb.music = kb.music;
+    d_kb.lcd = kb.lcd;
     snprintf(w, sizeof w, "kb_eeconfig line 1 (%s)", why);
     if (!line(w)) return false;
-    d_kb.view = kb.view; d_kb.font = kb.font;
+    d_kb.clock = kb.clock; d_kb.music = kb.music; d_kb.ind[0] = kb.ind[0];
+    snprintf(w, sizeof w, "kb_eeconfig line 2 (%s)", why);
+    if (!line(w)) return false;
+    d_kb.ind[1] = kb.ind[1]; d_kb.view = kb.view; d_kb.font = kb.font;
     return true;
 }
 static bool rgb_write(const char *why) {
@@ -170,9 +178,21 @@ static void settle_all(void) {
     fk_pending = false;
     prof_tick();
 }
-/* The look: the screen level and the hue, both one value v. */
-static void set_look(uint8_t v) { env_lcd_set(v, true); env_rgb_hsv(v, rgb.s, rgb.v, true); }
-static int  look(void) { return kb.lcd == rgb.h ? kb.lcd : -1; }   /* -1: a mix of two sides' */
+/* The look: the screen level and the hue, both one value v; and (12-07,
+ * codex) the clock and the Music setting from it, so a side's look carries
+ * the clock byte too, each side's its own (20: 24h, Elapsed; 25: 12h,
+ * Remaining; 90: 24h:ss, Title only; 95: 12h:ss, Off). */
+static uint8_t look_clock(uint8_t v) { return (uint8_t)((v / 5u) % 6u); }
+static uint8_t look_music(uint8_t v) { return (uint8_t)((v / 5u) % 4u); }
+static void    set_look(uint8_t v) {
+    env_lcd_set(v, true);
+    env_rgb_hsv(v, rgb.s, rgb.v, true);
+    env_clock_set(look_clock(v));
+    env_music_set(look_music(v));
+}
+static int look(void) {   /* -1: a mix of two sides' */
+    return kb.lcd == rgb.h && kb.clock == look_clock(kb.lcd) && kb.music == look_music(kb.lcd) ? kb.lcd : -1;
+}
 static uint8_t last_state(void) { return ee[PROF_BASE + PROF_REC_OFF(PROF_LAST) + PR_STATE]; }
 static uint8_t last_lcd(void) { return ee[PROF_BASE + PROF_REC_OFF(PROF_LAST) + PR_LCD]; }
 static void flip(bool mac) { prof_switch(mac); ticks(3); }

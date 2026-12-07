@@ -294,18 +294,22 @@ int main(void) {
      * the other field only from a valid byte, and writes nothing when the
      * byte already is it (codex, the plan's review, 4); both orders; a
      * reboot; the arguments out of range ignored. The other bytes kept. */
+    /* Every other byte kept, byte 9 too (a readout and a face that aren't
+     * the defaults: codex, the code's review). */
+    static const uint8_t base10[10] = {0x32, 0x40, 0x82, 43, 2, 150, 2, 31, 9, 0x06};
+#define SAME_BUT_4() (memcmp(stored, base10, 4) == 0 && memcmp(stored + 5, base10 + 5, 5) == 0)
     for (int b = 0; b < 256; b++) {
         bool    garbage = (b & 0xE0) != 0 || (b & 7) > 6;
         uint8_t clk_p1 = garbage ? 0u : (uint8_t)(b & 7), mus = garbage ? 0u : (uint8_t)((b >> 3) & 3);
         uint8_t cm = 0xEE;
-        memcpy(stored, old9, sizeof old9);
+        memcpy(stored, base10, sizeof base10);
         stored[4] = (uint8_t)b;
         boot();
         bool have = kb_eeconfig_get_clock_mode(&cm);
         CHECK(have == (clk_p1 != 0) && (!have || cm == clk_p1 - 1u) && kb_eeconfig_get_music_mode() == mus,
               "byte 0x%02x: clock %d %u, music %u", b, have, cm, kb_eeconfig_get_music_mode());
         for (uint8_t c = 0; c < 6; c++) {
-            memcpy(stored, old9, sizeof old9);
+            memcpy(stored, base10, sizeof base10);
             stored[4] = (uint8_t)b;
             boot();
             writes = 0;
@@ -313,12 +317,11 @@ int main(void) {
             uint8_t want = (uint8_t)((c + 1u) | (uint8_t)(mus << 3));
             CHECK(kb_eeconfig_get_clock_mode(&cm) && cm == c && kb_eeconfig_get_music_mode() == mus, "0x%02x, clock %u", b, c);
             settle();
-            CHECK(writes == (want != (uint8_t)b) && stored[4] == want && memcmp(stored, old9, 4) == 0 &&
-                      memcmp(stored + 5, old9 + 5, sizeof old9 - 5) == 0,
+            CHECK(writes == (want != (uint8_t)b) && stored[4] == want && SAME_BUT_4(),
                   "0x%02x, clock %u: 0x%02x in %d, got 0x%02x", b, c, want, writes, stored[4]);
         }
         for (uint8_t m = 0; m < 4; m++) {
-            memcpy(stored, old9, sizeof old9);
+            memcpy(stored, base10, sizeof base10);
             stored[4] = (uint8_t)b;
             boot();
             writes = 0;
@@ -328,13 +331,12 @@ int main(void) {
             CHECK(kb_eeconfig_get_music_mode() == m && have == (clk_p1 != 0) && (!have || cm == clk_p1 - 1u),
                   "0x%02x, music %u", b, m);
             settle();
-            CHECK(writes == (want != (uint8_t)b) && stored[4] == want && memcmp(stored, old9, 4) == 0 &&
-                      memcmp(stored + 5, old9 + 5, sizeof old9 - 5) == 0,
+            CHECK(writes == (want != (uint8_t)b) && stored[4] == want && SAME_BUT_4(),
                   "0x%02x, music %u: 0x%02x in %d, got 0x%02x", b, m, want, writes, stored[4]);
         }
         /* Both orders from this byte land on one byte, which a reboot reads back. */
         for (int first = 0; first < 2; first++) {
-            memcpy(stored, old9, sizeof old9);
+            memcpy(stored, base10, sizeof base10);
             stored[4] = (uint8_t)b;
             boot();
             if (first) { kb_eeconfig_set_music_mode(2); kb_eeconfig_set_clock_mode(5); }
