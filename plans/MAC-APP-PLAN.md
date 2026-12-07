@@ -134,6 +134,43 @@ AK820 Agent.app/Contents/
    token (v7 and later), with the time it was read and over which route,
    for the update guard.
 
+## S1's results (12-07, Buzz, macOS 27.2)
+
+`ak820-agent/spikes/macapp/`: the real daemon, CLI and helper in a signed
+`/Applications/AK820 Agent.app`, its job registered through SMAppService.
+- **Registration:** `register()` gives `.enabled` at once, no approval step.
+  Before the first registration the status reads `.notFound`, after an
+  `unregister()` `.notRegistered`: both mean off.
+- **The job runs as planned:** `BundleProgram` plus `ProgramArguments` with
+  argv[0], `AssociatedBundleIdentifiers` naming the app, no `--log`. The clock
+  synced over USB and now playing worked, perl loading the helper in place
+  from `Contents/Frameworks/` (not quarantined here; S2 is the quarantined
+  case).
+- **The CLI's fence holds:** `ak820 install` refuses while the app's job is
+  loaded.
+- **Input Monitoring is the app's:** granted to the app (its own
+  `IOHIDRequestAccess`, then JD's switch), it covers the agent, which macOS
+  attributes to the app. A running agent doesn't see a new grant: the one
+  started before the grant read `unknown` after it, the next one `granted` at
+  once. The hand-installed agent's old grant doesn't carry over. So the app
+  asks in its own process and then restarts its agent; the daemon still
+  never asks.
+- **Still to see:** the Login Items row (its name and icon); moving the app,
+  trashing it while on, logging out and in; Automation's attribution for
+  Music and Spotify (expected to be the app's too, as Input Monitoring is).
+
+## The window's look (12-07)
+
+Small and light: a compact window of menu-like rows, an icon, a label and
+a short value each (the agent's switch; the keyboard and how it's connected;
+what's playing; the clock; Bluetooth's permission; updates), the text
+display small. Icons from **SF Symbols**: they come with macOS, cost the app
+nothing in size, follow dark mode, accent colours and text size, and carry no
+licence question in a public repo (the Font Awesome Pro set in
+`~/Documents/FontAwesome` can't be committed here, as the menu icons
+couldn't). The app quits when its window closes: nothing of it stays
+resident but the agent.
+
 ## Spikes, before the app is built
 
 - **S1, Service Management and TCC with the real process chain.** A
