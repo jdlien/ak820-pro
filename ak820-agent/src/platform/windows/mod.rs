@@ -98,9 +98,12 @@ impl crate::platform::Platform for Native {
         smtc::MediaWorker::spawn(interval.min(Duration::from_millis(500)))
     }
 
-    // `radio_clock_latency_ms` keeps its default (None, so no radio clock
-    // frames) until gremlin's dongle is measured with `ak820 radio anchor N`
-    // (RADIO-CLOCK-PLAN, G1; the Mac's is 6 ms).
+    /// Measured on gremlin, 12-07: median 6.2 ms over 200 frames, p10-p90
+    /// 2.6 ms, inside the spread rule, the Mac's figure exactly
+    /// (`history/radio-clock-latency-gremlin-20261207/`).
+    fn radio_clock_latency_ms() -> Option<(i32, bool)> {
+        Some((6, false))
+    }
 
     fn wall_ms_at(at: std::time::Instant) -> Option<i64> {
         lock_lights::wall_ms_at(at)
