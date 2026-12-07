@@ -31,6 +31,11 @@ final class Model: ObservableObject {
     /// used the switch: after that the switch is the user's alone.
     static let decidedKey = "AgentSwitchDecided"
 
+    /// Running from the disk image (or a translocated copy of it): the agent
+    /// would be registered there and die at the eject (S1: a moved app breaks
+    /// its agent). So nothing is switched on until the app is in Applications.
+    @Published var misplaced = Model.runningFromDiskImage()
+
     init() {
         service = agent.status
         warning = Model.olderAgent()
@@ -59,7 +64,7 @@ final class Model: ObservableObject {
     /// (the window says why instead). Turned off later, it stays off.
     private func enableOnFirstLaunch() {
         let defaults = UserDefaults.standard
-        guard !Updates.shared.background, !defaults.bool(forKey: Model.decidedKey), warning == nil else { return }
+        guard !Updates.shared.background, !misplaced, !defaults.bool(forKey: Model.decidedKey), warning == nil else { return }
         defaults.set(true, forKey: Model.decidedKey)
         guard service != .enabled else { return }
         do { try agent.register() } catch { NSLog("AK820 Agent: first-launch register failed: \(error)") }
@@ -86,6 +91,42 @@ final class Model: ObservableObject {
 
     /// Restart the agent so it sees a new permission (it doesn't, running).
     func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+
+    /// On a read-only volume (a mounted disk image) or translocated by
+    /// Gatekeeper (opened from a quarantined image without being moved).
+    static func runningFromDiskImage() -> Bool {
+        let path = Bundle.main.bundlePath
+        if path.contains("/AppTranslocation/") { return true }
+        let readOnly = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly
+        return readOnly == true
+    }
+
+    /// Copy the app into /Applications (or ~/Applications where /Applications
+    /// isn't writable), an older copy there to the Trash first, open the copy
+    /// and quit. The copy's first launch then switches the agent on.
+    func moveToApplications() {
+        let fm = FileManager.default
+        let src = URL(fileURLWithPath: Bundle.main.bundlePath)
+        var dir = URL(fileURLWithPath: "/Applications")
+        if !fm.isWritableFile(atPath: dir.path) {
+            dir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let dest = dir.appendingPathComponent("AK820 Agent.app")
+        do {
+            if fm.fileExists(atPath: dest.path) { try fm.trashItem(at: dest, resultingItemURL: nil) }
+            try fm.copyItem(at: src, to: dest)
+        } catch {
+            let a = NSAlert()
+            a.messageText = "AK820 Agent couldn't be moved"
+            a.informativeText = "\(error.localizedDescription)\n\nDrag it to the Applications folder yourself, then open it from there."
+            a.runModal()
+            return
+        }
+        NSWorkspace.shared.openApplication(at: dest, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
 
     func restartAgent() {
         let p = Process()

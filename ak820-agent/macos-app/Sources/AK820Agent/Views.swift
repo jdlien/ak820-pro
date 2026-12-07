@@ -109,6 +109,17 @@ struct MainView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            if model.misplaced {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("AK820 Agent is running from its disk image. It needs to be in Applications to run at login.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Move to Applications") { model.moveToApplications() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
             if let warning = model.warning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
@@ -168,7 +179,7 @@ struct MainView: View {
             Toggle("", isOn: Binding(get: { model.on }, set: { model.setOn($0) }))
                 .toggleStyle(.switch)
                 .labelsHidden()
-                .disabled(model.warning != nil && !model.on)
+                .disabled((model.warning != nil || model.misplaced) && !model.on)
         }
     }
 }
