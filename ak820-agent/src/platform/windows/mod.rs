@@ -97,6 +97,19 @@ impl crate::platform::Platform for Native {
     fn spawn_media(interval: Duration, _log: &crate::logfile::Log) -> Result<smtc::MediaWorker, String> {
         smtc::MediaWorker::spawn(interval.min(Duration::from_millis(500)))
     }
+
+    // `radio_clock_latency_ms` keeps its default (None, so no radio clock
+    // frames) until gremlin's dongle is measured with `ak820 radio anchor N`
+    // (RADIO-CLOCK-PLAN, G1; the Mac's is 6 ms).
+
+    fn wall_ms_at(at: std::time::Instant) -> Option<i64> {
+        lock_lights::wall_ms_at(at)
+    }
+
+    fn local_time(unix_s: i64) -> Option<crate::clock::host::LocalTime> {
+        use crate::clock::host::Host;
+        Some(SystemHost.local(unix_s))
+    }
 }
 
 /// `%LOCALAPPDATA%\ak820pro`: the directory the PowerShell installer put the

@@ -47,6 +47,12 @@ pub fn main() -> ExitCode {
         // Development: one clock frame (type 4), the daemon's way, while no
         // clock owner runs.
         ["lockchan", "clock"] => lockchan_clock(),
+        // Development: the dongle's clock latency (RADIO-CLOCK-PLAN, G1), with
+        // the daemon stopped, the slider on 2.4G and the cable in.
+        ["radio", "anchor", n] => match n.parse::<u32>() {
+            Ok(n) if (1..=500).contains(&n) => radio_anchor(n),
+            _ => Err("radio anchor takes 1-500 samples".into()),
+        },
         ["status"] => status(),
         ["--version"] | ["version"] => {
             println!("{}", crate::version_line("ak820"));
@@ -105,6 +111,8 @@ fn usage() {
          \x20   [--mon on|off] [--zero]  switch the gap monitor, or zero it and the longest handlers (RAM only)\n\
          \x20 ak820 clock [--raw]  the RTC, as `ak820ctl clock --read` prints it;\n\
          \x20                      refuses while the Python timekeeper task runs (--anyway overrides)\n\
+         \x20 ak820 radio anchor N the 2.4G dongle's clock latency over N samples (dev builds; the daemon\n\
+         \x20                      stopped, the slider on 2.4G, the cable in for the readback)\n\
          \n\
          Provisioning stays in ak820ctl: it is the only thing that erases flash.\n\
          Setting the clock stays in the daemon: one owner, or the learner is wrong."
@@ -1420,6 +1428,38 @@ impl crate::lockchan::frame::Control for CliNever {
 /// --clock) or the Python timekeeper runs, as `ak820 clock` does: one clock
 /// owner. The board refuses it within ten minutes of a raw-HID clock set;
 /// `HC_DEVHOOK` op 17 sub 8 says what it did.
+/// The dongle's clock latency, as macOS's `radio_anchor()` measures it: the
+/// shared `raw81::anchor::measure` sends clock frames the board rejects
+/// (month 0) through the dongle, and reads the board's own arrival stamp back
+/// over USB (devhook op 17 sub 9). It holds the radio lock, so the daemon must
+/// be stopped first.
+fn radio_anchor(n: u32) -> Result<(), String> {
+    use crate::hid::exchange::REQUEST_TIMEOUT;
+    use crate::proto::Channel;
+    use crate::raw81::anchor::{self, Page9};
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    const DEVHOOK: u8 = 0x76;
+    let _owner = super::radio_lock::try_take()?.ok_or("another radio owner holds the dongle (the daemon?): stop it first")?;
+    let dev = device::open_board().map_err(|e| format!("the board over USB (the cable in for the readback): {e}"))?;
+    let radio = device::open_radio().map_err(|e| format!("the 2.4G dongle: {e}"))?;
+    let mut read9 = || -> Result<Page9, String> {
+        let sent = Cell::new(None);
+        let r = dev
+            .request_at(Channel::Health, DEVHOOK, &anchor::OP, REQUEST_TIMEOUT, |t| sent.set(Some(t)))
+            .map_err(|e| format!("devhook op 17 sub 9: {e}"))?;
+        let recv = Instant::now();
+        let rtt = recv - sent.get().unwrap_or(recv);
+        anchor::parse9(&r.report, recv - rtt / 2, rtt)
+    };
+    let local = |s: i64| {
+        use crate::clock::host::Host;
+        Some(super::host::SystemHost.local(s))
+    };
+    anchor::measure(n, &mut read9, &radio, &super::lock_lights::wall_ms_at, &local, &mut |l| println!("{l}"))
+}
+
 fn lockchan_clock() -> Result<(), String> {
     use crate::lockchan::frame::{self, Late, Line, LockLights};
     use crate::lockchan::sender::Platform;
