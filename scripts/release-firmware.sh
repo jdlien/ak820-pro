@@ -33,8 +33,15 @@ die() { echo "release-firmware: $*" >&2; exit 1; }
 warn() { echo "release-firmware: WARNING $*" >&2; }
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# --prepare <tag>, before tagging: choose and check the builds, write their
+# rows into ak820-agent/firmware-releases.json and stop for a commit, which
+# the tag then goes on, so every build from the tag embeds the table (Warren's
+# plan, codex N6). Without it, from the tag: check those committed rows against
+# the staged builds and upload, writing nothing tracked.
+PREPARE=0
+if [[ ${1:-} == --prepare ]]; then PREPARE=1; shift; fi
 TAG=${1:-}
-[[ -n $TAG ]] || die "usage: $0 <tag>   (e.g. v0.1.0)"
+[[ -n $TAG ]] || die "usage: $0 [--prepare] <tag>   (e.g. v0.1.0)"
 FW=$ROOT/qmk_firmware-ak820pro
 OUT=$ROOT/ak820pro-builds/out
 command -v gh >/dev/null || die "gh (GitHub CLI) is not on PATH"
@@ -49,8 +56,10 @@ if [[ -n $(git -C "$FW" status --porcelain --untracked-files=no) ]]; then
     git -C "$FW" status --short --untracked-files=no >&2
     die "the firmware clone is dirty; commit or stash before releasing (a -dirty artifact is never shipped)"
 fi
-at=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)
-[[ $at == "$TAG" ]] || die "this checkout is not at $TAG (git describe says '${at:-no tag}'); check the tag out first"
+if [[ $PREPARE == 0 ]]; then
+    at=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)
+    [[ $at == "$TAG" ]] || die "this checkout is not at $TAG (git describe says '${at:-no tag}'); check the tag out first"
+fi
 # The parent checkout clean too, not only the firmware's (Warren's plan, codex): the
 # assets, via.json and this script come from it.
 if [[ -n $(git -C "$ROOT" status --porcelain --untracked-files=no) ]]; then
@@ -140,17 +149,31 @@ cat "$stage/FIRMWARE.txt"
 echo
 cat "$stage/firmware-sha256sums.txt"
 echo
-# The committed table the apps embed: this release's rows, appended once.
-python3 - "$stage/firmware-manifest.json" "$ROOT/ak820-agent/firmware-releases.json" <<'PY'
+# The committed table the apps embed (ak820-agent/firmware-releases.json):
+# --prepare writes this release's rows and stops for a commit; the upload only
+# checks that the committed rows are exactly the staged builds'.
+python3 - "$stage/firmware-manifest.json" "$ROOT/ak820-agent/firmware-releases.json" "$PREPARE" <<'PY'
 import json, sys
-m = json.load(open(sys.argv[1])); path = sys.argv[2]
+m = json.load(open(sys.argv[1])); path = sys.argv[2]; prepare = sys.argv[3] == "1"
 table = json.load(open(path))
-have = {(b["tag"], b["flavor"]) for b in table["builds"]}
-new = [{"tag": m["tag"], "flavor": b["flavor"], "token": b["token"]} for b in m["builds"] if (m["tag"], b["flavor"]) not in have]
-table["builds"] += new
-open(path, "w").write(json.dumps(table, indent=2) + "\n")
-print(f"ak820-agent/firmware-releases.json: {len(new)} row(s) added for {m['tag']}; commit it on main")
+want = sorted((m["tag"], b["flavor"], b["token"]) for b in m["builds"])
+have = sorted((b["tag"], b["flavor"], b["token"]) for b in table["builds"] if b["tag"] == m["tag"])
+if have == want:
+    print(f"ak820-agent/firmware-releases.json: {m['tag']}'s rows are committed and match")
+elif not prepare:
+    sys.exit(f"ak820-agent/firmware-releases.json has {have} for {m['tag']}, the builds are {want}: run --prepare before tagging")
+elif have:
+    sys.exit(f"ak820-agent/firmware-releases.json already has other rows for {m['tag']}: {have}; fix it by hand")
+else:
+    table["builds"] += [{"tag": t, "flavor": f, "token": k} for t, f, k in want]
+    open(path, "w").write(json.dumps(table, indent=2) + "\n")
+    print(f"ak820-agent/firmware-releases.json: {len(want)} row(s) added for {m['tag']}")
 PY
+if [[ $PREPARE == 1 ]]; then
+    echo
+    echo "prepared $TAG: commit ak820-agent/firmware-releases.json, tag that commit $TAG, push both, then run $0 $TAG from the tag"
+    exit 0
+fi
 
 # --- upload -----------------------------------------------------------------
 # CI creates the Release at the end of its job; wait for it rather than race it.
