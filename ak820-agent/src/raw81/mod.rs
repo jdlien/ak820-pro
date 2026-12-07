@@ -32,6 +32,7 @@
 
 #[cfg(test)]
 pub(crate) mod fake;
+pub mod anchor;
 pub mod link;
 
 /// The receipt's first byte: never a first byte any reply on this board

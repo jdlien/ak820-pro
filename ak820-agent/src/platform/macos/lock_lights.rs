@@ -387,26 +387,9 @@ impl crate::lockchan::sender::Platform for Mac {
         Some((last, now))
     }
 
-    /// The system clock at `at`: a wall sample bracketed by two monotonic
-    /// ones, less the time from `at` to the bracket's middle. A bracket wider
-    /// than 2 ms (the thread preempted between the reads) is taken again, at
-    /// most four times (codex, type 4's implementation review, 5), as on
-    /// Windows.
+    /// [`wall_ms_at`], the free function the radio's clock shares.
     fn wall_ms_at(&self, at: std::time::Instant) -> Option<i64> {
-        use std::time::{Instant, SystemTime, UNIX_EPOCH};
-        for _ in 0..4 {
-            let i1 = Instant::now();
-            let wall = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-            let i2 = Instant::now();
-            let width = i2.saturating_duration_since(i1);
-            if width.as_micros() > 2000 {
-                continue;
-            }
-            let mid = i1 + width / 2;
-            let since = mid.saturating_duration_since(at);
-            return Some(wall.as_millis() as i64 - since.as_millis() as i64);
-        }
-        None
+        wall_ms_at(at)
     }
 
     /// The USB clock's own `localtime_r`, so the zone and DST match it.
@@ -496,4 +479,26 @@ mod tests {
         assert_eq!(w, 10u32.wrapping_sub(40_000));
         assert_eq!(last_tick(Some(w), 12, 40_001), w);
     }
+}
+
+/// The system clock at `at`: a wall sample bracketed by two monotonic ones,
+/// less the time from `at` to the bracket's middle. A bracket wider than
+/// 2 ms (the thread preempted between the reads) is taken again, at most
+/// four times (codex, type 4's implementation review, 5), as on Windows.
+/// The lock lights' clock frames and the radio's (RADIO-CLOCK-PLAN A3).
+pub fn wall_ms_at(at: std::time::Instant) -> Option<i64> {
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    for _ in 0..4 {
+        let i1 = Instant::now();
+        let wall = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+        let i2 = Instant::now();
+        let width = i2.saturating_duration_since(i1);
+        if width.as_micros() > 2000 {
+            continue;
+        }
+        let mid = i1 + width / 2;
+        let since = mid.saturating_duration_since(at);
+        return Some(wall.as_millis() as i64 - since.as_millis() as i64);
+    }
+    None
 }

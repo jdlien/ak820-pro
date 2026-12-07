@@ -1024,11 +1024,7 @@ impl<P: Platform> Core<P> {
         let described: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
         /// Whether the host's clock still runs on from what was taken.
         fn continuous<P: Platform>(p: &P, taken: (Instant, i64, i64), now: Instant) -> bool {
-            let (at, w, off) = taken;
-            let Some(wn) = p.wall_ms_at(now) else { return false };
-            let expect = w + now.saturating_duration_since(at).as_millis() as i64;
-            (wn - expect).abs() <= clk::STEP_SLACK_MS
-                && p.local(wn.div_euclid(1000)).is_some_and(|l| clk::utc_offset_s(&l, wn.div_euclid(1000)) == off)
+            clk::continuous(|a| p.wall_ms_at(a), |s| p.local(s), taken, now)
         }
         struct ClockCtl<'a, P: Platform, T: Time> {
             ctl: Ctl<'a>,
@@ -1069,37 +1065,38 @@ impl<P: Platform> Core<P> {
                 kind: super::TYPE_CLOCK,
                 seq,
                 build: Box::new(move |anchor: Instant| {
-                    // Unreadable or unrepresentable: after the retry, not at
-                    // once (implementation review, 6).
-                    failed.set(Some(clk::RETRY));
-                    let w0 = platform.wall_ms_at(anchor)?;
-                    let w = w0 + latency as i64;
-                    let ws = w.div_euclid(1000);
-                    let l = platform.local(ws)?;
-                    // No frame across an offset change: the board's civil
-                    // arithmetic would land on the old offset (review, 7).
-                    let span = clk::SPAN.as_secs() as i64;
-                    let later = platform.local(ws + span)?;
-                    if clk::utc_offset_s(&l, ws) != clk::utc_offset_s(&later, ws + span) {
-                        failed.set(Some(clk::SPAN));
-                        return None;
-                    }
-                    let ms = w.rem_euclid(1000) as u32;
-                    let jumped = wall_ref.is_none_or(|(at, wr)| {
-                        let expect = wr + anchor.saturating_duration_since(at).as_millis() as i64;
-                        (w0 - expect).abs() > clk::STEP_SLACK_MS
-                    }) || offset_ref.is_none_or(|o| o != clk::utc_offset_s(&l, ws));
-                    step_seen.set(jumped);
-                    let bytes = super::clock_payload(&l, ms, stepped || jumped)?;
-                    failed.set(None);
-                    // The baseline is the payload's own conversion: any later
-                    // one that disagrees cuts the frame (verify, 1).
-                    taken.set(Some((anchor, w0, clk::utc_offset_s(&l, ws))));
-                    *described.borrow_mut() = format!(
-                        "lockchan: sent clock {:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} (latency {:+} ms)",
-                        l.year, l.month, l.day, l.hour, l.minute, l.second, ms, latency
+                    // The shared builder (clk::body): the wall clock at the
+                    // anchor plus the latency, no frame across an offset
+                    // change, STEPPED on a jump (review, 7; verify, 1).
+                    let b = clk::body(
+                        |a| platform.wall_ms_at(a),
+                        |s| platform.local(s),
+                        anchor,
+                        latency,
+                        stepped,
+                        wall_ref,
+                        offset_ref,
                     );
-                    Some(bytes)
+                    match b {
+                        Err(no) => {
+                            step_seen.set(no.jumped);
+                            failed.set(Some(no.wait));
+                            None
+                        }
+                        Ok(b) => {
+                            step_seen.set(b.jumped);
+                            failed.set(None);
+                            // The baseline is the payload's own conversion:
+                            // any later one that disagrees cuts the frame.
+                            taken.set(Some((anchor, b.wall_ms, b.offset_s)));
+                            let l = &b.local;
+                            *described.borrow_mut() = format!(
+                                "lockchan: sent clock {:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} (latency {:+} ms)",
+                                l.year, l.month, l.day, l.hour, l.minute, l.second, b.ms, latency
+                            );
+                            Some(b.bytes)
+                        }
+                    }
                 }),
             })
         });

@@ -105,6 +105,26 @@ pub struct RadioStatus {
     pub last_push: Option<String>,
     pub last_error: Option<String>,
     pub last_error_at: Option<String>,
+    /// The clock over the radio, when this daemon sends it
+    /// (`plans/RADIO-CLOCK-PLAN.md`).
+    pub clock: Option<RadioClockStatus>,
+}
+
+/// The radio's clock frames: what went and what the board did with them.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RadioClockStatus {
+    /// The dongle path's latency constant the frames carry.
+    pub latency_ms: i32,
+    /// Frames the board answered (or ran, its reply lost).
+    pub frames: u64,
+    pub applied: u64,
+    pub last: Option<String>,
+    /// The last confirmed application's offset before the set (target minus
+    /// board, ms), and when: a correction, not a residual.
+    pub correction_ms: Option<i16>,
+    pub correction_at: Option<String>,
+    /// Why no frames go this session.
+    pub off: Option<String>,
 }
 
 /// Health pages 1 and 2, the counters that decide "is the firmware even
@@ -262,6 +282,21 @@ pub fn render(s: &Status) -> String {
         if let Some(v) = &r.last_error_at {
             put("radio_last_error_at", v);
         }
+        if let Some(c) = &r.clock {
+            put("radio_clock", c.off.as_deref().unwrap_or("on"));
+            put("radio_clock_latency_ms", &c.latency_ms.to_string());
+            put("radio_clock_frames", &c.frames.to_string());
+            put("radio_clock_applied", &c.applied.to_string());
+            if let Some(v) = &c.last {
+                put("radio_clock_last", v);
+            }
+            if let Some(v) = c.correction_ms {
+                put("radio_clock_correction_ms", &v.to_string());
+            }
+            if let Some(v) = &c.correction_at {
+                put("radio_clock_correction_at", v);
+            }
+        }
     }
     if let Some(v) = &s.input_monitoring {
         put("input_monitoring", v);
@@ -415,9 +450,18 @@ mod tests {
             last_push: Some("2026-10-19 23:40:00".into()),
             last_error: Some("the board ran it; the reply was lost".into()),
             last_error_at: Some("2026-10-19 23:39:57".into()),
+            clock: None,
         });
         let text = render(&s);
         assert!(text.contains("transport=radio\nradio=qualified\nradio_session=66\nradio_qualified=yes\nradio_sessions=2\nradio_pushes=7\nradio_failures=1\nradio_incomplete=1\nradio_silent=0\nradio_last_push=2026-10-19 23:40:00\nradio_last_error=the board ran it; the reply was lost\nradio_last_error_at=2026-10-19 23:39:57\n"), "{text}");
+        assert!(!text.contains("radio_clock"), "no clock lines without the radio's clock");
+        // With the clock over the radio: its own keys, a correction only once
+        // one was confirmed.
+        s.radio.as_mut().unwrap().clock = Some(RadioClockStatus { latency_ms: 9, frames: 3, applied: 2, last: Some("2026-12-07 14:00:00".into()), correction_ms: Some(-12), correction_at: Some("2026-12-07 13:50:00".into()), off: None });
+        let text = render(&s);
+        assert!(text.contains("radio_last_error_at=2026-10-19 23:39:57\nradio_clock=on\nradio_clock_latency_ms=9\nradio_clock_frames=3\nradio_clock_applied=2\nradio_clock_last=2026-12-07 14:00:00\nradio_clock_correction_ms=-12\nradio_clock_correction_at=2026-12-07 13:50:00\n"), "{text}");
+        s.radio.as_mut().unwrap().clock = Some(RadioClockStatus { off: Some("the keyboard's firmware doesn't take the clock over the dongle".into()), ..RadioClockStatus::default() });
+        assert!(render(&s).contains("radio_clock=the keyboard's firmware doesn't take the clock over the dongle\n"));
     }
 
     #[test]

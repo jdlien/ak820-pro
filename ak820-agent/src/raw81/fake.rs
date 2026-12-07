@@ -57,6 +57,9 @@ pub(crate) enum Board {
     Echo,
     /// The write timed out and its cancellation landed: it never left.
     WriteTimeout,
+    /// A clock frame's answer: the echo with these four result bytes at
+    /// [26..29] (the firmware's `RAW81_CLOCK_RESULT`), then the receipt.
+    ClockAnswer([u8; 4]),
 }
 
 /// A fake dongle with a stage-2 board behind it: it decodes each v2
@@ -70,6 +73,9 @@ pub(crate) struct Fake<'c> {
     pub(crate) got: RefCell<Vec<(u8, u16, Vec<u8>)>>,
     pub(crate) written: RefCell<Vec<Vec<u8>>>,
     pub(crate) stuck: Cell<bool>,
+    /// The next this many clock frames (`0x10 0x04`) get no answer, the
+    /// script untouched: the radio clock's tests.
+    pub(crate) drop_clocks: Cell<u32>,
 }
 
 pub(crate) fn receipt(session: u8, seq: u16, status: u8, reply: Option<&[u8; PAYLOAD]>) -> Vec<u8> {
@@ -95,6 +101,7 @@ impl<'c> Fake<'c> {
             got: RefCell::new(Vec::new()),
             written: RefCell::new(Vec::new()),
             stuck: Cell::new(false),
+            drop_clocks: Cell::new(0),
         }
     }
 
@@ -125,6 +132,10 @@ impl Wire for Fake<'_> {
         self.got.borrow_mut().push((s, q, inner.clone()));
         let mut reply = [0u8; PAYLOAD];
         reply.copy_from_slice(&inner[..PAYLOAD - 6].iter().chain([0u8; 6].iter()).copied().collect::<Vec<_>>());
+        if inner[1] == 0x10 && inner[2] == 0x04 && self.drop_clocks.get() > 0 {
+            self.drop_clocks.set(self.drop_clocks.get() - 1);
+            return Ok(Sent::Yes);
+        }
         let step = self.script.borrow_mut().pop_front().unwrap_or(Board::Answer { ms: 20 });
         match step {
             Board::Answer { ms } => {
@@ -159,6 +170,12 @@ impl Wire for Fake<'_> {
                 return Err(Error::Stuck);
             }
             Board::Echo => self.deliver(10, p.to_vec()),
+            Board::ClockAnswer(r) => {
+                let mut c = reply;
+                c[26..30].copy_from_slice(&r);
+                self.deliver(20, c.to_vec());
+                self.deliver(20, receipt(s, q, ST_OK, Some(&c)));
+            }
             Board::WriteTimeout => return Ok(Sent::TimedOut),
         }
         Ok(Sent::Yes)

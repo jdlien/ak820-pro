@@ -9,11 +9,15 @@
 //! receipt of an earlier session, this host's or another's, can still arrive
 //! (R4-1), and its id is drawn at random from the safe set.
 //!
-//! **Text only, by construction** (R2-5): [`Link::push`] puts a command on
-//! the text channel and nothing else, and the one other request is the
-//! qualification [`Link::probe`] (the health read `PROBE_INNER`, R3-3's
-//! stated exception). The clock and the health reads have no way onto the
-//! radio.
+//! **Text, and one clock frame, by construction** (R2-5): [`Link::push`]
+//! puts a command on the text channel and nothing else; [`Link::probe`] is
+//! the qualification (the health read `PROBE_INNER`, R3-3's stated
+//! exception); and [`Link::clock`] sends the radio's clock frame
+//! (`plans/RADIO-CLOCK-PLAN.md`, A1): Bluetooth's one-way type 4, its time
+//! built after the drain from the instant just before the write. Raw HID's
+//! clock commands (`RTC_SET_TIME_MS`, the GET whose stale reply can't be
+//! told from a fresh one) and the other health reads have no way onto the
+//! radio; the board's allow-list refuses them too.
 //!
 //! Nothing here blocks on a wait: the quiet, the initial-admission grace and
 //! a rotation answer [`Failure::Waiting`] with the instant to come back, and
@@ -88,6 +92,8 @@ pub enum Failure {
     /// The transport: a dirty queue (not sent), a failed write or read, or a
     /// stuck handle.
     Hid(Error),
+    /// The caller's builder made nothing (a clock frame's body); not sent.
+    NotBuilt,
 }
 
 impl Failure {
@@ -110,8 +116,60 @@ impl std::fmt::Display for Failure {
             Failure::Mismatch => write!(f, "the reply did not answer the command"),
             Failure::TooLong => write!(f, "the command does not fit an envelope"),
             Failure::Hid(e) => write!(f, "{e}"),
+            Failure::NotBuilt => write!(f, "nothing to send (the clock frame could not be built)"),
         }
     }
+}
+
+/// The radio's clock frame: `[SET_VALUE, CLOCK_CHANNEL, CLOCK_COMMAND]` and
+/// type 4's 12-byte body (the firmware's `RAW81_CLOCK_*`).
+pub const CLOCK_CHANNEL: u8 = 0x10;
+pub const CLOCK_COMMAND: u8 = 0x04;
+/// Where the reply's result starts: after the inner it echoes.
+pub const CLOCK_RESULT: usize = 26;
+
+/// What the board did with a clock frame (the reply's `[26..29]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockResult {
+    /// Set: the offset before (target minus board, ms; 0 when the board
+    /// had no time to compare) and `RTC_SET_*`.
+    Applied { offset_ms: i16, status: u8 },
+    /// The board's clock busy: it retries for up to 2 s on its own.
+    Pending,
+    /// Another owner has the clock (a raw-HID set within 10 min).
+    Refused,
+    /// The body, its range, or the RTC refused it.
+    Rejected,
+    /// The frame may have waited in the board's UART queue (a stall), so its
+    /// anchor is untrusted: refused (the firmware's F2).
+    Late,
+    /// A result this agent doesn't know.
+    Other(u8),
+}
+
+impl ClockResult {
+    fn parse(reply: &[u8; PAYLOAD]) -> ClockResult {
+        match reply[CLOCK_RESULT] {
+            0 => ClockResult::Applied {
+                offset_ms: i16::from_le_bytes([reply[CLOCK_RESULT + 1], reply[CLOCK_RESULT + 2]]),
+                status: reply[CLOCK_RESULT + 3],
+            },
+            1 => ClockResult::Pending,
+            2 => ClockResult::Refused,
+            3 => ClockResult::Rejected,
+            4 => ClockResult::Late,
+            r => ClockResult::Other(r),
+        }
+    }
+}
+
+/// A clock frame the board answered: its result, the instant its body was
+/// built for (the anchor `L` is measured from) and when its write completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockSent {
+    pub result: ClockResult,
+    pub built: Instant,
+    pub written: Instant,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -140,6 +198,10 @@ pub struct Link {
     search_tries: u16,
     /// Sessions started, for the status file.
     pub sessions: u64,
+    /// The last request's build instant and write completion (a clock
+    /// frame's [`ClockSent`]).
+    last_built: Option<Instant>,
+    last_written: Option<Instant>,
 }
 
 impl Link {
@@ -155,6 +217,8 @@ impl Link {
             rng: seed | 1,
             search_tries: SEARCH_TRIES,
             sessions: 0,
+            last_built: None,
+            last_written: None,
         }
     }
 
@@ -239,11 +303,65 @@ impl Link {
         }
     }
 
-    /// One transaction: the next inert request, the drain, the write, and
-    /// the reply and receipt within [`DEADLINE`].
+    /// The radio's clock frame (`plans/RADIO-CLOCK-PLAN.md`, A1): `build`
+    /// makes type 4's body for the build instant, taken after the drain; the
+    /// inner is frozen and `safe_request` searches on exactly those bytes.
+    /// Retried only on [`Failure::BadCrc`], rebuilt (the board certainly did
+    /// not run it): an `Unknown` may have set the clock, and a second frame
+    /// would set it again (codex, revision 1's review, 4). `None` from
+    /// `build`: [`Failure::NotBuilt`], nothing sent.
+    pub fn clock(
+        &mut self,
+        wire: &impl Wire,
+        clock: &impl Clock,
+        mut build: impl FnMut(Instant) -> Option<[u8; 12]>,
+    ) -> Result<ClockSent, Failure> {
+        let mut inner = |anchor: Instant| {
+            let body = build(anchor)?;
+            let mut v = vec![SET_VALUE, CLOCK_CHANNEL, CLOCK_COMMAND];
+            v.extend_from_slice(&body);
+            Some(v)
+        };
+        let reply = match self.request_with(wire, clock, &mut inner) {
+            Err(Failure::BadCrc) => self.request_with(wire, clock, &mut inner),
+            other => other,
+        }?;
+        let (built, written) = (self.last_built.expect("built"), self.last_written.expect("written"));
+        Ok(ClockSent { result: ClockResult::parse(&reply), built, written })
+    }
+
+    /// One transaction with a fixed inner.
     fn request(&mut self, wire: &impl Wire, clock: &impl Clock, inner: &[u8]) -> Result<[u8; PAYLOAD], Failure> {
+        self.request_with(wire, clock, &mut |_| Some(inner.to_vec()))
+    }
+
+    /// One transaction: the drain, the inner built for the instant after it,
+    /// the next inert request, the write, and the reply and receipt within
+    /// [`DEADLINE`].
+    fn request_with(
+        &mut self,
+        wire: &impl Wire,
+        clock: &impl Clock,
+        build: &mut dyn FnMut(Instant) -> Option<Vec<u8>>,
+    ) -> Result<[u8; PAYLOAD], Failure> {
         let now = clock.now();
         let mut l = self.session_at(now)?;
+
+        // Every input report reaches every open handle: start from an empty
+        // queue or not at all (R2-4).
+        drain(wire, clock)?;
+
+        // Built here, after the drain: a clock frame's time is the instant
+        // just before the write, which the search below (microseconds) is
+        // inside of (RADIO-CLOCK-PLAN A1).
+        let now = clock.now();
+        self.last_built = Some(now);
+        self.last_written = None;
+        let inner = build(now).ok_or(Failure::NotBuilt)?;
+        let inner = inner.as_slice();
+        if inner.len() > INNER {
+            return Err(Failure::TooLong);
+        }
         let Some((seq, payload)) = safe_request(l.id, l.seq.wrapping_add(1), inner, self.search_tries) else {
             self.rotate(now);
             return Err(Failure::Waiting { until: self.quiet_until });
@@ -253,10 +371,6 @@ impl Link {
             self.rotate(now);
             return Err(Failure::Waiting { until: self.quiet_until });
         }
-
-        // Every input report reaches every open handle: start from an empty
-        // queue or not at all (R2-4).
-        drain(wire, clock)?;
 
         l.issued += used;
         l.seq = seq;
@@ -268,7 +382,7 @@ impl Link {
         let mut frame = [0u8; PAYLOAD + 1];
         frame[1..].copy_from_slice(&payload);
         match wire.write_report(&frame, WRITE_TIMEOUT) {
-            Ok(Sent::Yes) => {}
+            Ok(Sent::Yes) => self.last_written = Some(clock.now()),
             Ok(Sent::TimedOut) => {
                 self.qualified = false;
                 return Err(Failure::Hid(Error::Io {
@@ -382,6 +496,88 @@ mod tests {
     use super::*;
 
     const LINE: &[u8] = b"\x00\x01Radio title";
+
+    #[test]
+    fn a_clock_frame_is_built_after_the_drain_and_its_result_read() {
+        let clock = FakeClock::new();
+        let f = Fake::new(&clock, &[Board::ClockAnswer([0, 0xF6, 0xFF, 1])]);
+        // A stale report waiting: the drain must take it before the build.
+        f.deliver(0, vec![0xAA; 32]);
+        let mut l = opened(&clock);
+        let asked = clock.now();
+        let anchors = std::cell::RefCell::new(Vec::new());
+        let r = l.clock(&f, &clock, |a| {
+            assert!(f.inbox.borrow().is_empty(), "built after the drain");
+            anchors.borrow_mut().push(a);
+            Some([26, 12, 7, 1, 13, 59, 30, 0x34, 0x02, 0, 0xFF, 0x7F])
+        });
+        let sent = r.unwrap();
+        assert_eq!(sent.result, ClockResult::Applied { offset_ms: -10, status: 1 });
+        assert_eq!(anchors.borrow().len(), 1);
+        assert!(anchors.borrow()[0] >= asked, "the anchor is the build's instant, after the drain");
+        assert_eq!(sent.built, anchors.borrow()[0]);
+        assert!(sent.written >= sent.built);
+        let got = f.got.borrow();
+        assert_eq!(got.len(), 1);
+        assert_eq!(&got[0].2[..15], &[0x07, CLOCK_CHANNEL, CLOCK_COMMAND, 26, 12, 7, 1, 13, 59, 30, 0x34, 0x02, 0, 0xFF, 0x7F]);
+    }
+
+    #[test]
+    fn a_clock_frame_is_retried_only_on_a_bad_crc_and_rebuilt() {
+        let clock = FakeClock::new();
+        let f = Fake::new(&clock, &[Board::Nak(ST_BADCRC), Board::ClockAnswer([2, 0, 0, 0])]);
+        let mut l = opened(&clock);
+        let n = std::cell::Cell::new(0u8);
+        let r = l.clock(&f, &clock, |_| {
+            n.set(n.get() + 1);
+            Some([26, 12, 7, 1, 13, 59, n.get(), 0, 0, 0, 0xFF, 0x7F])
+        });
+        assert_eq!(r.unwrap().result, ClockResult::Refused);
+        assert_eq!(n.get(), 2, "the retry built a fresh body");
+        let got = f.got.borrow();
+        assert_eq!((got[0].2[9], got[1].2[9]), (1, 2), "each write carried its own time");
+        drop(got);
+        // No answer: the board may have set its clock. Not retried.
+        let f = Fake::new(&clock, &[Board::Silent, Board::ClockAnswer([0; 4])]);
+        let mut l = opened(&clock);
+        assert!(matches!(l.clock(&f, &clock, |_| Some([0; 12])), Err(Failure::Unknown)));
+        assert_eq!(f.written.borrow().len(), 1, "an Unknown is not retried");
+        // The receipt lost after the board ran it: Incomplete, not retried.
+        let f = Fake::new(&clock, &[Board::ReceiptOnly, Board::ClockAnswer([0; 4])]);
+        let mut l = opened(&clock);
+        assert!(matches!(l.clock(&f, &clock, |_| Some([0; 12])), Err(Failure::Incomplete)));
+        assert_eq!(f.written.borrow().len(), 1);
+        for (bytes, want) in [
+            ([1, 0, 0, 0], ClockResult::Pending),
+            ([3, 0, 0, 0], ClockResult::Rejected),
+            ([4, 0, 0, 0], ClockResult::Late),
+            ([9, 0, 0, 0], ClockResult::Other(9)),
+        ] {
+            let f = Fake::new(&clock, &[Board::ClockAnswer(bytes)]);
+            assert_eq!(l.clock(&f, &clock, |_| Some([0; 12])).unwrap().result, want);
+        }
+    }
+
+    #[test]
+    fn a_clock_frame_whose_search_fails_writes_nothing() {
+        let clock = FakeClock::new();
+        let f = Fake::new(&clock, &[]);
+        let mut l = opened(&clock);
+        l.search_tries = 0;
+        assert!(matches!(l.clock(&f, &clock, |_| Some([0; 12])), Err(Failure::Waiting { .. })));
+        assert!(f.written.borrow().is_empty());
+    }
+
+    #[test]
+    fn nothing_built_sends_nothing_and_an_old_board_forbids_the_clock() {
+        let clock = FakeClock::new();
+        let f = Fake::new(&clock, &[Board::Nak(ST_FORBIDDEN)]);
+        let mut l = opened(&clock);
+        assert!(matches!(l.clock(&f, &clock, |_| None), Err(Failure::NotBuilt)));
+        assert!(f.written.borrow().is_empty());
+        assert!(matches!(l.clock(&f, &clock, |_| Some([0; 12])), Err(Failure::Forbidden)));
+        assert_eq!(f.written.borrow().len(), 1, "no retry on a refusal");
+    }
 
     /// A link whose first session is open (its quiet waited out).
     fn opened(clock: &FakeClock) -> Link {

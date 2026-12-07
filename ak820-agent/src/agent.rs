@@ -266,6 +266,26 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
         log.line("radio: now-playing over the 2.4G dongle while the board is not on USB (--radio)");
         let mut r = Radio::new(std::process::id() as u64);
         r.interval = opts.interval;
+        // The clock over the dongle (plans/RADIO-CLOCK-PLAN.md): only from the
+        // clock's owner, never under the media override --radio-only, and only
+        // where the dongle's latency is measured.
+        if opts.clock && !opts.radio_only {
+            match P::radio_clock_latency_ms() {
+                Some((latency, always_stepped)) => {
+                    log.line(&format!(
+                        "radio: the clock over the dongle too (latency {latency:+} ms{})",
+                        if always_stepped { ", every frame STEPPED" } else { "" }
+                    ));
+                    r.clock = Some(crate::radio::RadioClock::new(
+                        latency,
+                        always_stepped,
+                        Box::new(P::wall_ms_at as fn(Instant) -> Option<i64>),
+                        Box::new(P::local_time as fn(i64) -> Option<crate::clock::host::LocalTime>),
+                    ));
+                }
+                None => log.line("radio: no clock over the dongle: this platform's dongle latency is not measured"),
+            }
+        }
         r
     });
     // The app's weekly update check (macOS, inside the bundle): looked at
@@ -508,6 +528,14 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
                                 lc.usb_clock_set(before);
                             }
                         }
+                        // The radio's clock the same (RADIO-CLOCK-PLAN A2),
+                        // with --lockchan off too.
+                        if let Some(rc) = radio.as_mut().and_then(|r| r.clock.as_mut()) {
+                            rc.usb_synced(Instant::now());
+                            if clock.status.syncs != syncs {
+                                rc.usb_set(before);
+                            }
+                        }
                     }
                 }
                 st.clock = Some(clock.status.clone());
@@ -572,7 +600,7 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
 
         if worked {
             // After every stand-down, so the file says what is so now.
-            st.radio = radio.as_ref().map(|r| r.status.clone());
+            st.radio = radio.as_ref().map(|r| r.status_now());
             st.lockchan = lockchan.as_ref().map(|lc| {
                 for line in lc.take_log() {
                     log.line(&line);

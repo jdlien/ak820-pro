@@ -79,6 +79,20 @@ impl crate::platform::Platform for Native {
         update_nudge::maybe(state_dir)
     }
 
+    /// Not measured yet (RADIO-CLOCK-PLAN A6): no radio clock frames.
+    fn radio_clock_latency_ms() -> Option<(i32, bool)> {
+        None
+    }
+
+    fn wall_ms_at(at: std::time::Instant) -> Option<i64> {
+        lock_lights::wall_ms_at(at)
+    }
+
+    fn local_time(unix_s: i64) -> Option<crate::clock::host::LocalTime> {
+        use crate::clock::host::Host;
+        Some(host::SystemHost.local(unix_s))
+    }
+
     /// `app` when this executable is inside an app bundle (AK820 Agent.app's
     /// job), else `cli`.
     fn managed() -> Option<String> {

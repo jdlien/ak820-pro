@@ -68,8 +68,12 @@ pub fn main() -> ExitCode {
             Ok(n) if (1..=200).contains(&n) => lockchan_anchor(n),
             _ => Err("lockchan anchor takes 1-200 frames".into()),
         },
+        ["radio", "anchor", n] => match n.parse::<u32>() {
+            Ok(n) if (1..=500).contains(&n) => radio_anchor(n),
+            _ => Err("radio anchor takes 1-500 samples".into()),
+        },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall [--keep-bash-off] [--keep-timekeeper-off] | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall [--keep-bash-off] [--keep-timekeeper-off] | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -620,6 +624,35 @@ fn lockchan_anchor(n: u32) -> Result<(), String> {
     let each: Vec<String> = lat.iter().map(|x| format!("{x:.1}")).collect();
     println!("each               {}", each.join(" "));
     Ok(())
+}
+
+/// The dongle path's clock latency (plans/RADIO-CLOCK-PLAN.md, A6;
+/// `raw81::anchor`). Needs a dev build with the radio clock, the slider on
+/// 2.4G, the cable in for the readback, and the daemon stopped (its raw HID
+/// and its radio session would interleave).
+fn radio_anchor(n: u32) -> Result<(), String> {
+    use crate::raw81::anchor::{self, Page9};
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    const DEVHOOK: u8 = 0x76;
+    let _owner = super::radio_lock::try_take()?.ok_or("another radio owner holds the dongle (the daemon?): stop it first")?;
+    let dev = device::open_board().map_err(|e| format!("the board over USB (the cable in for the readback): {e}"))?;
+    let radio = device::open_radio().map_err(|e| format!("the 2.4G dongle: {e}"))?;
+    let mut read9 = || -> Result<Page9, String> {
+        let sent = Cell::new(None);
+        let r = dev
+            .request_at(Channel::Health, DEVHOOK, &anchor::OP, REQUEST_TIMEOUT, |t| sent.set(Some(t)))
+            .map_err(|e| format!("devhook op 17 sub 9: {e}"))?;
+        let recv = Instant::now();
+        let rtt = recv - sent.get().unwrap_or(recv);
+        anchor::parse9(&r.report, recv - rtt / 2, rtt)
+    };
+    let local = |s: i64| {
+        use crate::clock::host::Host;
+        Some(super::host::SystemHost.local(s))
+    };
+    anchor::measure(n, &mut read9, &radio, &super::lock_lights::wall_ms_at, &local, &mut |l| println!("{l}"))
 }
 
 /// The wall clock, for the development senders below (the daemon's executor

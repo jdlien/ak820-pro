@@ -137,6 +137,27 @@ pub trait Platform {
     fn nudge_updater(_state_dir: &std::path::Path) -> Option<String> {
         None
     }
+
+    /// The clock over the 2.4G dongle (`plans/RADIO-CLOCK-PLAN.md`, A4): how
+    /// long after a clock frame's build instant the board reserves it, in ms,
+    /// measured on this platform with `ak820 radio anchor`. `None`: not
+    /// measured, and no frame goes. The second value: its spread is too wide
+    /// for the board's frame trim, so every frame carries STEPPED.
+    fn radio_clock_latency_ms() -> Option<(i32, bool)> {
+        None
+    }
+
+    /// The wall clock, Unix ms, at a monotonic instant (the radio's clock
+    /// frames, as the lock lights' have it). `None`: no frames.
+    fn wall_ms_at(_at: std::time::Instant) -> Option<i64> {
+        None
+    }
+
+    /// The host's local time for a Unix second, through the USB clock's own
+    /// conversion. `None`: no frames.
+    fn local_time(_unix_s: i64) -> Option<crate::clock::host::LocalTime> {
+        None
+    }
 }
 
 #[cfg(windows)]

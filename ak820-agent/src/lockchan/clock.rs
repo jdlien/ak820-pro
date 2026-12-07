@@ -83,6 +83,82 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// trim's verify, 2).
 pub const QUARANTINE: Duration = Duration::from_secs(3900);
 
+/// A clock frame's body (type 4's 12 bytes), as both wireless senders build
+/// it: the lock lights' and the radio's (`plans/RADIO-CLOCK-PLAN.md`, A3).
+#[derive(Debug, Clone)]
+pub struct Body {
+    pub bytes: Vec<u8>,
+    /// The host's wall clock at the anchor (Unix ms), before the latency.
+    pub wall_ms: i64,
+    /// The UTC offset the body's civil time was converted with.
+    pub offset_s: i64,
+    /// The host's clock had moved off the scheduler's reference: the body
+    /// carries STEPPED.
+    pub jumped: bool,
+    /// The civil time carried, and its milliseconds.
+    pub local: LocalTime,
+    pub ms: u32,
+}
+
+/// Whether the host's clock still runs on from what a frame took at its
+/// anchor (`taken`: the anchor, the wall clock then, its offset): the
+/// completion-time check (implementation review, 2). Not continuous, the
+/// board has a time the host no longer keeps.
+pub fn continuous(
+    wall_ms_at: impl Fn(Instant) -> Option<i64>,
+    local: impl Fn(i64) -> Option<LocalTime>,
+    taken: (Instant, i64, i64),
+    now: Instant,
+) -> bool {
+    let (at, w, off) = taken;
+    let Some(wn) = wall_ms_at(now) else { return false };
+    let expect = w + now.saturating_duration_since(at).as_millis() as i64;
+    (wn - expect).abs() <= STEP_SLACK_MS && local(wn.div_euclid(1000)).is_some_and(|l| utc_offset_s(&l, wn.div_euclid(1000)) == off)
+}
+
+/// Why no body: when to try again, and whether a step was seen first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoBody {
+    pub wait: Duration,
+    pub jumped: bool,
+}
+
+/// The body for a frame anchored at `anchor`: the wall clock then plus
+/// `latency_ms` (how long after the anchor the board takes it), in local
+/// time. STEPPED when `stepped` (the scheduler's quarantine) or when the
+/// clock moved off `wall_ref`/`offset_ref`. None across an offset change
+/// within [`SPAN`] (the board's civil arithmetic would land on the old
+/// offset; review, 7): try again after [`SPAN`]. Unreadable or
+/// unrepresentable: after [`RETRY`] (implementation review, 6).
+pub fn body(
+    wall_ms_at: impl Fn(Instant) -> Option<i64>,
+    local: impl Fn(i64) -> Option<LocalTime>,
+    anchor: Instant,
+    latency_ms: i32,
+    stepped: bool,
+    wall_ref: Option<(Instant, i64)>,
+    offset_ref: Option<i64>,
+) -> Result<Body, NoBody> {
+    let retry = NoBody { wait: RETRY, jumped: false };
+    let w0 = wall_ms_at(anchor).ok_or(retry)?;
+    let w = w0 + latency_ms as i64;
+    let ws = w.div_euclid(1000);
+    let l = local(ws).ok_or(retry)?;
+    let offset_s = utc_offset_s(&l, ws);
+    let span = SPAN.as_secs() as i64;
+    let later = local(ws + span).ok_or(retry)?;
+    if offset_s != utc_offset_s(&later, ws + span) {
+        return Err(NoBody { wait: SPAN, jumped: false });
+    }
+    let ms = w.rem_euclid(1000) as u32;
+    let jumped = wall_ref.is_none_or(|(at, wr)| {
+        let expect = wr + anchor.saturating_duration_since(at).as_millis() as i64;
+        (w0 - expect).abs() > STEP_SLACK_MS
+    }) || offset_ref.is_none_or(|o| o != offset_s);
+    let bytes = super::clock_payload(&l, ms, stepped || jumped).ok_or(NoBody { wait: RETRY, jumped })?;
+    Ok(Body { bytes, wall_ms: w0, offset_s, jumped, local: l, ms })
+}
+
 #[derive(Debug, Default)]
 pub struct ClockSched {
     due: Option<Instant>,
@@ -101,6 +177,10 @@ pub struct ClockSched {
     /// phase-correct set from this host's clock, so a discontinuity before
     /// it is behind the board's window.
     usb_set: Option<Instant>,
+    /// The next frame carries STEPPED whatever the quarantine says: the last
+    /// one may have set the board off (a late write, an unknown outcome), so
+    /// no trim window may close on it (the radio; RADIO-CLOCK-PLAN A5).
+    taint: bool,
 }
 
 impl ClockSched {
@@ -116,6 +196,9 @@ impl ClockSched {
     /// within the quarantine of a discontinuity no acknowledged USB set has
     /// followed, or before any observation.
     pub fn host_stepped(&self, now: Instant) -> bool {
+        if self.taint {
+            return true;
+        }
         match self.stepped_at {
             None => true,
             Some(s) => now < s + QUARANTINE && self.usb_set.is_none_or(|u| u < s),
@@ -144,6 +227,35 @@ impl ClockSched {
         let floor = owner_end.map_or(not_before, |e| e.max(not_before));
         self.floor = Some(floor);
         self.due = Some(floor);
+    }
+
+    /// The radio's acquisition (RADIO-CLOCK-PLAN A2): as [`Self::acquired`],
+    /// and never sooner than [`MIN_GAP`] after the last frame that may have
+    /// been applied, so neither a requalification nor a run of short
+    /// acquisitions can set the board more often (codex, revision 1's
+    /// review, 3).
+    pub fn reacquired(&mut self, not_before: Instant, usb_clock_last: Option<Instant>) {
+        self.acquired(not_before, usb_clock_last);
+        if let Some(s) = self.last_sent {
+            let gap = s + MIN_GAP;
+            self.floor = self.floor.map(|f| f.max(gap));
+            self.due = self.floor;
+        }
+    }
+
+    /// The next frame carries STEPPED (see `taint`).
+    pub fn taint_next(&mut self) {
+        self.taint = true;
+    }
+
+    /// Possibly applied (no answer, a transport failure after the write):
+    /// counted as sent for the gap, the next one after [`MIN_GAP`].
+    pub fn maybe_sent(&mut self, done: Instant) {
+        self.last_sent = Some(done);
+        self.taint = false;
+        if self.due.is_some() {
+            self.due = Some(done + MIN_GAP);
+        }
     }
 
     /// The channel was revoked: nothing is due until the next acquisition.
@@ -199,6 +311,7 @@ impl ClockSched {
     /// Sent whole at `done`.
     pub fn sent(&mut self, done: Instant) {
         self.last_sent = Some(done);
+        self.taint = false;
         if self.due.is_some() {
             self.due = Some(done + EVERY);
         }
@@ -239,6 +352,78 @@ mod tests {
         assert_eq!(utc_offset_s(&utc_local(ny - 7 * 3600), ny), -7 * 3600);
         let leap = 1_835_395_200; // 2028-02-29 00:00:00 UTC
         assert_eq!(utc_offset_s(&utc_local(leap + 3600), leap), 3600);
+    }
+
+    #[test]
+    fn the_body_is_the_wall_clock_at_the_anchor_plus_the_latency() {
+        let t0 = Instant::now();
+        let w0: i64 = 1_792_540_799_250; // 2026-10-20 23:59:59.250 UTC
+        let wall = |a: Instant| Some(w0 + a.saturating_duration_since(t0).as_millis() as i64);
+        // Steady: the reference agrees, the offset too: no STEPPED.
+        let b = body(wall, |s| Some(utc_local(s)), t0, 800, false, Some((t0, w0)), Some(0)).unwrap();
+        assert_eq!((b.local.second, b.ms, b.local.day), (0, 50, 21), "the latency carries it over midnight");
+        assert_eq!(b.bytes[9], 0);
+        assert!(!b.jumped);
+        assert_eq!((b.wall_ms, b.offset_s), (w0, 0));
+        // The quarantine's STEPPED, and a clock off its reference.
+        assert_eq!(body(wall, |s| Some(utc_local(s)), t0, 0, true, Some((t0, w0)), Some(0)).unwrap().bytes[9], 1);
+        let off = body(wall, |s| Some(utc_local(s)), t0, 0, false, Some((t0, w0 - 2000)), Some(0)).unwrap();
+        assert!(off.jumped && off.bytes[9] == 1);
+        // Nothing to compare with yet: STEPPED.
+        assert!(body(wall, |s| Some(utc_local(s)), t0, 0, false, None, None).unwrap().jumped);
+    }
+
+    #[test]
+    fn no_body_across_an_offset_change_or_without_a_clock() {
+        let t0 = Instant::now();
+        let w0: i64 = 1_792_540_799_000;
+        let wall = |_: Instant| Some(w0);
+        // The offset moves an hour 10 s after the anchor: inside SPAN.
+        let shifted = |s: i64| Some(utc_local(if s >= w0 / 1000 + 10 { s + 3600 } else { s }));
+        assert_eq!(body(wall, shifted, t0, 0, false, None, None).unwrap_err(), NoBody { wait: SPAN, jumped: false });
+        assert_eq!(body(|_| None, |s| Some(utc_local(s)), t0, 0, false, None, None).unwrap_err().wait, RETRY);
+        assert_eq!(body(wall, |_| None, t0, 0, false, None, None).unwrap_err().wait, RETRY);
+    }
+
+    #[test]
+    fn the_radio_keeps_its_gap_across_acquisitions_and_a_taint_marks_one_frame() {
+        let t0 = Instant::now();
+        let mut c = ClockSched::default();
+        c.reacquired(t0, None);
+        assert_eq!(c.due(), Some(t0));
+        c.sent(t0);
+        assert_eq!(c.due(), Some(t0 + EVERY));
+        // Lost and found again a minute later: not before MIN_GAP.
+        c.revoked();
+        assert_eq!(c.due(), None);
+        c.reacquired(t0 + s(60), None);
+        assert_eq!(c.due(), Some(t0 + MIN_GAP));
+        // A USB set's window still wins when it is later.
+        c.reacquired(t0 + s(60), Some(t0));
+        assert_eq!(c.due(), Some(t0 + OWNER_FLOOR));
+        // Possibly applied: the gap, and only the next frame tainted.
+        c.reacquired(t0 + s(800), None);
+        c.maybe_sent(t0 + s(800));
+        assert_eq!(c.due(), Some(t0 + s(800) + MIN_GAP));
+        c.rebase(t0, 0, 0);
+        c.usb_set(t0 + s(1));
+        c.saw_step(t0);
+        assert!(!c.host_stepped(t0 + s(5)), "an acknowledged USB set after the step ends the quarantine");
+        c.taint_next();
+        assert!(c.host_stepped(t0 + s(5)));
+        c.sent(t0 + s(1200));
+        assert!(!c.host_stepped(t0 + s(1201)), "the taint marks one frame");
+    }
+
+    #[test]
+    fn continuity_is_the_wall_clock_running_on_at_the_same_offset() {
+        let t0 = Instant::now();
+        let w0: i64 = 1_792_540_799_000;
+        let steady = |a: Instant| Some(w0 + a.saturating_duration_since(t0).as_millis() as i64);
+        assert!(continuous(steady, |s| Some(utc_local(s)), (t0, w0, 0), t0 + s(2)));
+        let jumped = |a: Instant| Some(w0 + 5000 + a.saturating_duration_since(t0).as_millis() as i64);
+        assert!(!continuous(jumped, |s| Some(utc_local(s)), (t0, w0, 0), t0 + s(2)));
+        assert!(!continuous(steady, |s| Some(utc_local(s + 3600)), (t0, w0, 0), t0 + s(2)));
     }
 
     #[test]
