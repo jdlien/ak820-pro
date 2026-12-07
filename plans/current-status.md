@@ -55,13 +55,11 @@ fonts, Help's More info). Release notes are on GitHub; the process is in
   Riden (`~/Documents/ak820pro-battlogs/log-20261203-203843-preriden.csv`,
   720 entries).
 - **Keymap:** (0,13) is Play/Pause again (`0x00AE` on layers 0 and 2,
-  since 19:37 11-24). ⚠️ **F19 there since 22:16 12-03** for the presser:
-  JD plugged (0,13)'s switch back onto the QT Py's A1 on 12-03.
-- **Power, since 12-03 (owed 1 below):** the pack is out and the bench
-  supply stands in for it, its output off since 00:21 12-04, so **white is
-  dead until the pack goes back**; relay 2 off and held off
-  (`supply-on-pack`); the data line off; the daemon running.
-- **The pack** (out of the harness since 12-03): charged. The recharge from empty ran from 21:47:46 11-23
+  since 19:37 11-24). (0,13)'s switch is on the QT Py's A1 again since 12-03
+  (the presser); its keycode Play/Pause, F19 only for bench runs.
+- **Power:** relay 2 on (the board on the bench's 5 V); the data line off;
+  the daemon running. The bench supply stood in for the pack 12-03 to 12-06.
+- **The pack:** charged. The recharge from empty ran from 21:47:46 11-23
   to 10:17:18 11-24 (the last row under -5 mA): **4,103.7 mAh in over 12 h
   30 min**, 17 mAh more than the drain took out. FULL's reference for a
   new drain: `charge_mah` **-3864.725** at 10:17:18 11-24, so mAh since
@@ -98,13 +96,8 @@ dumped at 20:38 12-03 for the swap.
 
 ## Owed, in order
 
-1. **Put the bench back (JD's hands first).** Since 12-03 the bench
-   supply stands in for white's pack (JD's SH lead with Y-clips, the output
-   off since 00:21 12-04, so white is dead), relay 2 off and held off by
-   `relay supply-on-pack`. To restore: JD plugs the pack back into the
-   harness; then `usb_relay.py supply-on-pack off`, relay 2 on, and (0,13)
-   back to Play/Pause (`0x006E` F19 → `0x00AE` on layers 0 and 2; it was
-   set to F19 for the QT Py's presses at 22:16 12-03).
+1. **The bench is back (12-06):** the pack in the harness, `supply-on-pack`
+   off, relay 2 on, (0,13) Play/Pause again (`0x00AE`).
 2. **The reserve's last stage on the board: done but for two paths**
    (12-03/04; `docs/battery.md`, "The reserve's last stage";
    `history/riden-test2-20261203/`, `riden-timer-20261203/`,
