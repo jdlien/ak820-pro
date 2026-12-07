@@ -116,7 +116,7 @@ final class Model: ObservableObject {
         appInputMonitoring == kIOHIDAccessTypeGranted || status["input_monitoring"] == "granted"
     }
 
-    var updateText: String { "Up to date" }
+    var updateText: String { Updates.shared.lastCheckText }
 
     // MARK: - Actions
 
@@ -136,7 +136,7 @@ final class Model: ObservableObject {
         }
     }
 
-    func checkForUpdates() {}
+    func checkForUpdates() { Updates.shared.check() }
 
     func openLog() {
         let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ak820pro/ak820-agent.log")

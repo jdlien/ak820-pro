@@ -2,10 +2,20 @@ import AppKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !Updates.shared.background
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
+        if Updates.shared.background {
+            // The agent's weekly nudge: no window, a background check, and
+            // Sparkle's own window only if there's an update.
+            NSApp.windows.forEach { $0.close() }
+            Updates.shared.checkInBackground()
+            return
+        }
+        _ = Updates.shared.controller
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
         if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
         // --snapshot PATH: draw the window into a PNG and quit (for design review).

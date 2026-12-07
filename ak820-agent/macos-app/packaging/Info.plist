@@ -2,29 +2,37 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key>
-    <string>AK820 Agent</string>
-    <key>CFBundleIdentifier</key>
-    <string>com.jdlien.ak820pro.app</string>
-    <key>CFBundleName</key>
-    <string>AK820 Agent</string>
-    <key>CFBundleDisplayName</key>
-    <string>AK820 Agent</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>0.5.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>15.0</string>
-    <key>CFBundleIconName</key>
-    <string>AppIcon</string>
-    <key>CFBundleIconFile</key>
-    <string>AK820Agent</string>
-    <key>NSAppleEventsUsageDescription</key>
-    <string>AK820 Agent asks Music and Spotify what is playing when macOS's own now-playing service doesn't say, to show it on the keyboard.</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
+	<key>CFBundleDisplayName</key>
+	<string>AK820 Agent</string>
+	<key>CFBundleExecutable</key>
+	<string>AK820 Agent</string>
+	<key>CFBundleIconFile</key>
+	<string>AK820Agent</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.jdlien.ak820pro.app</string>
+	<key>CFBundleName</key>
+	<string>AK820 Agent</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.5.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>AK820 Agent asks Music and Spotify what is playing when macOS's own now-playing service doesn't say, to show it on the keyboard.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://jdlien.github.io/ak820-pro/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>REPLACE-WITH-JDS-PUBLIC-KEY</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>604800</integer>
 </dict>
 </plist>

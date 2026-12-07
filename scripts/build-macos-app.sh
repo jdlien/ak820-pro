@@ -32,6 +32,16 @@ cp "$REL/ak820-agent" "$REL/ak820" "$C/MacOS/"
 cp "$REL/nowplaying-mediaremote.dylib" "$C/Frameworks/"
 cp "$PKG/Assets.car" "$PKG/AK820Agent.icns" "$C/Resources/"
 cp "$AGENT/firmware-releases.json" "$C/Resources/"
+# Sparkle: linked by swift build, embedded here; its MIT notice ships with it.
+SPARKLE="$(find "$APPSRC/.build/artifacts" -type d -name Sparkle.framework -path '*macos*' | head -1)"
+[ -n "$SPARKLE" ] || { echo "Sparkle.framework not found: (cd ak820-agent/macos-app && swift package resolve)" >&2; exit 1; }
+ditto "$SPARKLE" "$C/Frameworks/Sparkle.framework"
+rm -rf "$C/Frameworks/Sparkle.framework/Versions/B/Headers" "$C/Frameworks/Sparkle.framework/Headers" \
+       "$C/Frameworks/Sparkle.framework/Versions/B/Modules" "$C/Frameworks/Sparkle.framework/Modules"
+mkdir -p "$C/Resources/licenses"
+SPARKLE_LICENSE="$(find "$APPSRC/.build/artifacts/sparkle" -maxdepth 3 -name LICENSE | head -1)"
+[ -f "$SPARKLE_LICENSE" ] || { echo "Sparkle's LICENSE not found beside its framework" >&2; exit 1; }
+cp "$SPARKLE_LICENSE" "$C/Resources/licenses/sparkle-LICENSE.txt"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$AGENT/Cargo.toml" | head -1)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$C/Info.plist"
 xattr -cr "$APP"
@@ -40,6 +50,13 @@ echo "==> signing (inside-out)"
 SHA="$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')"
 [ -n "$SHA" ] || { echo "no Developer ID Application identity in the keychain" >&2; exit 1; }
 sign() { codesign --force --options runtime --timestamp --identifier "$2" --sign "$SHA" "$1" 2>&1 | grep -v 'replacing existing signature' || true; }
+# Sparkle's nested code first, then the framework (Sparkle's distribution docs;
+# its own signatures carry no Team ID, which notarization refuses).
+SF="$C/Frameworks/Sparkle.framework"
+for nested in Versions/B/XPCServices/Installer.xpc Versions/B/XPCServices/Downloader.xpc Versions/B/Autoupdate Versions/B/Updater.app; do
+  [ -e "$SF/$nested" ] && codesign --force --options runtime --timestamp --sign "$SHA" "$SF/$nested" 2>&1 | grep -v 'replacing existing signature' || true
+done
+codesign --force --options runtime --timestamp --sign "$SHA" "$SF" 2>&1 | grep -v 'replacing existing signature' || true
 sign "$C/Frameworks/nowplaying-mediaremote.dylib" com.jdlien.ak820pro.mediaremote
 sign "$C/MacOS/ak820-agent" com.jdlien.ak820pro.agent
 sign "$C/MacOS/ak820" com.jdlien.ak820pro.cli
