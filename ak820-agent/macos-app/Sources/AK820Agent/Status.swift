@@ -40,6 +40,14 @@ struct AgentStatus: Equatable {
     }
 
     var onUSB: Bool { self["board"] == "present" }
+
+    /// A status-file time ("2026-12-07 13:50:00", local).
+    static func time(_ s: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.date(from: s)
+    }
     var route: String? { self["transport"] }
 
     /// `media_last_text`: "play  Artist - Title", "pause Artist - Title" or

@@ -174,6 +174,16 @@ final class Model: ObservableObject {
 
     var clockText: String {
         guard status.fresh, status["clock"] != nil else { return "Not syncing" }
+        // On the dongle the USB residual is stale: the radio's own last
+        // correction, which is not a residual (plans/RADIO-CLOCK-PLAN.md, A7).
+        if status.route == "radio" {
+            guard let state = status["radio_clock"] else { return "Not syncing" }
+            guard state == "on" else { return "Not on the dongle" }
+            guard let ms = status["radio_clock_correction_ms"].flatMap(Int.init),
+                  let at = status["radio_clock_correction_at"].flatMap(AgentStatus.time) else { return "Waiting for the dongle" }
+            let mins = max(0, Int(Date().timeIntervalSince(at) / 60))
+            return "Corrected \(abs(ms)) ms, " + (mins == 0 ? "just now" : "\(mins) min ago")
+        }
         guard let ms = status.clockOffsetMs else { return "Waiting for a sync" }
         return String(format: "In sync (%.0f ms)", abs(ms))
     }

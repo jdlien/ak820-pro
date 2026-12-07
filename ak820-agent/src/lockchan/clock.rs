@@ -177,10 +177,14 @@ pub struct ClockSched {
     /// phase-correct set from this host's clock, so a discontinuity before
     /// it is behind the board's window.
     usb_set: Option<Instant>,
-    /// The next frame carries STEPPED whatever the quarantine says: the last
+    /// Frames carry STEPPED whatever the quarantine says from this instant:
     /// one may have set the board off (a late write, an unknown outcome), so
-    /// no trim window may close on it (the radio; RADIO-CLOCK-PLAN A5).
-    taint: bool,
+    /// no trim window may close on it (the radio; RADIO-CLOCK-PLAN A5). Kept
+    /// until a STEPPED frame is confirmed applied (which restarts the
+    /// board's window) or [`QUARANTINE`] passes (no window that long trims),
+    /// not cleared by a refused or pending one (codex, the implementation's
+    /// review, 5).
+    taint: Option<Instant>,
 }
 
 impl ClockSched {
@@ -196,7 +200,7 @@ impl ClockSched {
     /// within the quarantine of a discontinuity no acknowledged USB set has
     /// followed, or before any observation.
     pub fn host_stepped(&self, now: Instant) -> bool {
-        if self.taint {
+        if self.taint.is_some_and(|t| now < t + QUARANTINE) {
             return true;
         }
         match self.stepped_at {
@@ -243,16 +247,23 @@ impl ClockSched {
         }
     }
 
-    /// The next frame carries STEPPED (see `taint`).
-    pub fn taint_next(&mut self) {
-        self.taint = true;
+    /// Frames carry STEPPED from `at` (see `taint`).
+    pub fn taint_next(&mut self, at: Instant) {
+        self.taint = Some(at);
+    }
+
+    /// A frame the board confirmed it applied: one that carried STEPPED
+    /// restarted the board's trim window, so the taint has done its work.
+    pub fn applied(&mut self, carried_stepped: bool) {
+        if carried_stepped {
+            self.taint = None;
+        }
     }
 
     /// Possibly applied (no answer, a transport failure after the write):
     /// counted as sent for the gap, the next one after [`MIN_GAP`].
     pub fn maybe_sent(&mut self, done: Instant) {
         self.last_sent = Some(done);
-        self.taint = false;
         if self.due.is_some() {
             self.due = Some(done + MIN_GAP);
         }
@@ -311,7 +322,6 @@ impl ClockSched {
     /// Sent whole at `done`.
     pub fn sent(&mut self, done: Instant) {
         self.last_sent = Some(done);
-        self.taint = false;
         if self.due.is_some() {
             self.due = Some(done + EVERY);
         }
@@ -409,10 +419,16 @@ mod tests {
         c.usb_set(t0 + s(1));
         c.saw_step(t0);
         assert!(!c.host_stepped(t0 + s(5)), "an acknowledged USB set after the step ends the quarantine");
-        c.taint_next();
+        c.taint_next(t0 + s(5));
         assert!(c.host_stepped(t0 + s(5)));
         c.sent(t0 + s(1200));
-        assert!(!c.host_stepped(t0 + s(1201)), "the taint marks one frame");
+        assert!(c.host_stepped(t0 + s(1201)), "sent is not applied: the taint stays");
+        c.applied(false);
+        assert!(c.host_stepped(t0 + s(1201)), "a plain frame applied doesn't clear it");
+        c.applied(true);
+        assert!(!c.host_stepped(t0 + s(1201)), "a STEPPED frame applied does");
+        c.taint_next(t0);
+        assert!(!c.host_stepped(t0 + QUARANTINE), "nor does it outlast the quarantine");
     }
 
     #[test]

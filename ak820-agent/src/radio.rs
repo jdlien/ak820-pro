@@ -160,9 +160,12 @@ impl RadioClock {
         self.sched.usb_set(at);
     }
 
-    /// Each tick: a wall-clock step or an offset change makes a frame due at
-    /// once (with STEPPED for the quarantine).
-    fn observe(&mut self, now: Instant) {
+    /// Each media tick, on USB too (the agent), so the first observation
+    /// comes before the USB sets it should be judged against, as Bluetooth's
+    /// does (codex, the implementation's review, 6): a wall-clock step or an
+    /// offset change makes a frame due at once (with STEPPED for the
+    /// quarantine).
+    pub fn observe(&mut self, now: Instant) {
         if let Some(w) = (self.wall_ms_at)(now) {
             if let Some(l) = (self.local)(w.div_euclid(1000)) {
                 self.sched.observe(now, w, clk::utc_offset_s(&l, w.div_euclid(1000)));
@@ -372,6 +375,9 @@ pub struct Radio {
     /// The clock over the radio: `--clock`, not `--radio-only`, and a
     /// platform whose dongle latency is measured.
     pub clock: Option<RadioClock>,
+    /// Why there is none, for the status file, when the daemon owns the
+    /// clock and would otherwise send it.
+    pub clock_absent: Option<&'static str>,
 }
 
 impl Default for Radio {
@@ -402,6 +408,7 @@ impl Radio {
             last_media_attempt: None,
             interval: crate::media::INTERVAL,
             clock: None,
+            clock_absent: None,
         }
     }
 
@@ -412,7 +419,11 @@ impl Radio {
     /// The status file's view, the clock's included.
     pub fn status_now(&self) -> RadioStatus {
         let mut s = self.status.clone();
-        s.clock = self.clock.as_ref().map(|c| c.status.clone());
+        s.clock = match (&self.clock, self.clock_absent) {
+            (Some(c), _) => Some(c.status.clone()),
+            (None, Some(why)) => Some(RadioClockStatus { off: Some(why.into()), ..RadioClockStatus::default() }),
+            (None, None) => None,
+        };
         s
     }
 
@@ -471,10 +482,18 @@ impl Radio {
             Some(end) if now < end => self.interval.min(LEASED_TICK),
             _ => self.interval,
         };
-        // No later than a due clock frame (RADIO-CLOCK-PLAN A2), and no
-        // sooner than a second, so one that can't go can't spin the loop.
+        // No later than a due clock frame (RADIO-CLOCK-PLAN A2), nor sooner
+        // than a backoff lets it go or than a second, so one that can't go
+        // can't spin the loop; none at all for a poisoned radio (codex, the
+        // implementation's review, 7).
+        if self.poisoned {
+            return t;
+        }
         match self.clock.as_ref().and_then(|c| c.due()) {
-            Some(d) => t.min(d.saturating_duration_since(now).max(FIRST_BACKOFF)),
+            Some(d) => {
+                let d = self.hold_until.map_or(d, |h| d.max(h));
+                t.min(d.saturating_duration_since(now).max(FIRST_BACKOFF))
+            }
             None => t,
         }
     }
@@ -708,13 +727,21 @@ impl Radio {
         if self.held_now(clock, log) {
             return;
         }
+        let idle_at = self.idle_at;
         let (Some((link, _)), Some(c)) = (self.link.as_mut(), self.clock.as_mut()) else { return };
         let stepped = c.always_stepped || c.sched.host_stepped(now);
         let (wall_ref, offset_ref) = c.sched.wall_ref();
         let built: std::cell::Cell<Option<(Instant, clk::Body)>> = std::cell::Cell::new(None);
         let nobody: std::cell::Cell<Option<clk::NoBody>> = std::cell::Cell::new(None);
+        let held = std::cell::Cell::new(false);
         let (wall, local, latency) = (&c.wall_ms_at, &c.local, c.latency_ms);
         let r = link.clock(dev, clock, |anchor| {
+            // The hold, aged to this build: each build is right before its
+            // write, the retry's too (codex, the implementation's review, 4).
+            if idle_at.is_some_and(|(idle, at)| idle + anchor.saturating_duration_since(at) >= HOLD_IDLE) {
+                held.set(true);
+                return None;
+            }
             match clk::body(&**wall, &**local, anchor, latency, stepped, wall_ref, offset_ref) {
                 Ok(b) => {
                     let bytes: [u8; 12] = b.bytes.as_slice().try_into().ok()?;
@@ -729,14 +756,32 @@ impl Radio {
             }
         });
         let done = clock.now();
+        let attempt = link.attempt();
         let built = built.take();
         if built.as_ref().is_some_and(|(_, b)| b.jumped) || nobody.get().is_some_and(|n| n.jumped) {
             c.sched.saw_step(done);
         }
+        let carried_stepped = built.as_ref().is_some_and(|(_, b)| b.bytes[9] & crate::lockchan::CLOCK_F_STEPPED != 0);
         let described = built.as_ref().map(|(_, b)| {
             let l = &b.local;
             format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", l.year, l.month, l.day, l.hour, l.minute, l.second, b.ms)
         });
+        // After a submitted frame, whatever came back: a write that took too
+        // long, or a host clock that didn't run on from the frame's time.
+        let after_submit = |c: &mut RadioClock, log: &mut dyn FnMut(&str)| {
+            if let (Some(b), Some(w)) = (attempt.built, attempt.written) {
+                let took = w.saturating_duration_since(b);
+                if took > WRITE_LATE {
+                    c.sched.taint_next(done);
+                    log(&format!("radio: the clock frame's write took {} ms; frames carry STEPPED until one is applied", took.as_millis()));
+                }
+            }
+            if let Some((anchor, b)) = &built {
+                if !clk::continuous(|a| (c.wall_ms_at)(a), |s| (c.local)(s), (*anchor, b.wall_ms, b.offset_s), done) {
+                    c.sched.again(done);
+                }
+            }
+        };
         match r {
             Ok(sent) => {
                 c.status.frames += 1;
@@ -745,6 +790,7 @@ impl Radio {
                 match sent.result {
                     ClockResult::Applied { offset_ms, .. } => {
                         c.sched.sent(done);
+                        c.sched.applied(carried_stepped);
                         if let Some((anchor, b)) = &built {
                             c.sched.rebase(*anchor, b.wall_ms, b.offset_s);
                         }
@@ -766,29 +812,24 @@ impl Radio {
                         log.line(&format!("radio: clock {what} not taken ({:?})", sent.result));
                     }
                 }
-                let wrote_in = sent.written.saturating_duration_since(sent.built);
-                if wrote_in > WRITE_LATE {
-                    c.sched.taint_next();
-                    log.line(&format!("radio: the clock frame's write took {} ms; the next one carries STEPPED", wrote_in.as_millis()));
-                }
-                // The completion-time check: the host's clock ran on from
-                // what the frame took, or the next one goes at once.
-                if let Some((anchor, b)) = &built {
-                    if !clk::continuous(|a| (c.wall_ms_at)(a), |s| (c.local)(s), (*anchor, b.wall_ms, b.offset_s), done) {
-                        c.sched.again(done);
-                    }
-                }
+                after_submit(c, &mut |l| log.line(l));
+            }
+            Err(Failure::NotBuilt) if held.get() => {
+                self.held_now(clock, log);
             }
             Err(Failure::NotBuilt) => {
                 c.sched.later(done, nobody.get().map_or(clk::RETRY, |n| n.wait));
             }
             Err(Failure::Incomplete) => {
-                // The board ran it; the reply was lost: no correction known.
+                // The board ran it; the reply was lost: no correction known,
+                // and the checks after a submitted frame all the same.
                 c.sched.sent(done);
                 c.status.frames += 1;
                 c.status.last = Some(stamp());
                 self.status.incomplete += 1;
                 log.line("radio: clock frame incomplete (the board ran it; its reply was lost)");
+                after_submit(c, &mut |l| log.line(l));
+                self.held_now(clock, log);
             }
             Err(Failure::Forbidden) | Err(Failure::Mismatch) => {
                 // A firmware before the radio clock: the clock alone stops
@@ -799,15 +840,17 @@ impl Radio {
                 }
                 c.off = Some(why);
                 c.status.off = Some(why.into());
+                self.held_now(clock, log);
             }
             Err(f) => {
-                // Possibly applied when the write went out (no answer, a
-                // transport failure after it): the gap, and the next frame
-                // STEPPED (A5). Not sent (a quiet, a busy board, a refused
-                // CRC twice): still due.
-                if matches!(f, Failure::Unknown | Failure::Hid(_)) {
+                // Possibly applied only when the write was handed over (no
+                // answer, a transport failure after it): the gap, and frames
+                // STEPPED until one is applied (A5). Not submitted (a dirty
+                // drain, a quiet, a busy board, a refused CRC twice): still
+                // due, nothing spent (codex, the implementation's review, 5).
+                if attempt.submitted {
                     c.sched.maybe_sent(done);
-                    c.sched.taint_next();
+                    c.sched.taint_next(done);
                 }
                 self.fail_in_tick(f, now, clock, stamp, log);
             }
@@ -1133,6 +1176,38 @@ mod tests {
         assert!(clock_bodies(&g).is_empty(), "inside the window after a USB set");
         let got = g.ticks(((clk::OWNER_FLOOR.as_secs() + 6) / INTERVAL.as_secs()) as usize, |_| snap());
         assert_eq!(clock_bodies(&g).len(), 1, "{:?}", sending(&got));
+        // It went on a tick with no media due: the clock alone (the no-media
+        // path, not a keepalive's tail).
+        let with_clock: Vec<_> = sending(&got).into_iter().filter(|(_, s)| s.contains(&CLOCK)).collect();
+        assert_eq!(with_clock.len(), 1);
+        assert_eq!(with_clock[0].1, [CLOCK], "{:?}", sending(&got));
+    }
+
+    #[test]
+    fn the_hold_is_checked_at_the_clock_frames_build_after_its_drain() {
+        let c = FakeClock::new();
+        let mut g = Rig::new(&c, &[]);
+        with_clock(&mut g, 0);
+        g.input_now();
+        g.r.clock.as_mut().unwrap().usb_synced(c.now());
+        g.qualify(&snap());
+        // Due at OWNER_FLOOR; the last input put so that the tick starts just
+        // short of the hold and the drain's empty read (1 ms) crosses it.
+        let due = g.r.clock.as_ref().unwrap().due().unwrap();
+        // A tick a few seconds before: the text's keepalive goes there, so
+        // nothing but the clock is due at the next.
+        c.advance(due.saturating_duration_since(c.now()) - INTERVAL);
+        g.input_now();
+        g.tick(&snap());
+        assert!(clock_bodies(&g).is_empty());
+        c.advance(INTERVAL);
+        g.input.set(Some(c.now() + Duration::from_micros(500) - HOLD_IDLE));
+        let n = g.sent().len();
+        g.tick(&snap());
+        assert!(clock_bodies(&g).is_empty(), "the build saw the hold");
+        assert_eq!(g.sent()[n..], [], "nothing written: {:?}", g.log);
+        assert_eq!(g.r.state(), State::Held);
+        assert!(!g.r.acquired());
     }
 
     #[test]

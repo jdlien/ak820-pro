@@ -83,49 +83,84 @@ pub fn measure<W: Wire>(
 
     let first = best(read9)?;
     let mut samples: Vec<(Instant, u32)> = Vec::new();
-    let (mut lost, mut late, mut wrote_ms) = (0u32, 0u32, Vec::new());
+    let (mut not_dispatched, mut reply_lost, mut late, mut doubled) = (0u32, 0u32, 0u32, 0u32);
+    let mut wrote_ms = Vec::new();
     for i in 0..n {
+        // A session that lost its qualification (no answer) probes again
+        // first, as the daemon would.
+        if !link.qualified() {
+            if let Err(f) = link.probe(radio, &SystemClock) {
+                out(&format!("{i:3}: the probe failed ({f}); waiting"));
+                std::thread::sleep(Duration::from_millis(1200));
+                continue;
+            }
+        }
         let before = read9()?;
-        let r = link.clock(radio, &SystemClock, |anchor| {
+        // One attempt, no retry: one dispatch at most per sample (codex, the
+        // implementation's review, 1).
+        let r = link.clock_once(radio, &SystemClock, &mut |anchor| {
             let b = clk::body(wall_ms_at, local, anchor, 0, false, None, None).ok()?;
             let mut bytes: [u8; 12] = b.bytes.as_slice().try_into().ok()?;
             bytes[1] = 0; // month 0: rejected, so no sample sets the clock
             Some(bytes)
         });
+        let attempt = link.attempt();
         std::thread::sleep(Duration::from_millis(400));
         let after = read9()?;
-        match r {
-            Ok(sent) if after.frames == before.frames.wrapping_add(1) => {
-                wrote_ms.push(sent.written.saturating_duration_since(sent.built).as_secs_f64() * 1e3);
-                if after.late != before.late {
-                    late += 1;
-                    out(&format!("{i:3}: refused as late (it may have waited in the board's queue): not counted"));
-                } else {
-                    if sent.result != ClockResult::Rejected {
-                        out(&format!("{i:3}: answered {:?}, not Rejected: the body was taken?", sent.result));
-                    }
-                    samples.push((sent.built, after.anchor_ms));
-                }
+        if let Ok(sent) = &r {
+            if !matches!(sent.result, ClockResult::Rejected | ClockResult::Late) {
+                return Err(format!("sample {i}: the board answered {:?} to a month-0 body: stopping", sent.result));
             }
-            other => {
-                lost += 1;
-                let why = match other {
-                    Ok(s) => format!("answered {:?} but the count went {} -> {}", s.result, before.frames, after.frames),
+        }
+        // Paired by the board's own count, whatever came back over the radio.
+        match after.frames.wrapping_sub(before.frames) {
+            0 => {
+                not_dispatched += 1;
+                let why = match &r {
+                    Ok(s) => format!("answered {:?}", s.result),
                     Err(f) => f.to_string(),
                 };
-                out(&format!("{i:3}: lost ({why})"));
+                out(&format!("{i:3}: not dispatched ({why})"));
+            }
+            1 => {
+                let Some(built) = attempt.built.filter(|_| attempt.submitted) else {
+                    return Err(format!("sample {i}: the board dispatched a frame this attempt never wrote: another sender?"));
+                };
+                if r.is_err() {
+                    reply_lost += 1;
+                }
+                if let (Some(w), true) = (attempt.written, r.is_ok()) {
+                    wrote_ms.push(w.saturating_duration_since(built).as_secs_f64() * 1e3);
+                }
+                if after.late != before.late {
+                    late += 1;
+                    out(&format!("{i:3}: refused by the board as late (it may have waited in its queue): not counted"));
+                } else {
+                    samples.push((built, after.anchor_ms));
+                }
+            }
+            k => {
+                doubled += 1;
+                out(&format!("{i:3}: {k} frames dispatched for one attempt: not counted"));
             }
         }
     }
     let last = best(read9)?;
 
-    // Host instants onto board ms, linear between the two tight pairs.
+    // Host instants onto board ms, linear between the two tight pairs; the
+    // residual back into host ms.
     let rate = last.board_ms.wrapping_sub(first.board_ms) as f64 / last.at.duration_since(first.at).as_secs_f64();
     let lat: Vec<f64> = samples
         .iter()
-        .map(|&(at, a)| a.wrapping_sub(first.board_ms) as i32 as f64 - at.duration_since(first.at).as_secs_f64() * rate)
+        .map(|&(at, a)| {
+            let board = a.wrapping_sub(first.board_ms) as i32 as f64 - at.duration_since(first.at).as_secs_f64() * rate;
+            board * 1000.0 / rate
+        })
         .collect();
-    out(&format!("samples {n}, kept {}, lost {lost}, refused as late {late}; board ms per host s {rate:.3}", lat.len()));
+    out(&format!(
+        "samples {n}: kept {}, not dispatched {not_dispatched}, dispatched with the reply lost {reply_lost} (kept), refused as late {late}, doubled {doubled}; board ms per host s {rate:.3}",
+        lat.len()
+    ));
     out(&format!(
         "mapping rtt ms     {:.2} at the start, {:.2} at the end",
         first.rtt.as_secs_f64() * 1e3,
@@ -149,8 +184,10 @@ pub fn measure<W: Wire>(
             s[s.len() - 1]
         )
     };
-    out(&format!("L = board reservation minus host build, ms: {}", stats(&lat)));
-    out(&format!("build to write completion, ms: {}", stats(&wrote_ms)));
+    out(&format!("L = board reservation minus host build, host ms: {}", stats(&lat)));
+    if !wrote_ms.is_empty() {
+        out(&format!("build to write completion, ms: {}", stats(&wrote_ms)));
+    }
     let each: Vec<String> = lat.iter().map(|x| format!("{x:.1}")).collect();
     out(&format!("each               {}", each.join(" ")));
     Ok(())

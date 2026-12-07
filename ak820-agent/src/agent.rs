@@ -283,7 +283,11 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
                         Box::new(P::local_time as fn(i64) -> Option<crate::clock::host::LocalTime>),
                     ));
                 }
-                None => log.line("radio: no clock over the dongle: this platform's dongle latency is not measured"),
+                None => {
+                    let why = "this platform's dongle latency is not measured";
+                    log.line(&format!("radio: no clock over the dongle: {why}"));
+                    r.clock_absent = Some(why);
+                }
             }
         }
         r
@@ -423,6 +427,12 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
             // A held snapshot's position is advanced to now, so it is true now.
             let (snapshot, pause_until) = pause_hold.filter(snapshot, pos_at, now);
             let pos_at = if pause_until.is_some() { now } else { pos_at };
+            // The radio's clock observes the host's clock every media tick,
+            // on USB too, so its first observation precedes the USB sets it
+            // is judged against (RADIO-CLOCK-PLAN A2).
+            if let Some(rc) = radio.as_mut().and_then(|r| r.clock.as_mut()) {
+                rc.observe(Instant::now());
+            }
             if !watch.holding(now) {
                 let mut discarded = Vec::new();
                 let radio_pushes = radio.as_ref().map(|r| r.status.pushes);

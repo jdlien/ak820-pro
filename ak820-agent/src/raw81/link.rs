@@ -127,6 +127,12 @@ pub const CLOCK_CHANNEL: u8 = 0x10;
 pub const CLOCK_COMMAND: u8 = 0x04;
 /// Where the reply's result starts: after the inner it echoes.
 pub const CLOCK_RESULT: usize = 26;
+/// A body older than this when its envelope is ready to write is built
+/// again: the host was descheduled between the build and the write, and the
+/// board would take a stale time as now (codex, the implementation's
+/// review, 2). Up to [`BUILD_TRIES`] builds, then [`Failure::NotBuilt`].
+pub const BUILD_FRESH: Duration = Duration::from_millis(5);
+pub const BUILD_TRIES: u8 = 3;
 
 /// What the board did with a clock frame (the reply's `[26..29]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +167,17 @@ impl ClockResult {
             r => ClockResult::Other(r),
         }
     }
+}
+
+/// One request's attempt, kept through its errors (codex, the
+/// implementation's review, 1 and 5): the instant its inner was built for,
+/// whether the write was handed to the transport (and so may have reached
+/// the board), and when it completed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Attempt {
+    pub built: Option<Instant>,
+    pub submitted: bool,
+    pub written: Option<Instant>,
 }
 
 /// A clock frame the board answered: its result, the instant its body was
@@ -198,10 +215,8 @@ pub struct Link {
     search_tries: u16,
     /// Sessions started, for the status file.
     pub sessions: u64,
-    /// The last request's build instant and write completion (a clock
-    /// frame's [`ClockSent`]).
-    last_built: Option<Instant>,
-    last_written: Option<Instant>,
+    /// The last request's attempt (a clock frame's timing and submission).
+    attempt: Attempt,
 }
 
 impl Link {
@@ -217,8 +232,7 @@ impl Link {
             rng: seed | 1,
             search_tries: SEARCH_TRIES,
             sessions: 0,
-            last_built: None,
-            last_written: None,
+            attempt: Attempt::default(),
         }
     }
 
@@ -316,18 +330,38 @@ impl Link {
         clock: &impl Clock,
         mut build: impl FnMut(Instant) -> Option<[u8; 12]>,
     ) -> Result<ClockSent, Failure> {
+        match self.clock_once(wire, clock, &mut build) {
+            Err(Failure::BadCrc) => self.clock_once(wire, clock, &mut build),
+            other => other,
+        }
+    }
+
+    /// One clock frame, no retry: the latency measurement's (one dispatch
+    /// per sample). [`Link::attempt`] says what happened on an error.
+    pub fn clock_once(
+        &mut self,
+        wire: &impl Wire,
+        clock: &impl Clock,
+        build: &mut dyn FnMut(Instant) -> Option<[u8; 12]>,
+    ) -> Result<ClockSent, Failure> {
         let mut inner = |anchor: Instant| {
             let body = build(anchor)?;
             let mut v = vec![SET_VALUE, CLOCK_CHANNEL, CLOCK_COMMAND];
             v.extend_from_slice(&body);
             Some(v)
         };
-        let reply = match self.request_with(wire, clock, &mut inner) {
-            Err(Failure::BadCrc) => self.request_with(wire, clock, &mut inner),
-            other => other,
-        }?;
-        let (built, written) = (self.last_built.expect("built"), self.last_written.expect("written"));
-        Ok(ClockSent { result: ClockResult::parse(&reply), built, written })
+        let reply = self.request_with(wire, clock, &mut inner)?;
+        let a = self.attempt;
+        Ok(ClockSent {
+            result: ClockResult::parse(&reply),
+            built: a.built.expect("built"),
+            written: a.written.expect("written"),
+        })
+    }
+
+    /// The last request's attempt, kept through its errors.
+    pub fn attempt(&self) -> Attempt {
+        self.attempt
     }
 
     /// One transaction with a fixed inner.
@@ -344,6 +378,7 @@ impl Link {
         clock: &impl Clock,
         build: &mut dyn FnMut(Instant) -> Option<Vec<u8>>,
     ) -> Result<[u8; PAYLOAD], Failure> {
+        self.attempt = Attempt::default();
         let now = clock.now();
         let mut l = self.session_at(now)?;
 
@@ -353,19 +388,29 @@ impl Link {
 
         // Built here, after the drain: a clock frame's time is the instant
         // just before the write, which the search below (microseconds) is
-        // inside of (RADIO-CLOCK-PLAN A1).
-        let now = clock.now();
-        self.last_built = Some(now);
-        self.last_written = None;
-        let inner = build(now).ok_or(Failure::NotBuilt)?;
-        let inner = inner.as_slice();
-        if inner.len() > INNER {
-            return Err(Failure::TooLong);
-        }
-        let Some((seq, payload)) = safe_request(l.id, l.seq.wrapping_add(1), inner, self.search_tries) else {
-            self.rotate(now);
-            return Err(Failure::Waiting { until: self.quiet_until });
+        // inside of (RADIO-CLOCK-PLAN A1). A body gone stale before its
+        // envelope is ready is built again (BUILD_FRESH).
+        let mut tries = 0u8;
+        let (now, inner, seq, payload) = loop {
+            let now = clock.now();
+            self.attempt.built = Some(now);
+            let inner = build(now).ok_or(Failure::NotBuilt)?;
+            if inner.len() > INNER {
+                return Err(Failure::TooLong);
+            }
+            let Some((seq, payload)) = safe_request(l.id, l.seq.wrapping_add(1), &inner, self.search_tries) else {
+                self.rotate(now);
+                return Err(Failure::Waiting { until: self.quiet_until });
+            };
+            if clock.now().saturating_duration_since(now) <= BUILD_FRESH {
+                break (now, inner, seq, payload);
+            }
+            tries += 1;
+            if tries >= BUILD_TRIES {
+                return Err(Failure::NotBuilt);
+            }
         };
+        let inner = inner.as_slice();
         let used = u32::from(seq.wrapping_sub(l.seq));
         if l.issued + used > ROTATE_SPAN {
             self.rotate(now);
@@ -381,9 +426,12 @@ impl Link {
         // answered, refreshes the text whole (codex, daemon review, 6).
         let mut frame = [0u8; PAYLOAD + 1];
         frame[1..].copy_from_slice(&payload);
+        self.attempt.submitted = true;
         match wire.write_report(&frame, WRITE_TIMEOUT) {
-            Ok(Sent::Yes) => self.last_written = Some(clock.now()),
+            Ok(Sent::Yes) => self.attempt.written = Some(clock.now()),
             Ok(Sent::TimedOut) => {
+                // Its cancellation landed: it never left.
+                self.attempt.submitted = false;
                 self.qualified = false;
                 return Err(Failure::Hid(Error::Io {
                     op: "write",
@@ -556,6 +604,39 @@ mod tests {
             let f = Fake::new(&clock, &[Board::ClockAnswer(bytes)]);
             assert_eq!(l.clock(&f, &clock, |_| Some([0; 12])).unwrap().result, want);
         }
+    }
+
+    #[test]
+    fn a_body_gone_stale_before_its_write_is_built_again() {
+        let clock = FakeClock::new();
+        let f = Fake::new(&clock, &[]);
+        let mut l = opened(&clock);
+        // The first build is descheduled past BUILD_FRESH: built again.
+        let n = std::cell::Cell::new(0u8);
+        let sent = l
+            .clock(&f, &clock, |_| {
+                n.set(n.get() + 1);
+                if n.get() == 1 {
+                    clock.advance(BUILD_FRESH + Duration::from_millis(1));
+                }
+                Some([0; 12])
+            })
+            .unwrap();
+        assert_eq!(n.get(), 2);
+        assert_eq!(f.written.borrow().len(), 1);
+        assert!(sent.written.saturating_duration_since(sent.built) < BUILD_FRESH + Duration::from_millis(1));
+        // Stale every time: nothing written, and the attempt says so.
+        let r = l.clock(&f, &clock, |_| {
+            clock.advance(BUILD_FRESH * 2);
+            Some([0; 12])
+        });
+        assert!(matches!(r, Err(Failure::NotBuilt)));
+        assert_eq!(f.written.borrow().len(), 1);
+        assert!(!l.attempt().submitted);
+        // An Unknown was submitted: possibly applied.
+        f.drop_clocks.set(1);
+        assert!(matches!(l.clock(&f, &clock, |_| Some([0; 12])), Err(Failure::Unknown)));
+        assert!(l.attempt().submitted && l.attempt().written.is_some());
     }
 
     #[test]
