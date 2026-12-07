@@ -11,6 +11,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // --snapshot PATH: draw the window into a PNG and quit (for design review).
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             let path = args[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                // In front and key, as a user sees it: a background window
+                // greys its controls (the switch read as off).
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first(where: { $0.isVisible })?.makeKeyAndOrderFront(nil)
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 if let w = NSApp.windows.first(where: { $0.isVisible }), let view = w.contentView?.superview,
                    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {

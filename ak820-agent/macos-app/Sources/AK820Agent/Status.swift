@@ -42,12 +42,17 @@ struct AgentStatus: Equatable {
     var onUSB: Bool { self["board"] == "present" }
     var route: String? { self["transport"] }
 
-    /// "pause Artist - Title" or "play  Artist - Title" or "none".
-    var nowPlaying: (playing: Bool, text: String)? {
-        guard let t = self["media_last_text"], t != "none", !t.hasPrefix("none") else { return nil }
-        if t.hasPrefix("play ") { return (true, t.dropFirst(5).trimmingCharacters(in: .whitespaces)) }
-        if t.hasPrefix("pause ") { return (false, t.dropFirst(6).trimmingCharacters(in: .whitespaces)) }
-        return (false, t)
+    /// `media_last_text`: "play  Artist - Title", "pause Artist - Title" or
+    /// "none". Split at the first " - " (the agent writes artist, then title).
+    var nowPlaying: (playing: Bool, title: String, artist: String)? {
+        guard let t = self["media_last_text"], !t.hasPrefix("none") else { return nil }
+        var playing = false
+        var rest = t
+        if t.hasPrefix("play ") { playing = true; rest = String(t.dropFirst(5)) }
+        else if t.hasPrefix("pause ") { rest = String(t.dropFirst(6)) }
+        rest = rest.trimmingCharacters(in: .whitespaces)
+        guard let dash = rest.range(of: " - ") else { return (playing, rest, "") }
+        return (playing, String(rest[dash.upperBound...]), String(rest[..<dash.lowerBound]))
     }
 
     /// The last successful sync's residual: `clock_last_offset_ms`, else

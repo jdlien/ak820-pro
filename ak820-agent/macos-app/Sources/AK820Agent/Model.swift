@@ -92,9 +92,8 @@ final class Model: ObservableObject {
         return "Not connected"
     }
 
-    var nowPlayingText: String {
-        guard status.fresh, let np = status.nowPlaying else { return "Nothing playing" }
-        return (np.playing ? "▶︎ " : "⏸ ") + np.text
+    var nowPlaying: (playing: Bool, title: String, artist: String)? {
+        status.fresh ? status.nowPlaying : nil
     }
 
     var clockText: String {

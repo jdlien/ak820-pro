@@ -47,6 +47,38 @@ struct Hairline: View {
     var body: some View { Divider().padding(.leading, 44) }
 }
 
+/// Now playing gets the row's whole width: the title, the artist under it.
+struct NowPlayingRow: View {
+    let track: (playing: Bool, title: String, artist: String)?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "music.note")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.pink.gradient))
+            if let t = track {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(t.title).lineLimit(1).truncationMode(.tail)
+                    if !t.artist.isEmpty {
+                        Text(t.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: t.playing ? "play.fill" : "pause.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Nothing playing").foregroundStyle(.secondary)
+                Spacer()
+            }
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+    }
+}
+
 struct MainView: View {
     @ObservedObject var model: Model
 
@@ -62,7 +94,7 @@ struct MainView: View {
             Group {
                 Row("keyboard.fill", .blue, "Keyboard", model.keyboardText)
                 Hairline()
-                Row("music.note", .pink, "Now playing", model.nowPlayingText)
+                NowPlayingRow(track: model.nowPlaying)
                 Hairline()
                 Row("clock.fill", .orange, "Clock", model.clockText)
                 Hairline()
