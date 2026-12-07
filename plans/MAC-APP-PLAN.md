@@ -1,19 +1,36 @@
 # AK820 Agent.app: a notarized Mac app for the agent (2026-12-07)
 
-**Status:** planned 12-07, not started. Built in this repository: the
-earlier plan to move the agent to its own repo first (`BACKLOG.md`, "The
-agent in its own repo") is dropped for now. The agent and the firmware
-release together, the agent's fixtures come from this repo
-(`scripts/gen_ascii_fold.py` against `hostagent/ak820text.py`,
-`scripts/clock_oracle.c`), and one release page is simpler for owners.
+**Status:** planned 12-07, revised after Astra's review the same day
+([`review-codex-mac-app-2026-12-07.md`](review-codex-mac-app-2026-12-07.md));
+the icon done, nothing else built. Built in this repository: the earlier
+plan to move the agent to its own repo first (`BACKLOG.md`, "The agent in
+its own repo") is dropped. The agent and the firmware release together, the
+agent's fixtures come from this repo (`scripts/gen_ascii_fold.py` against
+`hostagent/ak820text.py`, `scripts/clock_oracle.c`), and one release page is
+simpler for owners. The app's sources go in `ak820-agent/macos-app/`.
 
 ## The goal
 
 An AK820 Pro owner with no developer tools downloads a disk image from the
 GitHub release, drags **AK820 Agent** to Applications, opens it and switches
-it on. Now playing and the clock then work over USB, Bluetooth and the 2.4G
-dongle. Uninstalling is switching it off and dragging the app to the Trash.
-Gatekeeper opens it without a warning: notarized, stapled, valid offline.
+it on. Now playing then works over USB, Bluetooth and the 2.4G dongle, and
+the clock over USB and Bluetooth (the dongle path carries media only,
+`raw81/link.rs`). Uninstalling is switching it off and dragging the app to
+the Trash. Gatekeeper opens it without a warning: notarized and stapled,
+valid offline (beyond macOS's usual "downloaded from the internet" question).
+
+## Decided
+
+- **A window app, no menu bar icon** (12-07): there's nothing to do with one
+  often enough to earn the space.
+- **The icon:** the Jackrabbit bunny, white on a dark tile
+  (`ak820-agent/macos-app/icons/`, `scripts/build-macos-icons.sh`, `b2c3beb`).
+- **Sparkle updates from the first release,** asking before installing.
+- **No automatic takeover of older agents** (after the review's P0 1-2): the
+  app refuses to switch on while any older agent is installed and shows the
+  command that removes them. Only a Mac set up from this repo by hand has
+  them; JD's is migrated once, by hand.
+- **Apple silicon, macOS 15 or later** (09-16).
 
 ## What exists
 
@@ -26,167 +43,199 @@ Gatekeeper opens it without a warning: notarized, stapled, valid offline.
 - **Now playing** goes through MediaRemote, which since macOS 15.4 only
   Apple-signed processes may use: the helper `nowplaying-mediaremote.dylib`
   (`ak820-agent/helper/`) is loaded into `/usr/bin/perl`. The daemon finds
-  it through `AK820_MEDIAREMOTE_DYLIB`, set in the LaunchAgent plist.
+  it beside its executable (`media/mod.rs:85`), or through
+  `AK820_MEDIAREMOTE_DYLIB` where `install` writes it. The fallback asks
+  Music and Spotify over AppleScript through `/usr/bin/osascript`.
 - **`ak820 install --clock [--radio] [--lockchan]`** copies the three files
   to `~/Library/Application Support/ak820pro/bin`, writes
   `~/Library/LaunchAgents/com.jdlien.ak820pro.agent.plist`, retires the old
   bash now-playing agent and the Python timekeeper, and waits for the
-  now-playing lock. The daemon holds a lock of its own, so two never run.
-- **The status file** (`~/Library/Application Support/ak820pro/ak820-agent.status`,
-  `key=value`): the version, `board`, `transport`, `media_last_text`,
-  `clock_last_line`, the health counters, the radio and lock-light
-  channels' state and last errors. The log is `~/Library/Logs/ak820pro/`.
+  now-playing lock. The daemon refuses `--clock` beside the timekeeper or an
+  `ak820ctl` (`daemon.rs:110`, `:137`). Its log and status paths default
+  from `HOME` (`daemon.rs:35`).
+- **The status file** (`key=value`): the version, `board` (USB presence),
+  `transport` (the last media route: `usb`, `radio` or `none`),
+  `media_last_text` and `clock_last_line` (the last operations, not live
+  state), the health counters, the channels' state and last errors.
+  `lockchan_granted` is the scheduler's permission to send, not TCC's.
 - **`scripts/package-macos.sh`** builds, signs and makes a `.dmg`;
-  `--submit` notarizes it with the notarytool keychain profile
-  `NowPlayingNotary` (the Stream Deck plugin's), staples and verifies. Its
-  three findings stand: strip every extended attribute before signing (a
-  stray quarantine on the helper hangs perl behind a Gatekeeper dialog);
-  explicit identifiers (TCC keys consent on them); a bare Mach-O can't hold
-  a ticket, a disk image can.
+  `--submit` notarizes it (profile `NowPlayingNotary`), staples and
+  verifies. Its checks carry forward: the helper's build, the licence
+  notice, arm64 and the deployment target, every extended attribute
+  stripped before signing, explicit identifiers.
 - **The template:** `../blazeviewer/scripts/release-macos.sh`, a Rust core
-  under a SwiftUI app: sign inside-out, `hdiutil` with an `/Applications`
-  link, sign the image, notarize with a keychain profile, staple, SHA-256,
-  and a Sparkle appcast (`generate-mac-appcast.sh`). It runs on the Mac, no
-  CI.
+  under a SwiftUI app with Sparkle, released from the Mac.
 
 ## The app
 
 ```
 AK820 Agent.app/Contents/
-  Info.plist                     com.jdlien.ak820pro.app, LSMinimumSystemVersion 15.0
+  Info.plist                     com.jdlien.ak820pro.app, LSMinimumSystemVersion 15.0,
+                                 CFBundleIconName AppIcon, CFBundleIconFile AK820Agent,
+                                 NSAppleEventsUsageDescription
   MacOS/AK820 Agent              the SwiftUI app
-  MacOS/ak820-agent, MacOS/ak820 the Rust daemon and CLI, as today
-  Resources/nowplaying-mediaremote.dylib
-  Library/LaunchAgents/com.jdlien.ak820pro.agent.plist
-  Frameworks/Sparkle.framework
+  MacOS/ak820-agent, MacOS/ak820 the Rust daemon and CLI
+  Frameworks/nowplaying-mediaremote.dylib, Frameworks/Sparkle.framework
+  Resources/Assets.car, Resources/AK820Agent.icns
+  Library/LaunchAgents/com.jdlien.ak820pro.app.agent.plist
 ```
 
-- **One window**, opened when wanted; the agent runs whether the app is
-  open or not:
-  - **Status**, read from the status file every couple of seconds: running
-    or not, the keyboard (USB, Bluetooth, 2.4G, absent), what's playing,
-    the clock's last sync and offset, the health counters in one line
-    (no stall over 25 ms, no watchdog reset), the last error in words.
-  - **An on/off switch:** `SMAppService.agent(plistName:)` register and
-    unregister. `.requiresApproval` shows a button to
-    `SMAppService.openSystemSettingsLoginItems()`.
-  - **Permissions:** Input Monitoring for the Bluetooth channel (what it is
-    for, whether it is granted, a button that asks), and a note on the
-    Automation prompt for Music and Spotify.
+- **The job's label is new:** `com.jdlien.ak820pro.app.agent`, so the CLI's
+  `install` and `uninstall`, which act on `com.jdlien.ak820pro.agent` by
+  label, never touch it (review P0 2).
+- **Its plist:** `BundleProgram` `Contents/MacOS/ak820-agent`;
+  `ProgramArguments` with an explicit argv[0] then `--clock`, `--radio`,
+  `--lockchan` (Rust skips argv[0]; no `--log`, the defaults come from
+  `HOME`); `RunAtLoad`, `KeepAlive`, the existing restart throttle and
+  stdio log. No `~` anywhere: plist values aren't expanded.
+- **One window**, opened when wanted; the agent runs whether it's open or
+  not. Each line says what it knows and how fresh:
+  - **The service:** registered or not, and SMAppService's state
+    (`.notRegistered`, `.requiresApproval` with a button to Login Items,
+    `.enabled`, `.notFound`, errors); **the daemon alive**, by the status
+    file's `updated=` within a minute, not by `.enabled`.
+  - **The keyboard:** on USB now (`board`), the last route media took and
+    when.
+  - **Bluetooth:** the Input Monitoring grant (asked for from this window
+    only, never at night by the daemon), and whether frames are going.
+  - **The clock:** the last successful sync and its offset.
+  - **Health:** no stall over 25 ms, no watchdog reset, in one line.
   - **Open log**, **Check for updates**.
-- **The LaunchAgent plist** in the bundle: `BundleProgram`
-  `Contents/MacOS/ak820-agent`, the arguments `--clock --radio --lockchan`
-  and `--log`, `RunAtLoad`, `KeepAlive`. Every release since v0.4.0 speaks
-  all three channels. Its label stays `com.jdlien.ak820pro.agent`.
-- **A menu bar icon:** later, if missed.
+- **First run:** no keyboard with this firmware in sight gets a screen of
+  its own before any permission is asked: it needs this repository's
+  firmware, flashed and provisioned (README, with the two panel variants),
+  and links there.
+- **Older agents:** if `~/Library/LaunchAgents/com.jdlien.ak820pro.agent.plist`,
+  the bash now-playing agent or the Python timekeeper is installed, the
+  switch stays off and the window shows `ak820 uninstall` (and
+  `hostagent/install-agents.sh --uninstall` for the old two).
+- **Fences** (review P0 2): the bundled CLI's `install` refuses while the
+  app's job is registered; the daemon takes a machine-wide clock lock, so a
+  second user's agent, or the Python timekeeper started by
+  `install-agents.sh`, can't become a second clock owner.
 
 ## Changes to the Rust agent
 
-1. **The helper out of the bundle.** With `AK820_MEDIAREMOTE_DYLIB` unset
-   and the executable inside an `.app`, the daemon copies
-   `Resources/nowplaying-mediaremote.dylib` to
-   `~/Library/Application Support/ak820pro/helper/` (named by its hash,
-   written atomically, no extended attributes, its signature checked) and
-   loads that copy. A static plist can't name a per-user path, and the
-   bundle's own copy may carry quarantine (S2 decides whether it must).
-2. **The log path** likewise: the plist can't hold `~`, so `--log` takes a
-   default under `~/Library/Logs/ak820pro/` when omitted (check what it
-   does today).
-3. **The firmware's identity in the status file,** for the update guard
-   below: whatever the board already reports (the protocol versions, the
-   health version) plus, if the firmware has one, its release.
-4. **The takeover from a hand-installed agent** (JD's Mac): before
-   registering, the app runs the bundled `ak820 uninstall --keep-bash-off
-   --keep-timekeeper-off` when `~/Library/LaunchAgents/com.jdlien.ak820pro.agent.plist`
-   exists, and waits for the old daemon's lock to go. One clock owner, no
-   overlap and no gap longer than the restart.
+1. **The helper from the bundle:** the resolver also looks in
+   `../Frameworks/` beside the executable, and loads the signed copy there
+   by its absolute path; `ak820 probe` uses the same resolver. Copying it
+   out to a user-writable place is the fallback only if S2 shows the
+   in-bundle copy hanging perl; a copy opens a race between checking the
+   signature and perl loading the file (review P1).
+2. **The machine-wide clock lock,** and **`radio_lock.rs`'s permissions
+   fixed first** (review P0 5): today it opens an existing path under
+   `/Users/Shared` and sets mode 0666 on it without checking it's the file
+   it means to; validate the directory and the file without following
+   symlinks, and set permissions only on a file it created. The clock lock
+   uses the same, corrected, code.
+3. **The CLI's fence:** `install` refuses while
+   `com.jdlien.ak820pro.app.agent` is registered.
+4. **The board's identity in the status file:** the health page 6 build
+   token (v7 and later), with the time it was read and over which route,
+   for the update guard.
 
 ## Spikes, before the app is built
 
-- **S1, who TCC grants.** The Bluetooth channel needs Input Monitoring
-  (ListenEvent) for the process that opens the keyboard
-  (`lock_lights.rs`); the daemon never asks by itself. Under
-  `SMAppService`, is the grant the daemon's (its own signature) or the
-  app's (the responsible process)? A minimal signed bundle with a
-  registered agent answers it, and with it, which process the
-  Permissions button calls `IOHIDRequestAccess` in. The Automation prompt
-  the same.
-- **S2, the helper from a quarantined bundle.** Quarantine a notarized test
-  image (`xattr -w com.apple.quarantine`, as a browser would), drag the app
-  out, open it, register: does perl load the bundle's dylib without a
-  dialog, or is change 1 required? One notarization round.
+- **S1, Service Management and TCC with the real process chain.** A
+  minimal signed app registering the real daemon: every SMAppService state;
+  moving the app, trashing it while on, logging out and in, reinstalling;
+  whether macOS removes the Login Items row. Input Monitoring: the daemon
+  checks ListenEvent in its own process (`lock_lights.rs:74`); does
+  macOS grant it to the daemon or to the app, and from which process must
+  the request come? Automation: through `/usr/bin/osascript`, per target,
+  Music and Spotify each; grant, deny, revoke, restart; the
+  `NSAppleEventsUsageDescription` and any entitlement the signed chain
+  needs. Terminal's consent and S3's bare-binary result settle none of it.
+- **S2, the helper in a downloaded app.** A notarized test build, the
+  disk image quarantined as Safari would; dragged out, opened, switched on;
+  a browser track playing (so the AppleScript fallback can't hide a
+  failure): does perl load `Contents/Frameworks/`'s helper without a
+  dialog?
 
-## Updates: Sparkle, from the first release
+## Updates: Sparkle
 
-- **Sparkle 2** through SwiftPM, as in Blaze Viewer. A daily check that
-  asks before installing: notify, then update on request (`BACKLOG.md`'s
-  rule). A release without an updater would strand its users.
-- **The appcast** is a release asset, fetched from
-  `https://github.com/jdlien/ak820-pro/releases/latest/download/appcast.xml`
-  (GitHub's stable redirect to the newest release). One item, EdDSA-signed.
+- **Sparkle 2** through SwiftPM, as in Blaze Viewer; asks before
+  installing. `CFBundleVersion` increases with every release.
+- **The feed is published last and stays put:** on the project's GitHub
+  Pages site (`site/`), written only after the release's disk image is
+  uploaded, so it never points at a missing file. The release workflow
+  publishes the Windows zip before any Mac asset exists, which rules out
+  GitHub's `releases/latest/download` redirect. It keeps the last few
+  items, not one.
 - **The EdDSA key is JD's to make:** `generate_keys --account ak820-agent`
-  in JD's keychain; its public key goes in `Info.plist`. Claude doesn't
-  create credentials.
-- **The firmware guard:** the agent and the firmware move together, and an
-  agent ahead of its firmware breaks the clock or a channel quietly. Each
-  item names the firmware it needs (a custom element); the app's
-  `SPUUpdaterDelegate` declines an item the connected keyboard can't meet
-  and says so ("flash v0.x first").
+  in JD's keychain; its public key in `Info.plist`.
+- **The firmware guard asks, it doesn't decide** (review P0 4). The board
+  has no release number: the build token identifies a build, the RTC and
+  health versions are protocol and schema versions. So each release ships
+  a manifest of its firmware's tokens (daily and fpb), and each feed item
+  names the oldest firmware release it needs. The app maps the board's
+  token, read fresh over USB, to a release; when it can't (an unknown
+  token, a stale or wireless-only reading, missing metadata) it says so and
+  lets the user choose. Sparkle never installs unasked, so the guard is a
+  warning with the facts, not a lock. The agent's own refusals stay the
+  backstop: the RTC transaction refuses an unknown protocol before any SET
+  (`transaction.rs:374`).
+- **Checks while the window is closed:** Sparkle runs only in the app.
+  Open: the daemon's daily check of the feed, written to its status, opening
+  the app's updater in the background (`open -g` with a flag); or checks
+  only when the app is opened. Decide in step 3.
+- **Tested for real:** an older build offered the newer, the update
+  installed with the agent running (the new daemon's version and pid, the
+  approval kept, an agent left off stays off), and a declined item.
 
 ## The release
 
 `scripts/release-macos.sh`, after Blaze Viewer's, replacing
 `package-macos.sh`:
 
-1. Preflight: a clean tree; the tag, `Cargo.toml` and the app's
-   `CFBundleShortVersionString` agree.
-2. `cargo test`, `cargo build --release` (aarch64), the Swift build.
-3. Assemble the bundle; strip extended attributes.
-4. Sign inside-out: the dylib, the two Rust binaries (their identifiers),
-   Sparkle's nested helpers, then the app; hardened runtime, timestamp;
-   `codesign --verify --deep --strict`.
-5. The disk image (the app and an `/Applications` link); sign it.
-6. Notarize (`--keychain-profile`, `NowPlayingNotary` by default), staple;
-   `stapler validate`, `spctl -a -t open --context context:primary-signature`.
-7. SHA-256; the appcast item.
-8. `gh release upload` beside the Windows zip and the firmware.
+1. Preflight: a clean tree; the tag, `Cargo.toml` and the app's version
+   agree; `CFBundleVersion` above the last release's.
+2. `cargo test`, `cargo build --release` (aarch64), the helper, the Swift
+   build; arm64 and the deployment target checked.
+3. Assemble the bundle (the licence notice included); strip extended
+   attributes.
+4. Sign inside-out: the helper, the Rust binaries (their identifiers),
+   Sparkle's nested code with its own entitlements kept, then the app;
+   hardened runtime, timestamp; `codesign --verify --deep --strict`.
+5. **Notarize the app and staple it** (review P1: a ticket stapled to the
+   disk image alone doesn't travel with the app once it's dragged out).
+6. The disk image (the stapled app and an `/Applications` link); sign,
+   notarize and staple it; `stapler validate` and `spctl` on both.
+7. SHA-256; upload to the release beside the Windows zip and the firmware;
+   then the feed item and the firmware manifest to the Pages site.
 
-One version for the app and the agent, released with the firmware's tag as
-now.
+Notarization uses the keychain profile `NowPlayingNotary` by default.
 
-## The gate
+## The gates
 
-A clean macOS virtual machine (Tart or UTM; the image download is JD's
-yes), no developer tools:
-- the disk image downloaded with Safari, opened, the app dragged out and
-  opened: no Gatekeeper warning;
-- switched on: the agent runs, the keyboard on USB shows the track, the
-  clock syncs;
-- Bluetooth: the Permissions flow grants Input Monitoring, the lock-light
-  channel carries the track;
-- switched off and trashed: nothing left running, the Login Items entry
-  gone;
-- the update path: an older build offered the newer one, and declining an
-  item the firmware can't meet.
-
-And on JD's Mac: the takeover from the hand-installed agent with one clock
-owner throughout.
+- **A clean macOS virtual machine** (Tart or UTM; the image download is
+  JD's yes): the disk image downloaded with Safari; the network off before
+  the first assessment; dragged out, ejected, opened; no Gatekeeper warning
+  beyond the usual question; switched on; uninstalled cleanly (nothing
+  running, the Login Items row gone). Plus S1's move, trash and relogin.
+- **A physical Mac with the keyboard** for the hardware: USB (the track,
+  the clock), Bluetooth (the Input Monitoring flow, the track and the
+  clock over the lock lights), the dongle with the cable out (the track).
+  A VM is only enough for Bluetooth if it demonstrably sees the keyboard's
+  BLE collection.
+- **The update path** as above.
+- **JD's Mac:** the hand migration (`ak820 uninstall`, then the app on),
+  with one clock owner throughout.
 
 ## Order
 
-1. S1 and S2.
-2. The Rust changes, with tests.
+1. Rust: `radio_lock.rs`'s permissions, the machine-wide clock lock, the
+   helper resolver, the CLI's fence, the token in status. With tests.
+2. S1 and S2.
 3. The app.
-4. The release script; a notarized test build; the VM gate.
-5. JD's Sparkle key, the appcast, the first release; `INSTALL-macos.txt`
-   and the README's Mac section rewritten.
+4. The release script; a notarized test build; the gates.
+5. JD's Sparkle key, the feed, the first release; `INSTALL-macos.txt` and
+   the README's Mac section rewritten.
 
 ## Open
 
-- **O1:** S1's answer.
-- **O2:** what the firmware reports about itself today, for the guard.
-- **O3:** the app's icon (JD's call).
-- **O4:** Apple silicon and macOS 15 or later only (decided 09-16); kept.
+- **O1:** S1's answers.
+- **O2:** update checks while the app is closed (above).
 
 ## JD's steps
 
@@ -195,4 +244,3 @@ owner throughout.
 - If the `NowPlayingNotary` profile is gone:
   `xcrun notarytool store-credentials` (it asks for the app-specific
   password itself).
-- The icon.
