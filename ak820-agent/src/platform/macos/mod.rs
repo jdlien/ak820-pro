@@ -79,9 +79,10 @@ impl crate::platform::Platform for Native {
         update_nudge::maybe(state_dir)
     }
 
-    /// Not measured yet (RADIO-CLOCK-PLAN A6): no radio clock frames.
+    /// Measured on Buzz, 12-07: median 6.2 ms over 200 frames, p10-p90
+    /// 2.5 ms, inside the spread rule (`history/radio-clock-latency-mac-20261207/`).
     fn radio_clock_latency_ms() -> Option<(i32, bool)> {
-        None
+        Some((6, false))
     }
 
     fn wall_ms_at(at: std::time::Instant) -> Option<i64> {
