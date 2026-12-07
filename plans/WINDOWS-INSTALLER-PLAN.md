@@ -43,9 +43,20 @@ of the app running.
   consistent with other icons I have that use rounded corners"), a faint
   light rim for a dark taskbar, and the bunny larger at 32 px and below.
 - **The update feed:** `https://downloads.jdlien.com/ak820-agent/win/` (JD,
-  12-07), a static folder on JD's droplet as Blaze Viewer's
-  `downloads.blazeviewer.app`, set up by Rachel Sysadmin, published from
-  gremlin over SSH.
+  12-07), a static folder on JD's droplet, built by Rachel Sysadmin the
+  same day: Caddy, its own Let's Encrypt certificate, no listing (a missing
+  file and the folder are 404s), files served directly, never redirected;
+  `*.nupkg` cached a year as immutable, everything else `no-cache` with
+  ETags (`Setup.exe` too: its name doesn't change). **Publishing** is
+  `ak820-release@jdlien.com:/win/`, an SFTP-only account jailed to the
+  folder that **can't delete** (overwrites and renames work), reachable
+  from Canadian addresses only, so from gremlin and never from CI; its key
+  is gremlin's `~/.ssh/ak820_release_ed25519` (no passphrase, JD's yes),
+  used with `-i`. If the bytes ever move, a `reverse_proxy` keeps this URL,
+  never a redirect. **Dry run passed 12-07** with Win32-OpenSSH's
+  `sftp.exe -b`: a put to a temporary name, a plain `rename` into place,
+  and a second put and `rename` over the existing file, served at once
+  over HTTPS (`no-cache`, an ETag; the index and the folder 404).
 - **The first launch switches the agent on** (the Mac's `84b77dd`; JD: "a
   slider nobody thinks to click is a support ticket"), if the preflight
   passes; after that the switch is the owner's.
@@ -516,11 +527,19 @@ Steps, once CI's release exists:
 6. The manifest from the final bytes, signed, and verified with the
    committed public key.
 7. `sha256sums-windows-installer.txt` over the final bytes.
-8. Upload, never replacing a published file with different bytes, and
-   telling a confirmed absence from a failed query (a failed check stops,
-   it never falls through to an overwrite).
-9. The feed last: the package fetched back and hashed, the manifest and
-   its signature, then `releases.win.json`.
+8. Upload with `sftp -b` (no rsync; nothing that assumes deletes), never
+   replacing a published file with different bytes, and telling a
+   confirmed absence from a failed query (a failed check stops, it never
+   falls through to an overwrite). In this order: the packages and
+   `Setup.exe`; then `releases.win.manifest.json` and its `.sig` under fixed
+   temporary names (`*.uploading`, so a failed run's leftovers are
+   overwritten by the next, the account being unable to delete them) and
+   **plain** `rename` into place (posix-rename; `rename -l` fails over an
+   existing file); then `releases.win.json` the same way, last. The
+   manifest is cumulative, so a client holding the old index still
+   verifies. A failed command ends the batch, so the index never goes up
+   over a missing file; no line is prefixed with `-`.
+9. Each published file fetched back over HTTPS and hashed.
 
 **With the rest** (Hutch's order): `release-firmware.sh --prepare`, commit,
 tag and push (CI builds the zip and creates the release), the firmware's
