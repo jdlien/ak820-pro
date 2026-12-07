@@ -933,7 +933,12 @@ impl ClockLoop {
             sched: Scheduler::new(now_wall),
             cache,
             epoch: Instant::now(),
-            unresolved: false,
+            // True from the start: whoever owned the clock before this
+            // process (a previous daemon, `ak820 clock`) may have left a reply
+            // in flight, so the first clock open drains, settles and drains
+            // before trusting the queue (Warren's plan, codex: one 250 ms
+            // wait at the first open).
+            unresolved: true,
             last_after_ms: None,
             status: ClockStatus {
                 interval_s: scheduler::SYNC_INTERVAL as u64,

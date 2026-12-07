@@ -66,6 +66,13 @@ if [[ -n $(git -C "$ROOT" status --porcelain --untracked-files=no) ]]; then
     git -C "$ROOT" status --short --untracked-files=no >&2
     die "this checkout is dirty; the release is made from the tag as committed"
 fi
+# Untracked files count too, but only under what a release is built from (the
+# bench's untracked captures in history/ don't): Warren's plan, codex R6.
+inputs=(ak820-agent scripts .github site deps.lock assets-src)
+if [[ -n $(git -C "$ROOT" status --porcelain --untracked-files=all -- "${inputs[@]}") ]]; then
+    git -C "$ROOT" status --short --untracked-files=all -- "${inputs[@]}" >&2
+    die "untracked files under the release's inputs; commit, ignore or remove them first"
+fi
 
 # newest clean build of HEAD for a flavour, or nothing
 pick() { ls -t "$OUT"/via-"$1"-"$short"-2*.bin 2>/dev/null | grep -v -- '-dirty-' | head -1 || true; }
@@ -184,12 +191,15 @@ done
 gh release view "$TAG" >/dev/null 2>&1 || die "no Release for $TAG after 15 min -- did the tag push, and did .github/workflows/release.yml run?"
 # --clobber may replace an asset with the same bytes (a rerun), never with
 # different ones (Warren's plan, codex): published firmware doesn't change.
+# Only a confirmed absence lets an asset upload unchecked; a failed download
+# of one the release lists stops (Warren's plan, codex R6).
 published=$(mktemp -d)
+listed=$(gh release view "$TAG" --json assets -q '.assets[].name') || die "couldn't list $TAG's assets"
 for f in "$stage"/*; do
     name=$(basename "$f")
-    if gh release download "$TAG" -p "$name" -D "$published" >/dev/null 2>&1; then
-        cmp -s "$f" "$published/$name" || die "$TAG already carries a different $name; a published asset isn't replaced (a new tag, or delete it by hand)"
-    fi
+    grep -qxF "$name" <<< "$listed" || continue
+    gh release download "$TAG" -p "$name" -D "$published" >/dev/null 2>&1 || die "$TAG lists $name but it didn't download; not uploading over what couldn't be checked"
+    cmp -s "$f" "$published/$name" || die "$TAG already carries a different $name; a published asset isn't replaced (a new tag, or delete it by hand)"
 done
 rm -rf "$published"
 gh release upload "$TAG" "$stage"/* --clobber
