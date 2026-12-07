@@ -1,0 +1,19 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+Review plans/WINDOWS-INSTALLER-PLAN.md, a plan (nothing built) to ship the Windows host agent (ak820-agent/) as a signed per-user Velopack installer with a small Win32 status window, the Windows half of plans/MAC-APP-PLAN.md (read that and plans/review-codex-mac-app-2026-12-07.md for the decisions and findings the Windows plan mirrors).
+
+Check the plan against the code it depends on:
+- ak820-agent/src/platform/windows/instance.rs (the Global\ mutexes, the stop event), task.rs (the Scheduled Task API, FOLDER and names), cli.rs (install, uninstall, stop_agent, wait_released), ak820-agent/src/status.rs and the status file's keys, ak820-agent/src/bin/ak820-agent.rs and the daemon's argument handling, ak820-agent/build.rs, ak820-agent/Cargo.toml (the one-dependency rule).
+- .github/workflows/release.yml, scripts/sandbox-6b.ps1, hostagent/install-agents-windows.ps1 and hostagent/ak820-timekeeper.py (for the clock lock's Python half).
+
+Facts from the template, Blaze Viewer, which you cannot read (take them as given): Velopack 0.0.70's Rust crate; the installer runs the main exe with --veloapp-install, --veloapp-updated, --veloapp-uninstall or --veloapp-obsolete and expects a quick exit 0, which Blaze Viewer handles by plain argument matching before VelopackApp::build().run(); updates come through UpdateManager with an HttpSource over a flat directory of releases.win.json and .nupkg files (the binding has no GitHub source); an update is applied by handing it to Update.exe at quit; the install lives in %LOCALAPPDATA%\<packId>\ with a current\ directory; `vpk pack --azureTrustedSignFile` signs every executable in the pack plus Setup.exe and Update.exe.
+
+What to look for, with file:line evidence wherever the code is involved:
+1. Anything in the plan that is wrong about the existing code (names, paths, what install/uninstall do, what the status file carries, what holds which mutex).
+2. Lifecycle hazards: the Scheduled Task pointing into a directory the updater rewrites; the daemon holding files open during an update; the uninstall hook's ordering; a hook that runs while the daemon or the CLI's install is mid-way; two users on one machine; the CLI's agent and the app's agent at once; the Python timekeeper and ak820ctl as second clock owners; what is left behind.
+3. Security: a per-user writable install directory run by a logon task (compare with today's %LOCALAPPDATA%\ak820pro\bin), the stop event and mutex names (squatting by another user or process), the update feed (integrity, downgrade, a URL compiled in forever), signing credentials' handling, the release script's dirty-tree gate.
+4. Gaps against the Mac plan's decisions and its review's findings that the Windows plan should carry and doesn't, or carries wrongly for Windows.
+5. Whether the spikes W1-W3 cover the plan's unknowns, and what a spike must measure to settle each.
+6. Release ordering with the existing workflow (the zip, the firmware upload, the Mac disk image, the Sparkle feed), and the sha256 sums after signing.
+
+Report findings ranked P0 (would ship something broken or unsafe), P1 (must fix before building), P2 (should fix), P3 (minor), each with what to change in the plan. End with READY or NOT READY for building to start. Write nothing to disk; your answer is the review.
