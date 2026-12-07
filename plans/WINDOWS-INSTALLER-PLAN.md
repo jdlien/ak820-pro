@@ -472,7 +472,7 @@ Windows-only, under `src/platform/windows/` and `src/bin/`, unless in
   that it derives the committed public key and that the signature it
   makes verifies, and never generates one implicitly (only
   `-NewUpdateKey`, on JD's request). JD keeps the private key backed up in
-  his password manager. The app accepts a short list of public keys. A new
+  their password manager. The app accepts a short list of public keys. A new
   key K2 arrives in a release whose app knows both; from then on **every
   manifest is signed by both keys** (two signature files), so a client
   that skipped that release still verifies with K1; K1's signature is
