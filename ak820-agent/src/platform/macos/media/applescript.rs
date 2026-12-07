@@ -93,6 +93,10 @@ const US: char = '\u{1f}';
 /// Playing ranks above paused, as SMTC's ranking does on Windows. The bash
 /// agent took the first player that was playing *or* paused, so a paused
 /// Spotify hid a playing Music; that was an accident of its loop, not a rule.
+/// The variables are long on purpose: on macOS 27 (12-07) a variable named
+/// `st` inside the player's `tell` block stopped compiling ("Expected
+/// expression but found st", -2741), which broke this fallback for everyone;
+/// a short name can collide with a term a later macOS defines.
 pub fn track_script(players: &[Player]) -> String {
     let mut s = String::from(
         "on txt(v)\n\tif v is missing value then return \"\"\n\treturn v as text\nend txt\n\
@@ -103,12 +107,12 @@ pub fn track_script(players: &[Player]) -> String {
         s.push_str(&format!(
             "if application \"{app}\" is running then\n\
              \ttell application \"{app}\"\n\
-             \t\tset st to player state as text\n\
-             \t\tif st is \"playing\" or st is \"paused\" then\n\
-             \t\t\tset t to current track\n\
-             \t\t\tset out to \"{app}\" & US & st & US & my txt(name of t) & US & my txt(artist of t) & US & my txt(album of t) & US & my txt(player position) & US & my txt(duration of t)\n\
-             \t\t\tif st is \"playing\" then return out\n\
-             \t\t\tif pausedOut is \"none\" then set pausedOut to out\n\
+             \t\tset playerStateText to player state as text\n\
+             \t\tif playerStateText is \"playing\" or playerStateText is \"paused\" then\n\
+             \t\t\tset theTrack to current track\n\
+             \t\t\tset trackLine to \"{app}\" & US & playerStateText & US & my txt(name of theTrack) & US & my txt(artist of theTrack) & US & my txt(album of theTrack) & US & my txt(player position) & US & my txt(duration of theTrack)\n\
+             \t\t\tif playerStateText is \"playing\" then return trackLine\n\
+             \t\t\tif pausedOut is \"none\" then set pausedOut to trackLine\n\
              \t\tend if\n\
              \tend tell\n\
              end if\n"
@@ -371,6 +375,25 @@ mod tests {
         let both = track_script(&[Player::Spotify, Player::Music]);
         assert!(both.find("\"Spotify\"").unwrap() < both.find("\"Music\"").unwrap());
         assert_eq!(both.matches("is running then").count(), 2);
+    }
+
+    /// The script compiles with this Mac's AppleScript against Music's own
+    /// dictionary. Compiling reads the dictionary and sends Music nothing, so
+    /// it needs no Automation consent. Music ships with macOS; Spotify only
+    /// where it's installed.
+    #[test]
+    fn the_track_script_compiles_against_the_real_dictionaries() {
+        let mut players = vec![Player::Music];
+        if std::path::Path::new("/Applications/Spotify.app").exists() {
+            players.push(Player::Spotify);
+        }
+        let dir = std::env::temp_dir().join(format!("ak820-osacompile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("track.applescript");
+        std::fs::write(&src, track_script(&players)).unwrap();
+        let out = Command::new("/usr/bin/osacompile").arg("-o").arg(dir.join("track.scpt")).arg(&src).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "osacompile: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
