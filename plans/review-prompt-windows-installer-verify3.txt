@@ -1,0 +1,9 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+Verify revision 4 of plans/WINDOWS-INSTALLER-PLAN.md. plans/review-codex-windows-installer-2026-12-07.md holds your review of revision 1 and both verifies (of revisions 2 and 3), verbatim, with the dispositions revision 4 claims, the latest for N1-N9. The Velopack and Blaze Viewer facts in plans/review-prompt-windows-installer.txt still apply. scripts/release-firmware.sh changed since your last read (commit ed9a6d9).
+
+1. For each of N1-N9, and each earlier finding your second verify left partly resolved (2, 3, 5, 6, 7, 9, V1-V4, V7-V9): resolved, partly, or not, with what is still missing and file:line evidence where code is involved.
+2. Problems revision 4 introduced, in particular: the app.state state machine and its startup rule (can the agent ever be left permanently unable to start, and how is that seen and recovered); "ending an operation is proven, never timed"; never abandoning a scheduler call; the uninstall terminating a running ak820.exe; the owner lock returning on Windows as the revised timekeeper's announcement and as a refusal (not a wait); every transaction-lock acquisition starting with drain, settle, drain; the legacy preflight's coverage; the Ed25519-signed manifest (key handling, what it binds, verification before handoff, full packages only); the pre-tag firmware rows.
+3. Whether W1-W3's acceptance cases now settle what the plan leaves to them.
+
+Rank anything open P0 to P3, each with the change to make. End with READY or NOT READY for building to start, W1-W3 being the first step. Write nothing to disk; your answer is the verification.
