@@ -175,10 +175,14 @@ AK820 Agent.app/Contents/
   warning with the facts, not a lock. The agent's own refusals stay the
   backstop: the RTC transaction refuses an unknown protocol before any SET
   (`transaction.rs:374`).
-- **Checks while the window is closed:** Sparkle runs only in the app.
-  Open: the daemon's daily check of the feed, written to its status, opening
-  the app's updater in the background (`open -g` with a flag); or checks
-  only when the app is opened. Decide in step 3.
+- **Checks while the window is closed** (decided 12-07): Sparkle runs only
+  in the app, and the agent, not the app, starts at login. So once a week
+  the daemon opens the app hidden for a background check (`open -g -j` with
+  a flag); the app shows Sparkle's prompt if there's an update and quits
+  otherwise. Nothing new in the daemon but a timer and that call.
+- **Its cost:** Sparkle is ~3 MB on disk (Blaze Viewer's build; its headers
+  dropped from the release), loaded only while the app runs. The agent's
+  footprint is unchanged.
 - **Tested for real:** an older build offered the newer, the update
   installed with the agent running (the new daemon's version and pid, the
   approval kept, an agent left off stays off), and a declined item.
@@ -235,7 +239,6 @@ Notarization uses the keychain profile `NowPlayingNotary` by default.
 ## Open
 
 - **O1:** S1's answers.
-- **O2:** update checks while the app is closed (above).
 
 ## JD's steps
 

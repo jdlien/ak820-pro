@@ -3,6 +3,37 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
+## The clock over the 2.4G dongle (2026-12-07) -- planned, for the next release with the Mac app
+
+Over the dongle the agent carries now playing but not the clock (left out on
+10-19, `RAWHID-24G-PLAN.md`: a clock GET reply fills the whole report, so a
+stale one can't be told from a fresh one, and the USB sync's precision comes
+from matching and timing it). Off the cable and off Bluetooth the board keeps
+time from the PCF, ~5 s a day (`docs/clock.md`), about half a minute a week
+for someone who lives on the dongle: visible on a clock with seconds. A
+clock that stays right is one of this firmware's big wins over the stock one,
+which drifted by seconds a minute.
+
+**The shape: Bluetooth's one-way clock frame, over the dongle.** Bluetooth's
+type 4 (`LOCK-LED-CHANNEL-PLAN.md`, C1-C4) sends "at the anchor, true local
+time was T" with a fixed latency correction, ~20 ms accurate. Over the
+dongle:
+- **Firmware:** one more allow-listed raw81 command carrying type 4's
+  12-byte payload, applied by type 4's code (`rtc_set_local_ms`, its owner
+  rules: refused on USB and within 10 min of a raw-HID set, its retry).
+- **Agent:** a sender in the radio path, after text in priority, one frame
+  after each acquisition and then every 10 minutes, only with `--clock`.
+  Unlike Bluetooth, raw81's CRC-checked receipt confirms delivery.
+- **The latency constant** for the dongle path, measured before any frame
+  is sent (`None` until then, as on Bluetooth).
+- **The test:** hours on 2.4G, then the cable in; the first USB sync's
+  `before` is the error.
+
+A firmware release and a flash; the agent and the firmware move together.
+Two-way (stage 3: a radio clock command whose reply carries the sequence
+number, so the round trip can be timed) would be more precise and more
+work; not needed for a clock that shows seconds.
+
 ## "Battery low" is easy to miss: once a discharge, for a minute (2026-11-23) -- an idea, optional, not built
 
 **What:** the warning (`battery.c`, `protection_tick()`: the `5C` mean
