@@ -38,16 +38,13 @@ pub fn try_take_lockchan() -> Result<Option<RadioLock>, String> {
     take(lockchan_path())
 }
 
+/// `O_NOFOLLOW` (`<sys/fcntl.h>` on Darwin): an open of a symlink fails
+/// (`ELOOP`) instead of following it.
+const O_NOFOLLOW: i32 = 0x0000_0100;
+
 fn take(p: PathBuf) -> Result<Option<RadioLock>, String> {
     if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        // Every user's: reachable whatever the creator's umask, and sticky,
-        // so no other user can delete or replace the file, whose inode IS
-        // the lock (flock does not stop a rename, as Windows' sharing does).
-        // Its owner, the directory's owner and root still can: the Rust and
-        // the Python never do, and every holder must keep it so. Only the
-        // owner can set this; anyone else's daemon finds it set or not.
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777));
+        shared_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let file = open_or_create(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     match file.try_lock() {
@@ -57,33 +54,76 @@ fn take(p: PathBuf) -> Result<Option<RadioLock>, String> {
     }
 }
 
+/// The shared directory, made every user's (sticky, 1777) only when this
+/// process creates it. Sticky, so no other user can delete or replace the
+/// file, whose inode IS the lock (flock does not stop a rename, as Windows'
+/// sharing does); its owner, the directory's owner and root still can, and
+/// the Rust and the Python never do. One that exists is used as it is, and
+/// only if it is a real directory: a symlink in its place is refused, never
+/// followed, so nothing here can change the permissions of a directory
+/// someone else pointed it at (Astra, the Mac app plan's review, P0 5).
+fn shared_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::create_dir(dir) {
+        Ok(()) => {
+            // Ours, just made: open it without following and set the mode on
+            // what was opened, not on the name.
+            let d = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(dir)?;
+            d.set_permissions(std::fs::Permissions::from_mode(0o1777))
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let m = std::fs::symlink_metadata(dir)?;
+            if m.file_type().is_dir() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("not a directory (a symlink or a file in its place): refused"))
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            // The parent is missing (/Users/Shared always exists on macOS;
+            // a test's temporary root may not): make it, then this.
+            if let Some(up) = dir.parent() {
+                std::fs::create_dir_all(up)?;
+            }
+            shared_dir(dir)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Read-only when it is there: all flock needs, and all a second user has
 /// on another's file. Created exclusively when it is not, so two openers
 /// racing at its creation both end on the one file: the loser finds it
 /// existing and opens it read-only (codex, the macOS radio review, 3).
+/// Never through a symlink (`O_NOFOLLOW`), only a regular file, and the
+/// mode is set only on a file this process created: an existing one, which
+/// may be anyone's, is used as it is (Astra, P0 5).
 fn open_or_create(p: &std::path::Path) -> std::io::Result<File> {
     for _ in 0..3 {
-        match File::open(p) {
-            Ok(f) => {
-                // Its owner puts back what a restrictive umask took; anyone
-                // else's attempt fails and changes nothing (codex's verify, 3).
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o666));
-                return Ok(f);
-            }
+        match OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(p) {
+            Ok(f) => return regular(f),
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
             Err(_) => {}
         }
-        match OpenOptions::new().read(true).write(true).create_new(true).mode(0o666).open(p) {
+        match OpenOptions::new().read(true).write(true).create_new(true).mode(0o666).custom_flags(O_NOFOLLOW).open(p) {
             Ok(f) => {
-                // Readable by every user whatever the umask.
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o666));
-                return Ok(f);
+                // Readable by every user whatever the umask: ours, just made.
+                f.set_permissions(std::fs::Permissions::from_mode(0o666))?;
+                return regular(f);
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
-    File::open(p)
+    regular(OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(p)?)
+}
+
+/// What was opened must be a regular file (not a FIFO, a device, a directory).
+fn regular(f: File) -> std::io::Result<File> {
+    if f.metadata()?.file_type().is_file() {
+        Ok(f)
+    } else {
+        Err(std::io::Error::other("not a regular file: refused"))
+    }
 }
 
 #[cfg(test)]
@@ -103,5 +143,85 @@ mod tests {
         drop(first);
         let again = try_take();
         assert!(matches!(again, Ok(Some(_))), "released on drop: {:?}", again.as_ref().map(|o| o.is_some()));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ak820-radio-lock-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn mode(p: &std::path::Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    /// A fresh directory and file: the directory sticky and every user's, the
+    /// file 0666 whatever the umask, the lock held.
+    #[test]
+    fn a_fresh_lock_is_made_shared() {
+        let d = scratch("fresh");
+        let p = d.join("shared").join("x.lock");
+        let held = take(p.clone()).unwrap();
+        assert!(held.is_some());
+        assert_eq!(mode(&d.join("shared")), 0o1777);
+        assert_eq!(mode(&p), 0o666);
+        drop(held);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A symlink in the file's place is refused, and its target's mode is
+    /// untouched (the old code opened through it and set 0666 on the target).
+    #[test]
+    fn a_symlinked_file_is_refused_and_its_target_untouched() {
+        let d = scratch("filelink");
+        std::fs::create_dir(d.join("shared")).unwrap();
+        let target = d.join("private.txt");
+        std::fs::write(&target, b"mine").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, d.join("shared").join("x.lock")).unwrap();
+        assert!(take(d.join("shared").join("x.lock")).is_err());
+        assert_eq!(mode(&target), 0o600);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A symlink in the directory's place is refused, and its target's mode
+    /// is untouched (the old code set 1777 on whatever the name led to).
+    #[test]
+    fn a_symlinked_directory_is_refused_and_its_target_untouched() {
+        let d = scratch("dirlink");
+        let target = d.join("private");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&target, d.join("shared")).unwrap();
+        assert!(take(d.join("shared").join("x.lock")).is_err());
+        assert_eq!(mode(&target), 0o700);
+        assert!(!target.join("x.lock").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An existing lock file, perhaps another user's, is used as it is: its
+    /// mode is not changed, and the lock is still taken.
+    #[test]
+    fn an_existing_file_keeps_its_mode() {
+        let d = scratch("existing");
+        std::fs::create_dir(d.join("shared")).unwrap();
+        let p = d.join("shared").join("x.lock");
+        std::fs::write(&p, b"").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let held = take(p.clone()).unwrap();
+        assert!(held.is_some());
+        assert_eq!(mode(&p), 0o644);
+        drop(held);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Something that isn't a regular file in the lock's place is refused.
+    #[test]
+    fn a_directory_in_the_files_place_is_refused() {
+        let d = scratch("notfile");
+        std::fs::create_dir_all(d.join("shared").join("x.lock")).unwrap();
+        assert!(take(d.join("shared").join("x.lock")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
