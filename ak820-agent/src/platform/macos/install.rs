@@ -120,6 +120,19 @@ pub fn install(flags: &[&str]) -> Result<(), String> {
         }
     }
 
+    // AK820 Agent.app's job is the app's to run: installing this way beside
+    // it would make two agents (the Mac app plan's review, P0 2). Fails closed.
+    match launchd::print_checked(launchd::APP_AGENT) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(format!(
+                "AK820 Agent.app runs the agent ({}): switch it off in the app before installing this way",
+                launchd::APP_AGENT
+            ))
+        }
+        Err(e) => return Err(format!("cannot establish whether AK820 Agent.app's agent {} is loaded ({e})", launchd::APP_AGENT)),
+    }
+
     let here = std::env::current_exe().map_err(|e| format!("locating ak820: {e}"))?;
     let here_dir = here.parent().ok_or("ak820 has no parent directory")?.to_path_buf();
     let daemon_src = here_dir.join("ak820-agent");
@@ -128,7 +141,7 @@ pub fn install(flags: &[&str]) -> Result<(), String> {
     }
     let dylib_src = dylib_flag
         .or_else(|| std::env::var_os(media::DYLIB_ENV).map(PathBuf::from))
-        .unwrap_or_else(|| here_dir.join(media::DYLIB));
+        .unwrap_or_else(|| media::beside(&here, |p| p.is_file()));
     let dylib_src = dylib_src.canonicalize().map_err(|e| {
         format!(
             "the MediaRemote helper {}: {e}; pass --dylib PATH (build it with scripts/build-helper-macos.sh)",

@@ -126,6 +126,25 @@ pub fn main() {
         Err(e) => bail(&opts.log, &format!("not starting: {e}")),
     };
 
+    // One clock owner per Mac, whoever runs it: another user's daemon, or a
+    // Python timekeeper started after this one's checks, can't become a
+    // second (the Mac app plan's review, P0 2). Held until the process ends.
+    let _clock_held = if opts.clock {
+        match super::radio_lock::try_take_clock() {
+            Ok(Some(held)) => Some(held),
+            Ok(None) => bail(
+                &opts.log,
+                &format!(
+                    "not starting with --clock: another clock owner on this Mac holds {}",
+                    super::radio_lock::clock_path().display()
+                ),
+            ),
+            Err(e) => bail(&opts.log, &format!("not starting with --clock: the clock lock {e}")),
+        }
+    } else {
+        None
+    };
+
     let log = opts.log.clone();
     if let Err(e) = agent::run::<super::Native>(opts) {
         Log::at(&log).line(&format!("stopped: {e}"));

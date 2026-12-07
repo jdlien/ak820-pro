@@ -82,12 +82,34 @@ const STALE_NOTHING_BACKOFF: Duration = Duration::from_secs(30);
 /// slowest honest poll is a canary question (5 s) plus a fallback read (3 s).
 const STALLED_AFTER: Duration = Duration::from_secs(20);
 
-/// Where the helper dylib is expected.
+/// Where the helper dylib is expected: [`DYLIB_ENV`], else [`beside`] the
+/// executable.
 pub fn dylib_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(DYLIB_ENV) {
         return Some(p.into());
     }
-    Some(std::env::current_exe().ok()?.parent()?.join(DYLIB))
+    Some(beside(&std::env::current_exe().ok()?, |p| p.is_file()))
+}
+
+/// The helper beside the executable (`ak820 install`'s layout), or, for an
+/// executable inside an app bundle (`.../Contents/MacOS/`), the bundle's
+/// signed copy in `Contents/Frameworks/` (`plans/MAC-APP-PLAN.md`), loaded
+/// where it is by its absolute path, never copied out. The first that
+/// exists; beside when neither does, so the error names the usual place.
+pub fn beside(exe: &std::path::Path, exists: impl Fn(&std::path::Path) -> bool) -> PathBuf {
+    let dir = exe.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let here = dir.join(DYLIB);
+    if exists(&here) {
+        return here;
+    }
+    let contents = dir.parent().filter(|c| dir.file_name() == Some("MacOS".as_ref()) && c.file_name() == Some("Contents".as_ref()));
+    if let Some(contents) = contents {
+        let bundled = contents.join("Frameworks").join(DYLIB);
+        if exists(&bundled) {
+            return bundled;
+        }
+    }
+    here
 }
 
 /// Everything the engine does that is not pure, so tests can stand in.
@@ -589,6 +611,27 @@ fn health_of(v: View, now: Instant, asked_before: Option<Instant>, stalled_after
 
 #[cfg(test)]
 mod tests {
+    /// The helper beside the executable wins; inside an app bundle, the
+    /// bundle's `Contents/Frameworks/` copy; neither, beside (the error names
+    /// the usual place); a `MacOS` directory outside a bundle isn't one.
+    #[test]
+    fn the_helper_is_found_beside_or_in_the_bundle() {
+        use std::path::Path;
+        let installed = Path::new("/u/Library/Application Support/ak820pro/bin/ak820-agent");
+        let beside_it = Path::new("/u/Library/Application Support/ak820pro/bin").join(DYLIB);
+        assert_eq!(beside(installed, |p| p == beside_it), beside_it);
+        assert_eq!(beside(installed, |_| false), beside_it);
+
+        let bundled = Path::new("/Applications/AK820 Agent.app/Contents/MacOS/ak820-agent");
+        let framework = Path::new("/Applications/AK820 Agent.app/Contents/Frameworks").join(DYLIB);
+        assert_eq!(beside(bundled, |p| p == framework), framework);
+        let in_macos = Path::new("/Applications/AK820 Agent.app/Contents/MacOS").join(DYLIB);
+        assert_eq!(beside(bundled, |_| false), in_macos);
+
+        let not_a_bundle = Path::new("/tmp/MacOS/ak820-agent");
+        assert_eq!(beside(not_a_bundle, |p| p.ends_with(Path::new("Frameworks").join(DYLIB))), Path::new("/tmp/MacOS").join(DYLIB));
+    }
+
     use super::*;
     use applescript::State;
 

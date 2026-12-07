@@ -24,6 +24,10 @@ use std::time::{Duration, Instant};
 pub const AGENT: &str = "com.jdlien.ak820pro.agent";
 pub const NOWPLAYING: &str = "com.jdlien.ak820pro.nowplaying";
 pub const TIMEKEEPER: &str = "com.jdlien.ak820pro.timekeeper";
+/// AK820 Agent.app's job, registered by the app through SMAppService
+/// (`plans/MAC-APP-PLAN.md`): a label of its own, so nothing that acts on
+/// [`AGENT`] by label can touch it.
+pub const APP_AGENT: &str = "com.jdlien.ak820pro.app.agent";
 
 extern "C" {
     fn getuid() -> u32;

@@ -206,6 +206,12 @@ pub fn render(s: &Status) -> String {
         if let Some(v) = h.record_summary() {
             put("health_watchdog_record", &v);
         }
+        // Which firmware build answered (page 6, v7 and later): health is read
+        // over USB only, at `health_read_at`. AK820 Agent.app's update guard
+        // maps it to a release (`plans/MAC-APP-PLAN.md`).
+        if let Some(v) = &h.vitals {
+            put("health_build_token", &format!("0x{:08x}", v.build_token));
+        }
     }
     if !s.transport.is_empty() {
         put("transport", &s.transport);
@@ -378,6 +384,22 @@ mod tests {
         });
         let text = render(&s);
         assert!(text.contains("smtc_stale_s=4\nforeign_reports=0\nhealth_read_at=2026-09-06 08:05:00\nhealth_version=5\nhealth_loop_gap_max_ms=105\nhealth_loop_gap_max_mark=unexplained\nhealth_stall_ge_25ms=12\nhealth_stall_ge_25ms_nonflash=12\nhealth_stall_ge_10ms=30\nhealth_blit_timeouts=0\nhealth_tx_timeouts=1\nhealth_wdt_consecutive_resets=0\nclock="), "{text}");
+    }
+
+    /// The build token, from page 6, closes the health block when the board
+    /// sent one; a board before v7 sends none and the line is absent.
+    #[test]
+    fn the_build_token_renders_when_page_6_was_read() {
+        let mut s = sample();
+        s.health = Some(HealthStatus {
+            read_at: "2026-12-07 10:30:00".into(),
+            version: 9,
+            vitals: Some(crate::health::Page6 { build_token: 0x8c6d_e7d9, ..crate::health::Page6::default() }),
+            ..HealthStatus::default()
+        });
+        assert!(render(&s).contains("\nhealth_build_token=0x8c6de7d9\n"), "{}", render(&s));
+        s.health.as_mut().unwrap().vitals = None;
+        assert!(!render(&s).contains("health_build_token"));
     }
 
     #[test]

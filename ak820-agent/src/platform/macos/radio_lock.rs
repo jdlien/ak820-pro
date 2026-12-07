@@ -38,6 +38,18 @@ pub fn try_take_lockchan() -> Result<Option<RadioLock>, String> {
     take(lockchan_path())
 }
 
+/// The clock's owner lock (`plans/MAC-APP-PLAN.md`, the review's P0 2): one
+/// process sets the keyboard's clock per Mac, whichever user runs it. The
+/// daemon takes it with `--clock` and holds it for its life; the Python
+/// timekeeper waits on the same flock before its first sync.
+pub fn clock_path() -> PathBuf {
+    PathBuf::from("/Users/Shared/ak820pro/clock.lock")
+}
+
+pub fn try_take_clock() -> Result<Option<RadioLock>, String> {
+    take(clock_path())
+}
+
 /// `O_NOFOLLOW` (`<sys/fcntl.h>` on Darwin): an open of a symlink fails
 /// (`ELOOP`) instead of following it.
 const O_NOFOLLOW: i32 = 0x0000_0100;

@@ -259,8 +259,50 @@ def bias_step(state):
         state.clear()   # start the next measurement
 
 
+CLOCK_LOCK = "/Users/Shared/ak820pro/clock.lock"
+
+
+def take_clock_lock():
+    """macOS: wait for the machine-wide clock owner's flock, the one the Rust
+    daemon holds with --clock (radio_lock.rs's clock_path), so this never
+    syncs beside it, whoever started either (plans/MAC-APP-PLAN.md, the
+    review's P0 2). Opened as the daemon opens it: never through a symlink,
+    the mode set only on what this creates. Held for the process's life."""
+    import fcntl, stat
+    d = os.path.dirname(CLOCK_LOCK)
+    try:
+        os.mkdir(d)
+        fd = os.open(d, os.O_RDONLY | os.O_NOFOLLOW)
+        os.fchmod(fd, 0o1777)
+        os.close(fd)
+    except FileExistsError:
+        if not stat.S_ISDIR(os.lstat(d).st_mode):
+            raise RuntimeError(f"{d}: not a directory (a symlink or a file in its place)")
+    for _ in range(3):
+        try:
+            fd = os.open(CLOCK_LOCK, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            try:
+                fd = os.open(CLOCK_LOCK, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+                os.fchmod(fd, 0o666)
+            except FileExistsError:
+                continue
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise RuntimeError(f"{CLOCK_LOCK}: not a regular file")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"another clock owner holds {CLOCK_LOCK} (the Rust daemon?): waiting for it")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    raise RuntimeError(f"{CLOCK_LOCK}: could not be opened")
+
+
 def main():
     log("timekeeper start")
+    if not _WIN:
+        _clock_lock = take_clock_lock()   # noqa: F841 -- held until exit
     last_loop = time.time()
     last_sync = 0.0
     interval = SYNC_INTERVAL
