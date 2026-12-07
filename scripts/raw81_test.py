@@ -288,12 +288,14 @@ def run(L):
     #     starting 0x07, VIA's own, cannot even be expressed in envelope v2:
     #     byte 0 is not sent and the board restores 0x07.)
     for inner in (b"\x07\x13\x05", b"\x07\x13\x79BOOT", b"\x07\x13\x76\x01", b"\x07\x10\x01",
+                  b"\x07\x10\x02", b"\x07\x10\x03", b"\x07\x10\x05",   # raw HID's clock stays off the radio
                   b"\x07\x11\x01", b"\x07\x13\x0e\x05", b"\x07\x12\x05"):
         b = fresh(L); b.drain(wire81(env(11, inner)) + wire81(env(12, health)))
         check(f"forbidden {inner.hex()}", [v[0] for v in b.verdicts] == ["FORBIDDEN", "OK"], b.verdicts)
     for inner in (b"\x07\x12\x01", b"\x07\x12\x02", b"\x07\x12\x03", b"\x07\x12\x04", b"\x07\x13\x01",
                   b"\x07\x13\x02", b"\x07\x13\x04", b"\x07\x13\x06", b"\x07\x13\x07", b"\x07\x13\x0e\x00",
-                  b"\x07\x13\x0e\x21", b"\x07\x13\x0e\x2a"):
+                  b"\x07\x13\x0e\x21", b"\x07\x13\x0e\x2a",
+                  b"\x07\x10\x04"):   # the radio's clock frame (RADIO-CLOCK-PLAN F1)
         check(f"allowed {inner.hex()}", L.raw81_allowed((ctypes.c_uint8 * 26)(*(inner + bytes(26 - len(inner))))))
 
     # 12. Freshness (16-bit): a duplicate is stale; wrap at 65536; the window
