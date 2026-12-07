@@ -443,3 +443,149 @@ W1–W3 do not need to have passed before building begins. The question is wheth
 The blockers are the contracts above, not the absence of spike results. Amend those contracts and their acceptance cases before treating the plan’s initial spike work as an approved implementation baseline.
 
 **NOT READY**
+# Codex's third verify, of revision 4 (2026-12-07)
+
+Verified `b702c1c` (gpt-6-astra, xhigh, read-only; prompt
+`review-prompt-windows-installer-verify3.txt`): **NOT READY**. Now resolved:
+N4-N9, 5, 7, 9 (at plan level), V2, V8, V9. Revision 5 answers R1-R4 by
+removing their cause rather than adding protocol:
+
+| # | Rating | Finding | Disposition |
+|---|---|---|---|
+| R1 | P0 | The owner lock let a revised timekeeper start under an `ak820 clock` read holding only the transaction lock | **Accepted:** one lock, the owner lock, taken without waiting by every supported participant, `ak820 clock` included for its whole read; `ak820ctl` checked after taking it; `--anyway` gone on Windows; the transaction lock and its seam dropped |
+| R2 | P1 | `app.state` could leave the agent unable to start with no repair; the updater's identity not crash-safe | **Accepted, by removing the record:** the daemon runs from its own copy (`ak820pro\app\`), installed by the CLI's audited procedure; the task's existence is the wanted state; every operation is idempotent and starts from observation, and On is the repair for every state the window shows; an update never stops the daemon, the restarted app refreshes the copy |
+| R3 | P1 | A killed hook's scheduler request can land later; critical sections vs unbounded calls; killing a CLI mid-mutation | **Accepted:** no fence state for a late request to contradict, since the next operation observes and converges (W1 measures the late effect); the lifecycle mutex held for whole operations, others shown "busy"; the bundled `ak820.exe` is diagnostic-only (its `install`/`uninstall` refuse under the app's root), so ending it at uninstall cuts no task change; the daemon's own cleanup ends a cut-short uninstall |
+| R4 | P1 | The preflight needs roles; it omitted old diagnostics and a recognisable timekeeper | **Accepted:** a preflight table by caller (managed daemon, CLI daemon, the window's On, `ak820 clock`), each recognising its own registration; the window's On refuses on a recognisable timekeeper process and on an `ak820.exe` from outside our roots; the guarantee narrowed consistently in "Decided" |
+| R5 | P2 | The manifest's member set, exact-bytes signing, key checks and continuity, full packages on the client | **Accepted:** every member by normalised path, the signature over exact bytes before a strict parse, key derivation and signature checked at release, no implicit key generation, JD's backup, a key list for transition, delta entries refused, the authenticated file itself handed to `Update.exe` |
+| R6 | P2 | The firmware script's baseline and remaining fixes | **Accepted:** "What exists" now describes `bc7d9df` (pre-tag rows, upload writing nothing tracked); asked of Hutch: a failed asset download must stop rather than fall through to `--clobber`, and untracked inputs counted |
+
+## Third verify, verbatim
+
+Revision 4 is **not ready as written**. It fixes several earlier requirements, but restoring Python’s owner lock reintroduces V1’s supported-client clock race. Recovery also still lacks a complete path out of blocked states and does not establish that a dead scheduler caller’s request has finished.
+
+This is plan-level verification: an adequate specified change counts as resolved even when implementation remains outstanding. I read only inside the repository, wrote nothing, and treated the supplied Velopack/Blaze Viewer facts as given.
+
+The N findings now stand as follows. R1–R6 below rank the remaining problems and specify changes.
+
+| Finding | Verdict | Verification |
+|---|---|---|
+| **N1 — Operation fence and recovery** | **Partly** | Process-generation identities, no age-based override, explicit startup refusal, and commit-before-start are improvements. Missing: complete failure/repair transitions, crash-safe updater registration, and proof that process death ends outstanding work. **R2, R3.** [Plan:173](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:173) |
+| **N2 — Scheduler completion and process shutdown** | **Partly** | Keeping the caller alive through a slow call fixes voluntary abandonment. It does not address a hook being killed while its service request remains outstanding. Uninstall’s unconditional CLI termination creates that same possibility. **R3.** [Plan:219](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:219) |
+| **N3 — Legacy detection and installer coordination** | **Partly** | Shared checks, explicit PowerShell removal permission, short lock scopes, and child-generation checks address substantial parts. The preflight still omits old diagnostic CLIs, needs caller-specific exceptions, and the owner announcement does not serialize Python against diagnostics. **R1, R4.** [Plan:333](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:333) |
+| **N4 — Failed clock handoffs** | **Resolved** | Every transaction acquisition now requires cleanup, including normal release, abandonment, and mutex recreation. Minimum-access opening and refusal on acquisition failure are explicit; `--anyway` cannot bypass them. This addresses the cross-process gap around the existing handle-local recovery. [Plan:307](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:307), [agent.rs:953](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/agent.rs:953) |
+| **N5 — Authenticated package identity and contents** | **Resolved** | A signed binding of product, channel, version, size and complete package digest closes the repackaging attack. Verification occurs in the old app before handoff; full packages avoid reconstruction. New schema/key-handling details need tightening under **R5**. [Plan:410](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:410) |
+| **N6 — Firmware rows after tagging** | **Resolved at plan level** | Preparing, validating and committing rows before tagging, followed by a tracked-file-read-only upload, is the required correction. It is explicitly future work. The current script and its description need the corrections in **R6**. [Plan:464](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:464) |
+| **N7 — Weekly task** | **Resolved** | Its principal, privilege, triggers, missed runs, battery policy, instance policy and lifetime are specified. Recovery precedes refusal, and W1 includes applying from this task. Recovery’s underlying defects remain N1/N2. [Plan:149](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:149), [Plan:432](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:432) |
+| **N8 — Path normalization and unknown identity** | **Resolved** | Explicit prefix handling, UNC refusal, component comparison and refusal rather than fallback `cli` classification correct the finding. [Plan:125](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:125) |
+| **N9 — Old-CLI rollback claim** | **Resolved** | The plan correctly promises isolation and acknowledges that the old task can remain stopped. That matches the early `?` returns outside the restore closure. [Plan:163](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:163), [cli.rs:788](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:788) |
+
+The earlier findings requested for re-verification map as follows:
+
+| Finding | Verdict | What remains |
+|---|---|---|
+| **2 — Clock ownership** | **Partly** | Diagnostic/Python exclusion is unsafe again; preflight coverage is incomplete. **R1, R4.** |
+| **3 — Lifecycle serialization** | **Partly** | Repair, updater launch, scheduler completion and interrupted uninstall remain incomplete. **R2, R3.** |
+| **5 — Named-object security and semantics** | **Resolved** | The event rejection policy, transaction rights/acquisition/release, and cleanup on every acquisition now specify the required fix. Python’s higher-level arbitration defect is **R1**. |
+| **6 — Legacy removal and fencing** | **Partly** | Removal order and permission are corrected; preflight roles and coverage still need correction. **R4.** |
+| **7 — Update trust** | **Resolved** | Complete-package authentication now precedes replacement execution. **R5** covers details introduced by the chosen mechanism. |
+| **9 — Release contract** | **Resolved at plan level** | Pre-tag inputs, final-byte hashes, immutable publication and feed-last ordering are adequate requirements. Current uploader discrepancies remain explicit implementation work under **R6**. |
+| **V1 — Python’s incomplete participation** | **Not resolved; regressed** | Revision 4 restores the original owner-only Python design and its diagnostic race. **R1.** |
+| **V2 — Clock mutex contract** | **Resolved** | Refusal rather than waiting makes owner-lock existence semantics consistent; transaction cleanup now covers ordinary failures and object disappearance. |
+| **V3 — Handoff and lock order** | **Partly** | Lock ordering is improved, but durable ownership transfer and reclamation remain incomplete. **R2, R3.** |
+| **V4 — Deadlines and rollback** | **Partly** | Previous running state is recorded, but timeout, process death and repair do not yet have complete safe outcomes. **R2, R3.** |
+| **V7 — PowerShell coordination** | **Partly** | Lock scope and migration permission are corrected. The claimed cross-user startup solution covers learners, not all supported clock clients; caller-specific preflight rules remain necessary. **R1, R4.** |
+| **V8 — Authentication before execution** | **Resolved** | The old app authenticates the signed package binding before handoff. The updated hook is correctly only a second layer. |
+| **V9 — Release prerequisites** | **Resolved at plan level** | The required frozen-input sequence is coherent now. Do not treat the current uploader as already satisfying all of it. **R6.** |
+
+1. **R1 — P0: The revised timekeeper can overlap a supported diagnostic.**
+
+   The owner lock excludes two learners, but `ak820 clock` does not hold it. This sequence remains permitted:
+
+   - The diagnostic passes preflight while no owner exists and acquires the transaction mutex.
+   - The revised timekeeper creates the owner mutex successfully.
+   - Python launches `ak820ctl`, which does not participate in the transaction mutex.
+   - Both perform RTC traffic.
+
+   Even a second ownership check after transaction acquisition leaves a check-to-start interval unless Python uses the same arbitration. The current diagnostic checks ownership before opening the device; Python launches C through `subprocess.run`; C opens the board without either lock. These are the same relevant paths as V1: [cli.rs:217](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:217), [ak820-timekeeper.py:139](C:/Users/jdlien/code/ak820-pro/hostagent/ak820-timekeeper.py:139), [ak820ctl.c:563](C:/Users/jdlien/code/ak820-pro/time-util-ak820pro/ak820ctl.c:563).
+
+   **Change:** Either make Python/C transactions participate in common transaction exclusion, including surviving children, or introduce a common reservation that excludes their entire active lifetime from diagnostics. Keep owner acquisition nonblocking. Require orphan checks at the protected boundary, not just an earlier snapshot.
+
+   The returning owner lock **does** solve the daemon-versus-timekeeper startup race and provides a sleeping revised timekeeper’s announcement. Refusing rather than waiting also removes the old retained-waiter inconsistency. Neither establishes diagnostic exclusion.
+
+2. **R2 — P1: `app.state` can leave the agent indefinitely unable to start, without a specified repair path.**
+
+   The startup rule is safely conservative, but recovery is only substantially described for a *parseable open operation whose recorded processes are gone*. There is no complete transition for missing/malformed state, `wanted=on` with `eligible=false` and no operation, or an operation whose controller remains alive but has stopped making progress. Logging refusal and displaying processes do not provide recovery. Repeated logons cannot repair these states because the daemon only refuses. [Plan:186](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:186), [Plan:191](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:191), [Plan:270](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:270).
+
+   Thus, **the plan does not establish that the agent can always recover through supported product actions**. A live hung controller may appropriately keep the fence closed indefinitely; the missing part is an actionable, safe way to resolve that condition.
+
+   The updater handoff also needs a crash-safe launch sequence. “Records `Update.exe` … launches it” does not specify how its PID and creation time are obtained before execution, or cover a crash after process creation but before its identity is durably recorded. An unrecorded updater can outlive the controller that recovery believes was the sole owner. [Plan:241](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:241).
+
+   **Change:** Define the actual phases and transitions for success, refusal, failure and crash, including interrupted uninstall/reinstall. Specify:
+
+   - Visible **blocked/repair-required** states and the exact recovery action.
+   - Safe initialization of missing/corrupt state, normally to off after verifying installation/process/task conditions.
+   - An explicit abort path for the current controller.
+   - Crash-safe updater creation, identity persistence and execution handoff.
+   - How a hung owner is cancelled or otherwise resolved without reclaiming solely because of age.
+
+   “Ending an operation is proven, never timed” is a sound safety principle. It needs both a complete definition of completion and a liveness/recovery contract.
+
+3. **R3 — P1: Caller death plus observation does not prove a scheduler mutation has ended.**
+
+   Keeping a controller alive until its scheduler call returns addresses the earlier abandoned-worker defect. But revision 4 explicitly permits Velopack to kill a hook mid-call and then recover once recorded processes disappear. Reading the task’s present state does not establish that an outstanding service request cannot subsequently modify it. The current calls are synchronous COM operations, with no completion/cancellation mechanism specified beyond their return: [task.rs:241](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:241), [task.rs:320](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:320), [task.rs:335](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:335).
+
+   The plan also calls lifecycle critical sections “short” while placing scheduler calls inside them and allowing those calls to run indefinitely. This can block every subsequent controller’s two-second acquisition. [Plan:202](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:202), [Plan:230](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:230).
+
+   **Terminating a verified bundled CLI during uninstall is reasonable for an ordinary diagnostic**, but cannot be unconditional under the “never abandon scheduler calls” promise. The bundled CLI may be performing `uninstall`, which remains allowed and invokes scheduler stop/delete operations. Killing it can create exactly the outstanding-request case above. [Plan:222](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:222), [Plan:354](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:354), [cli.rs:996](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:996).
+
+   **Change:** Establish a completion/ordering mechanism that survives hook termination, or keep the fence closed until a defined recovery boundary guarantees the request cannot land later. A durable coordinator is one possible design. Reconcile scheduler critical-section policy with potentially unbounded calls. Distinguish killable diagnostics from mutation-owning CLIs.
+
+   W1 must establish a viable uninstall design under those conditions. Returning zero because Velopack proceeds regardless cannot substitute for completing cleanup.
+
+4. **R4 — P1: The shared preflight needs roles and additional legacy coverage.**
+
+   As written, it checks the registered CLI task on *every daemon startup*. A newly installed CLI daemon would encounter its own valid `AK820Pro-agent` registration and refuse. The CLI registers that task before starting the daemon today. [Plan:335](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:335), [cli.rs:826](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:826).
+
+   Similarly, the preflight treats an owner held by anyone but “this daemon” as a finding. For a diagnostic, that includes the supported daemon owner that `--anyway` supposedly permits—but `--anyway` cannot bypass preflight. [Plan:326](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:326), [Plan:342](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:342).
+
+   Coverage also omits already-running old `ak820.exe` diagnostics. They need neither an agent task nor an owner mutex; the existing clock command demonstrates that path. The lifecycle’s `current\` scan covers bundled processes, not old CLIs elsewhere. [cli.rs:203](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:203).
+
+   Finally, [Plan:48](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:48) promises detection of running legacy participants, while [Plan:348](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:348) explicitly excludes an unrevised hand-started timekeeper. Calling it invisible does not reconcile that promise; the proposed PowerShell removal already relies on Python command-line identification.
+
+   **Change:** Define caller-specific preflight rules: managed daemon, CLI daemon, app enable/recovery and diagnostic. Recognize a verified caller’s own registration; separate supported-owner policy from non-bypassable legacy hazards. Detect already-running old diagnostics and recognizable unrevised timekeepers, or explicitly narrow the guarantee consistently. Keep unidentifiable relevant processes as unknown/refusal.
+
+5. **R5 — P2: Finish the signed-manifest schema and key-continuity contract.**
+
+   The cryptographic binding is now adequate: authenticating the complete package digest binds non-executable contents too. However, the manifest description lists only executable members, while verification requires the package’s *entire member set* to equal the manifest—including its nuspec. Those descriptions cannot both be implemented literally. [Plan:410](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:410).
+
+   **Change:** Define all archive members and normalized paths in the signed schema, with executable-specific signature checks as an additional property. Specify signing/verifying the exact manifest bytes and rejecting ambiguous JSON.
+
+   The proposed private-key handling is sensible within the stated threat model: ignore-before-create, parse as data, environment rather than command line, and no staging/logging. Add a release check that the private key derives the intended committed public key and that the produced signature verifies. Missing keys must fail, not generate replacements implicitly. Document backup and deliberate key-transition recovery. [Plan:454](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:454), [Plan:561](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:561).
+
+   Also make client-side **full-package-only selection** explicit and require the exact authenticated artifact to reach `Update.exe`, without re-selection or reconstruction from unauthenticated feed metadata. Preserve the selected version/hash and authenticated manifest through handoff.
+
+6. **R6 — P2: Correct the firmware-script baseline and retain its remaining fixes explicitly.**
+
+   `ed9a6d9` does add useful validation: staged binary hash, clean flag, pinned commit, flavour and token are checked. [release-firmware.sh:122](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:122).
+
+   Three qualifications matter:
+
+   - The plan says rows are appended **after upload**. They are written at lines 143–153, **before** release waiting and upload. A failed upload can therefore leave the tracked table modified. [release-firmware.sh:143](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:143).
+   - Existing `(tag, flavour)` rows are skipped without comparing their token against the selected build. The proposed pre-tag/upload split must validate existing rows too. [release-firmware.sh:148](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:148).
+   - Immutable publication fails open on a download-check error: any failed `gh release download` falls through to `--clobber`. A transient download failure is not proof that the asset is absent. [release-firmware.sh:167](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:167).
+
+   **Change:** Correct “What exists”; implement the explicitly planned pre-tag preparation/read-only upload split; distinguish confirmed absence from query/download failure. Skip identical existing assets and upload new assets without replacement. The parent cleanliness check also currently excludes untracked files, unlike the Windows release requirement. [release-firmware.sh:56](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:56).
+
+   These are remaining release implementation obligations, not a reason to reject the now-correct pre-tag design.
+
+W1–W3 are substantially better, but their acceptance cases do not yet settle every deferred question.
+
+| Spike | Assessment |
+|---|---|
+| **W1** | **Partly sufficient.** The new long-operation, late-call, weekly-apply, cross-user, old-CLI and failed-clock-handoff cases address the previous requests. Add recovery—not just refusal—from missing/malformed/inconsistent state; crash injection around updater creation/recording; completion after the scheduler caller dies; uninstall while a bundled CLI owns a scheduler mutation; and a revised Python startup racing a diagnostic, including parent death with a surviving child. Require a usable recovery outcome as well as absence of unsafe overlap. Specify the fallback if Velopack’s hook lifetime cannot support the required cleanup. |
+| **W2** | **Substantially sufficient, with R5 additions.** The real-apply, relabelled-old-package, mixed-content, signer and metadata attacks now test the central trust requirement. Add wrong/missing signing key, the finalized complete-member schema, delta/reconstruction refusal, and feed changes or re-selection between authentication and apply. The same-user file-modification attack is explicitly outside scope; that is a coherent boundary. |
+| **W3** | **Sufficient at plan level.** Together with release validation, it covers build directories, all three executables, resources, architecture/subsystem, static CRT, rebuild triggers and macOS isolation. Its results need not exist before beginning the spike. |
+
+The blockers are R1–R4’s contracts and the corresponding W1 acceptance gaps, not the absence of completed spike results. Amend those before using revision 4 as the baseline for building, with W1–W3 first.
+
+**NOT READY**
