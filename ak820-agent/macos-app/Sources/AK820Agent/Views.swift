@@ -157,7 +157,12 @@ struct MainView: View {
             HeaderIcon().frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text("AK820 Agent").font(.headline)
-                Text(model.serviceText).font(.callout).foregroundStyle(.secondary)
+                if model.service == .requiresApproval {
+                    Button("Allow in Login Items…") { model.openLoginItems() }
+                        .buttonStyle(.link).font(.callout)
+                } else {
+                    Text(model.serviceText).font(.callout).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Toggle("", isOn: Binding(get: { model.on }, set: { model.setOn($0) }))

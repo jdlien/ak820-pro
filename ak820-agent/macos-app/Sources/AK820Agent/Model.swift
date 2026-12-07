@@ -27,9 +27,14 @@ final class Model: ObservableObject {
         return Dictionary(table.builds.map { ($0.token, $0.tag) }, uniquingKeysWith: { a, _ in a })
     }()
 
+    /// Set once the app has switched the agent on by itself, or the user has
+    /// used the switch: after that the switch is the user's alone.
+    static let decidedKey = "AgentSwitchDecided"
+
     init() {
         service = agent.status
         warning = Model.olderAgent()
+        enableOnFirstLaunch()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -49,7 +54,20 @@ final class Model: ObservableObject {
 
     var on: Bool { service == .enabled || service == .requiresApproval }
 
+    /// Nobody installs this to leave it off (12-07): the first launch switches
+    /// the agent on by itself, unless an older hand-installed agent is there
+    /// (the window says why instead). Turned off later, it stays off.
+    private func enableOnFirstLaunch() {
+        let defaults = UserDefaults.standard
+        guard !Updates.shared.background, !defaults.bool(forKey: Model.decidedKey), warning == nil else { return }
+        defaults.set(true, forKey: Model.decidedKey)
+        guard service != .enabled else { return }
+        do { try agent.register() } catch { NSLog("AK820 Agent: first-launch register failed: \(error)") }
+        service = agent.status
+    }
+
     func setOn(_ wanted: Bool) {
+        UserDefaults.standard.set(true, forKey: Model.decidedKey)
         do {
             if wanted { try agent.register() } else { try agent.unregister() }
         } catch {
@@ -67,6 +85,8 @@ final class Model: ObservableObject {
     }
 
     /// Restart the agent so it sees a new permission (it doesn't, running).
+    func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+
     func restartAgent() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
