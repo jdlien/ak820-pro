@@ -3,6 +3,12 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
+## A Music setting: how the dashboard shows a song (2026-12-07) -- planned, after the dongle clock
+
+Elapsed, Remaining, Title only or Off, on a Music row in Bootloader's place
+(Bootloader moves into Diagnostics), with `Fn`+`M` to cycle it:
+[`MUSIC-DISPLAY-PLAN.md`](MUSIC-DISPLAY-PLAN.md).
+
 ## The clock over the 2.4G dongle (2026-12-07) -- planned, for the next release with the Mac app
 
 Over the dongle the agent carries now playing but not the clock (left out on
