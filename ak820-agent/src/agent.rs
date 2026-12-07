@@ -268,6 +268,9 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
         r.interval = opts.interval;
         r
     });
+    // The app's weekly update check (macOS, inside the bundle): looked at
+    // hourly, the first time a minute after the start.
+    let mut next_nudge = Instant::now() + Duration::from_secs(60);
     let mut st = Status {
         version,
         pid: std::process::id(),
@@ -596,6 +599,14 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
                 st.board_changed_at = Some(logfile::stamp(&P::host()));
             }
             st.input_monitoring = if opts.lockchan { P::input_monitoring().map(String::from) } else { None };
+            if Instant::now() >= next_nudge {
+                next_nudge = Instant::now() + Duration::from_secs(3600);
+                if let Some(dir) = opts.status.parent() {
+                    if let Some(line) = P::nudge_updater(dir) {
+                        log.line(&line);
+                    }
+                }
+            }
             st.updated = logfile::stamp(&P::host());
             if let Err(e) = status::write(&opts.status, &st) {
                 log.line(&format!("[warn] status file: {e}"));

@@ -19,6 +19,7 @@ pub mod lock_lights;
 pub mod media;
 pub mod process;
 pub mod radio_lock;
+pub mod update_nudge;
 mod runloop;
 pub mod stop;
 mod sys;
@@ -72,6 +73,10 @@ impl crate::platform::Platform for Native {
 
     fn input_monitoring() -> Option<&'static str> {
         Some(lock_lights::input_monitoring_word())
+    }
+
+    fn nudge_updater(state_dir: &std::path::Path) -> Option<String> {
+        update_nudge::maybe(state_dir)
     }
 
     /// `app` when this executable is inside an app bundle (AK820 Agent.app's

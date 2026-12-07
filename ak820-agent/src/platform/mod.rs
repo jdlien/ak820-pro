@@ -131,6 +131,12 @@ pub trait Platform {
     fn managed() -> Option<String> {
         None
     }
+
+    /// The app's weekly update check, when this daemon runs inside the app
+    /// (macOS: `update_nudge`). Called about hourly; the line to log, if any.
+    fn nudge_updater(_state_dir: &std::path::Path) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(windows)]
