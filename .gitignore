@@ -33,3 +33,4 @@ ak820-agent/target/
 
 # Spike crates build on their own, outside the main crate.
 ak820-agent/spikes/*/target/
+ak820-agent/spikes/*/dist/

@@ -1,0 +1,15 @@
+[package]
+name = "w1-stub"
+version = "0.0.0"
+edition = "2021"
+description = "W1 (WINDOWS-INSTALLER-PLAN.md): a stub AK820 Agent app that logs Velopack's lifecycle, not shipped"
+publish = false
+
+# Its own crate, outside the agent's one-dependency rule: the shipping app will
+# carry velopack too. Pinned to Blaze Viewer's binding (see the plan's Updates).
+[dependencies]
+velopack = "=0.0.70"
+
+[[bin]]
+name = "w1stub"
+path = "src/main.rs"
