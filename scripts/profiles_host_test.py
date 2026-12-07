@@ -502,7 +502,8 @@ old_doc = {"block": (bytes([ap.MAGIC_V4, 0xFF]) + bytes(8 * ap.REC)).hex(), "liv
 check("clock 24h, music elapsed" in ap.describe(ap.decoded_again(old_doc)) and
       "music" not in ap.describe(old_doc), "decoded_again: an older backup's records read as the board reads them")
 
-for bad in ({"block": "a4ff", "live": e_l.hex()}, {"block": None, "live": e_l.hex()}, {"block": "zz", "live": "00"}):
+for bad in ({"block": "a4ff", "live": e_l.hex()}, {"block": None, "live": e_l.hex()}, {"block": "zz", "live": "00"},
+            {"block": (bytes([ap.MAGIC_V4, 0xFF]) + bytes(8 * ap.REC)).hex(), "live": "0100"}):
     bad = dict(bad, decoded={"live": {"clock": "24h"}})
     try:
         check(ap.decoded_again(bad)["decoded"] == bad["decoded"], f"decoded_again keeps a malformed backup's own decode: {bad}")

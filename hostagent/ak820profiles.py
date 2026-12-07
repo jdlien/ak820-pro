@@ -701,9 +701,11 @@ def decoded_again(saved):
     the same bytes would read differently from the board's (codex)."""
     out = dict(saved)
     try:
-        out["decoded"] = {"block": decode_block(bytes.fromhex(saved["block"])), "live": decode(bytes.fromhex(saved["live"]))}
+        block, live = bytes.fromhex(saved["block"]), bytes.fromhex(saved["live"])
+        if len(live) == REC:   # a short live record would decode as nothing at all
+            out["decoded"] = {"block": decode_block(block), "live": decode(live)}
     except (KeyError, ValueError, IndexError, TypeError, SystemExit):
-        pass   # a malformed backup (short, null, not hex): its own decode, as before (codex's verify)
+        pass   # a malformed backup (short, null, not hex): its own decode, as before (codex's verifies)
     return out
 
 

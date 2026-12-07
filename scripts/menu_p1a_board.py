@@ -332,8 +332,9 @@ def main():
         click(h, "Help", SCR(HELP), 1)
         # The second page's first line in the board's face (8px: 8 rows; the 10px faces: 7): Shortcuts' 12 or 14
         # lines end there; More info's two screens are a page of rows each (codex: a page step that did nothing,
-        # or the other face's, passed). The face from the live record (a firmware before the Font setting: 8px).
-        small = aprof.decode(aprof.read_live(h)).get("font", "small") == "small"
+        # or the other face's, passed). The face from the live record: the walk is this firmware's layout, whose
+        # live record always carries it.
+        small = aprof.decode(aprof.read_live(h)).get("font") == "small"
         for row, node, name, page2 in ((1, SHORTCUTS, "Shortcuts", 4 if small else 7), (2, MORE, "More info", 8 if small else 7)):
             if row > 1:
                 turn(h, 1, f"to {name}", SCR(HELP), row)
