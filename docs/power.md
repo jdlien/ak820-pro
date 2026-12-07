@@ -152,7 +152,11 @@ The office worst case, 8 h of nonstop typing a day and asleep the other 16:
 - **white at 75%:** ~9.3% a day, ~11 days;
 - **Lights out mode** (dark while typing): ~6.9% a day, ~15 days;
 - **Always on mode** never sleeps, so a day is 24 lit hours: ~2.2 days at
-  full white.
+  full white. **Measured (12-04 to 12-06)** at JD's lighting, not full
+  white, the keyboard mostly untouched: a steady 47.5 mA (46.3-48.9),
+  2,730 mAh in 57.5 h from full, the logger's count; **a full charge, ~3.4
+  days to the RGB cut**. The keyboard read 23% at the end against ~30% by
+  that count (~1,160 of ~3,890 mAh left to the cut).
 
 ### Modelled: the power modes at JD's use
 
