@@ -116,6 +116,14 @@ pub trait Platform {
     /// source with something to say between polls (the macOS helper's
     /// restarts); a source that has nothing to say ignores it.
     fn spawn_media(interval: Duration, log: &Log) -> Result<Self::Media, String>;
+
+    /// Whether this process holds the permission the lock-light channel
+    /// needs to open the keyboard (macOS: Input Monitoring), for the status
+    /// file: `granted`, `denied` or `unknown`. Checked, never requested.
+    /// `None` where there is no such permission.
+    fn input_monitoring() -> Option<&'static str> {
+        None
+    }
 }
 
 #[cfg(windows)]

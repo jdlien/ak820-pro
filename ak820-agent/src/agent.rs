@@ -589,6 +589,7 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
                 }
             });
             st.board = watch.state().word().to_string();
+            st.input_monitoring = if opts.lockchan { P::input_monitoring().map(String::from) } else { None };
             st.updated = logfile::stamp(&P::host());
             if let Err(e) = status::write(&opts.status, &st) {
                 log.line(&format!("[warn] status file: {e}"));

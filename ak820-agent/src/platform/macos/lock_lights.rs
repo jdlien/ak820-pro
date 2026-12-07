@@ -82,6 +82,15 @@ pub fn input_monitoring() -> Result<(), String> {
     }
 }
 
+/// [`input_monitoring`] as one word, for the status file.
+pub fn input_monitoring_word() -> &'static str {
+    match unsafe { IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) } {
+        kIOHIDAccessTypeGranted => "granted",
+        kIOHIDAccessTypeDenied => "denied",
+        _ => "unknown",
+    }
+}
+
 /// This session on the console and its screen unlocked (R4-1): the locks
 /// the HID system reports are then this user's, and a frame reaches the
 /// keyboard in front of them.

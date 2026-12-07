@@ -45,6 +45,11 @@ pub struct Status {
     pub radio: Option<RadioStatus>,
     /// The lock-LED channel's side, with `--lockchan`.
     pub lockchan: Option<LockchanStatus>,
+    /// Whether this process holds Input Monitoring (macOS's ListenEvent), the
+    /// lock-light channel's precondition: `granted`, `denied` or `unknown`
+    /// (never asked). Absent without `--lockchan` and off macOS. AK820
+    /// Agent.app shows it; the daemon never asks for it (`plans/MAC-APP-PLAN.md`).
+    pub input_monitoring: Option<String>,
 }
 
 /// The lock-LED channel for the status file (`crate::lockchan::sender`).
@@ -237,6 +242,9 @@ pub fn render(s: &Status) -> String {
             put("radio_last_error_at", v);
         }
     }
+    if let Some(v) = &s.input_monitoring {
+        put("input_monitoring", v);
+    }
     if let Some(l) = &s.lockchan {
         put("lockchan", &l.state);
         put("lockchan_granted", if l.granted { "yes" } else { "no" });
@@ -336,7 +344,16 @@ mod tests {
             transport: String::new(),
             radio: None,
             lockchan: None,
+            input_monitoring: None,
         }
+    }
+
+    #[test]
+    fn input_monitoring_renders_only_when_known() {
+        let mut s = sample();
+        assert!(!render(&s).contains("input_monitoring"));
+        s.input_monitoring = Some("granted".into());
+        assert!(render(&s).contains("\ninput_monitoring=granted\n"), "{}", render(&s));
     }
 
     #[test]

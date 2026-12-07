@@ -70,6 +70,10 @@ impl crate::platform::Platform for Native {
         Some(crate::lockchan::sender::spawn(lock_lights::Mac::default()))
     }
 
+    fn input_monitoring() -> Option<&'static str> {
+        Some(lock_lights::input_monitoring_word())
+    }
+
     fn radio_lock() -> Result<Option<crate::platform::RadioGuard>, String> {
         radio_lock::try_take().map(|held| held.map(|l| Box::new(l) as crate::platform::RadioGuard))
     }
