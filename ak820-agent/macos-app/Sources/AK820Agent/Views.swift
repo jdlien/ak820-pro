@@ -1,0 +1,115 @@
+import AppKit
+import SwiftUI
+
+/// One menu-like row: an SF Symbol on a small coloured tile, a label, a value.
+struct Row<Trailing: View>: View {
+    let symbol: String
+    let tint: Color
+    let label: String
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint.gradient))
+            Text(label)
+            Spacer(minLength: 12)
+            trailing()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+    }
+}
+
+extension Row where Trailing == Text {
+    init(_ symbol: String, _ tint: Color, _ label: String, _ value: String) {
+        self.init(symbol: symbol, tint: tint, label: label) { Text(value) }
+    }
+}
+
+/// A rounded group of rows with hairlines between them, as System Settings draws.
+struct Group<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(spacing: 0) { content() }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.background.secondary))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.separator.opacity(0.6)))
+    }
+}
+
+struct Hairline: View {
+    var body: some View { Divider().padding(.leading, 44) }
+}
+
+struct MainView: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            if let warning = model.warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Group {
+                Row("keyboard.fill", .blue, "Keyboard", model.keyboardText)
+                Hairline()
+                Row("music.note", .pink, "Now playing", model.nowPlayingText)
+                Hairline()
+                Row("clock.fill", .orange, "Clock", model.clockText)
+                Hairline()
+                Row("checkmark.seal.fill", model.healthy ? .green : .red, "Firmware", model.firmwareText)
+            }
+            Group {
+                Row(symbol: "antenna.radiowaves.left.and.right", tint: .indigo, label: "Bluetooth") {
+                    if model.bluetoothAllowed {
+                        Text("Allowed")
+                    } else {
+                        Button("Allow…") { model.allowBluetooth() }.controlSize(.small)
+                    }
+                }
+                Hairline()
+                Row(symbol: "arrow.down.circle.fill", tint: .gray, label: "Updates") {
+                    HStack(spacing: 8) {
+                        Text(model.updateText)
+                        Button("Check") { model.checkForUpdates() }.controlSize(.small)
+                    }
+                }
+            }
+            HStack {
+                Button("Open Log") { model.openLog() }
+                Spacer()
+                Link("Help", destination: URL(string: "https://github.com/jdlien/ak820-pro#readme")!)
+            }
+            .buttonStyle(.link)
+            .font(.callout)
+        }
+        .padding(16)
+        .frame(width: 360)
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("AK820 Agent").font(.headline)
+                Text(model.serviceText).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(get: { model.on }, set: { model.setOn($0) }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .disabled(model.warning != nil && !model.on)
+        }
+    }
+}

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jdlien.ak820pro.app.agent</string>
+    <key>BundleProgram</key>
+    <string>Contents/MacOS/ak820-agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>ak820-agent</string>
+        <string>--clock</string>
+        <string>--radio</string>
+        <string>--lockchan</string>
+    </array>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.jdlien.ak820pro.app</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>ProcessType</key>
+    <string>Standard</string>
+</dict>
+</plist>
