@@ -103,7 +103,7 @@ final class Model: ObservableObject {
     }
 
     var firmwareText: String {
-        guard let token = status["health_build_token"] else { return "—" }
+        guard let token = status.currentBuildToken else { return status.onUSB ? "Reading…" : "Connect by USB to check" }
         let release = Model.releases[token] ?? "build \(token.dropFirst(2))"
         return release + (healthy ? " · healthy" : " · stalling")
     }

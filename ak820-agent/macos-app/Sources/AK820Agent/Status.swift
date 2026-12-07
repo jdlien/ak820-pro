@@ -22,8 +22,22 @@ struct AgentStatus: Equatable {
 
     subscript(key: String) -> String? { values[key] }
 
-    /// Alive: written within the last minute (the agent writes every few seconds).
-    var fresh: Bool { modified.map { Date().timeIntervalSince($0) < 60 } ?? false }
+    /// Alive: written within the last minute (the agent writes every few
+    /// seconds) by a process that still exists. A dead agent's file stays
+    /// behind, so the time alone isn't enough.
+    var fresh: Bool {
+        guard let m = modified, Date().timeIntervalSince(m) < 60 else { return false }
+        guard let pid = self["pid"].flatMap({ Int32($0) }) else { return true } // an agent before 0.6
+        return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// The firmware build token, only if it was read from the board on USB now
+    /// (after the board last appeared), not left from an earlier board.
+    var currentBuildToken: String? {
+        guard onUSB, let token = self["health_build_token"], let read = self["health_read_at"] else { return nil }
+        if let changed = self["board_changed_at"], read < changed { return nil }
+        return token
+    }
 
     var onUSB: Bool { self["board"] == "present" }
     var route: String? { self["transport"] }
@@ -36,8 +50,10 @@ struct AgentStatus: Equatable {
         return (false, t)
     }
 
-    /// The last sync's residual from `clock_last_line` ("... after -4.3 ms, ...").
+    /// The last successful sync's residual: `clock_last_offset_ms`, else
+    /// parsed from `clock_last_line` (an agent before 0.6).
     var clockOffsetMs: Double? {
+        if let v = self["clock_last_offset_ms"] { return Double(v) }
         guard let line = self["clock_last_line"], let r = line.range(of: "after ") else { return nil }
         let rest = line[r.upperBound...]
         return Double(rest.prefix { "+-.0123456789".contains($0) })

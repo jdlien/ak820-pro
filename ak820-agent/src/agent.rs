@@ -270,6 +270,8 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
     });
     let mut st = Status {
         version,
+        pid: std::process::id(),
+        managed: P::managed(),
         started: logfile::stamp(&P::host()),
         ..Status::default()
     };
@@ -588,7 +590,11 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
                     clock_off: s.clock_off.map(String::from),
                 }
             });
-            st.board = watch.state().word().to_string();
+            let board = watch.state().word();
+            if st.board != board {
+                st.board = board.to_string();
+                st.board_changed_at = Some(logfile::stamp(&P::host()));
+            }
             st.input_monitoring = if opts.lockchan { P::input_monitoring().map(String::from) } else { None };
             st.updated = logfile::stamp(&P::host());
             if let Err(e) = status::write(&opts.status, &st) {
@@ -903,6 +909,9 @@ struct ClockLoop {
     /// then — so the next open resynchronises before trusting the queue.
     unresolved: bool,
     status: ClockStatus,
+    /// The last transaction's verify residual, carried from `sync` to the
+    /// tick, which keeps it only when the sync succeeded.
+    last_after_ms: Option<f64>,
 }
 
 impl ClockLoop {
@@ -914,6 +923,7 @@ impl ClockLoop {
             cache,
             epoch: Instant::now(),
             unresolved: false,
+            last_after_ms: None,
             status: ClockStatus {
                 interval_s: scheduler::SYNC_INTERVAL as u64,
                 lead_ms: format!("{:.3}", cap.lead_ms),
@@ -984,6 +994,7 @@ impl ClockLoop {
             if result.ok {
                 self.status.syncs += 1;
                 self.status.last_sync = Some(logfile::stamp(&host));
+                self.status.last_offset_ms = self.last_after_ms.map(|v| format!("{v:+.1}"));
                 self.status.last_error = None;
                 // learn_bias: the timestamp is taken BEFORE the status read
                 let now_mono = self.mono();
@@ -1084,6 +1095,9 @@ impl ClockLoop {
                 }
                 let report = out.report();
                 let last = report.lines().last().unwrap_or("").to_string();
+                // The verify read's residual, kept only from a success (the
+                // tick sets it when `result.ok`).
+                self.last_after_ms = out.after_ms;
                 let reported = out.as_reported();
                 (
                     SyncResult {

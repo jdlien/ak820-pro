@@ -14,8 +14,18 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub version: String,
+    /// This process: with `updated`, what tells a live daemon from a stale
+    /// file a dead one left (the Windows installer plan's review).
+    pub pid: u32,
     pub started: String,
     pub updated: String,
+    /// When `board` last changed (USB presence came or went), so a reader can
+    /// tell a health sample (`health_read_at`) taken from the board now
+    /// present from one an earlier board left.
+    pub board_changed_at: Option<String>,
+    /// Who installed and runs this daemon: `app` (AK820 Agent's own job) or
+    /// `cli` (`ak820 install`). Absent where the platform doesn't say.
+    pub managed: Option<String>,
     /// The presence state machine's current state, as a word.
     pub board: String,
     pub media_last_push: Option<String>,
@@ -156,6 +166,10 @@ pub struct ClockStatus {
     pub syncs: u64,
     pub failures: u64,
     pub last_sync: Option<String>,
+    /// The last successful sync's residual, ms (the verify read after the
+    /// set): how far off the board's clock was left. `last_line` is the last
+    /// attempt, success or not.
+    pub last_offset_ms: Option<String>,
     /// The log line of the last sync attempt, success or failure.
     pub last_line: Option<String>,
     pub interval_s: u64,
@@ -176,9 +190,16 @@ pub fn render(s: &Status) -> String {
         out.push('\n');
     };
     put("version", &s.version);
+    put("pid", &s.pid.to_string());
+    if let Some(v) = &s.managed {
+        put("managed", v);
+    }
     put("started", &s.started);
     put("updated", &s.updated);
     put("board", &s.board);
+    if let Some(v) = &s.board_changed_at {
+        put("board_changed_at", v);
+    }
     if let Some(v) = &s.media_last_push {
         put("media_last_push", v);
     }
@@ -280,6 +301,9 @@ pub fn render(s: &Status) -> String {
             if let Some(v) = &c.last_sync {
                 put("clock_last_sync", v);
             }
+            if let Some(v) = &c.last_offset_ms {
+                put("clock_last_offset_ms", v);
+            }
             if let Some(v) = &c.last_line {
                 put("clock_last_line", v);
             }
@@ -328,6 +352,9 @@ mod tests {
     fn sample() -> Status {
         Status {
             version: "ak820-agent 0.1.0 (v0.1.0)".into(),
+            pid: 4242,
+            board_changed_at: None,
+            managed: None,
             started: "2026-09-06 08:00:00".into(),
             updated: "2026-09-06 08:00:03".into(),
             board: "present".into(),
@@ -346,6 +373,21 @@ mod tests {
             lockchan: None,
             input_monitoring: None,
         }
+    }
+
+    #[test]
+    fn the_liveness_keys_render() {
+        let mut s = sample();
+        s.board_changed_at = Some("2026-09-06 07:59:58".into());
+        s.managed = Some("app".into());
+        s.clock = Some(ClockStatus { last_offset_ms: Some(format!("{:+.1}", -4.34)), ..ClockStatus::default() });
+        let t = render(&s);
+        assert!(t.starts_with("version=ak820-agent 0.1.0 (v0.1.0)\npid=4242\nmanaged=app\nstarted="), "{t}");
+        assert!(t.contains("\nboard=present\nboard_changed_at=2026-09-06 07:59:58\n"), "{t}");
+        assert!(t.contains("\nclock_last_offset_ms=-4.3\n"), "{t}");
+        s.managed = None;
+        s.board_changed_at = None;
+        assert!(!render(&s).contains("managed") && !render(&s).contains("board_changed_at"));
     }
 
     #[test]
@@ -424,7 +466,7 @@ mod tests {
         let text = render(&sample());
         assert_eq!(
             text,
-            "version=ak820-agent 0.1.0 (v0.1.0)\nstarted=2026-09-06 08:00:00\nupdated=2026-09-06 08:00:03\nboard=present\nmedia_last_push=2026-09-06 08:00:03\nmedia_last_text=play  Artist - Title\nsmtc_polls=2\nsmtc_failures=0\nforeign_reports=0\nclock=python timekeeper (not this daemon)\n"
+            "version=ak820-agent 0.1.0 (v0.1.0)\npid=4242\nstarted=2026-09-06 08:00:00\nupdated=2026-09-06 08:00:03\nboard=present\nmedia_last_push=2026-09-06 08:00:03\nmedia_last_text=play  Artist - Title\nsmtc_polls=2\nsmtc_failures=0\nforeign_reports=0\nclock=python timekeeper (not this daemon)\n"
         );
     }
 
@@ -435,6 +477,7 @@ mod tests {
             syncs: 3,
             failures: 1,
             last_sync: Some("2026-09-06 08:05:00".into()),
+            last_offset_ms: None,
             last_line: Some("sync (periodic): clock set (sub-second): before +2.9 ms".into()),
             interval_s: 300,
             lead_ms: "2.654".into(),
@@ -451,7 +494,7 @@ mod tests {
         s.media_last_error = Some("two\nlines\r\n".into());
         let text = render(&s);
         assert!(text.contains("media_last_error=two lines  \n"));
-        assert_eq!(text.lines().count(), 11);
+        assert_eq!(text.lines().count(), 12);
     }
 
     #[test]
@@ -461,7 +504,7 @@ mod tests {
         write(&path, &sample()).unwrap();
         let pairs = read(&path).unwrap();
         assert_eq!(pairs[0], ("version".to_string(), "ak820-agent 0.1.0 (v0.1.0)".to_string()));
-        assert_eq!(pairs.len(), 10);
+        assert_eq!(pairs.len(), 11);
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
         assert!(!Path::new(&tmp).exists());

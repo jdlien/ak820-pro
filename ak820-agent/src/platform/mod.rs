@@ -124,6 +124,13 @@ pub trait Platform {
     fn input_monitoring() -> Option<&'static str> {
         None
     }
+
+    /// Who installed and runs this daemon, for the status file: `app` (the
+    /// AK820 Agent app's own job) or `cli` (`ak820 install`). `None` where
+    /// the platform doesn't say.
+    fn managed() -> Option<String> {
+        None
+    }
 }
 
 #[cfg(windows)]

@@ -74,6 +74,16 @@ impl crate::platform::Platform for Native {
         Some(lock_lights::input_monitoring_word())
     }
 
+    /// `app` when this executable is inside an app bundle (AK820 Agent.app's
+    /// job), else `cli`.
+    fn managed() -> Option<String> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        let bundled = dir.file_name() == Some("MacOS".as_ref())
+            && dir.parent().and_then(|c| c.file_name()) == Some("Contents".as_ref());
+        Some(if bundled { "app" } else { "cli" }.into())
+    }
+
     fn radio_lock() -> Result<Option<crate::platform::RadioGuard>, String> {
         radio_lock::try_take().map(|held| held.map(|l| Box::new(l) as crate::platform::RadioGuard))
     }
