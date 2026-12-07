@@ -321,7 +321,10 @@ What follows the topics:
 - **The wake:** `draw_clock()` records the RTC generation the deep sleep's
   hold waits on only when it paints the clock, so a readout that hands the
   band back during the wake (its end, or `Fn`+`M`) leaves the hold waiting
-  for the clock.
+  for the clock; and the hold waits while a repaint of the band is still
+  pending (`clock_force_repaint`, `clock_relayout`), since the generation can
+  match from before the sleep or from a paint the readout covered since
+  (codex's verify).
 
 ### The rest
 
@@ -378,8 +381,8 @@ What follows the topics:
 - **Builds:** dev and daily clean, `build.sh`'s checks. Against
   `066ba5e215`'s: the dev heap gap unchanged at 272 B (daily 1,784 B); the
   image grows about 1.5 KB on dev and 1.1 KB on daily. ⚠️ **The dev image
-  ends 2,856 B below the settings store** (0x3E8D8 against 0x3F400; daily
-  29,276 B): the next dev-only feature may not fit, and `build.sh` now fails
+  ends 2,832 B below the settings store** (0x3E8F0 against 0x3F400; daily
+  29,252 B): the next dev-only feature may not fit, and `build.sh` now fails
   a build that reaches it.
 - **On a board, with a track playing** (CLAUDE.md's rule for display
   changes): black first, through Warren; white after G2, on JD's word.

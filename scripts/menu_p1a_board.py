@@ -330,15 +330,17 @@ def main():
         # Help (12-07): Shortcuts and More info, each paged to its end and back.
         turn(h, R_HELP - R_PROF, "to Help", SCR(TOP), R_HELP)
         click(h, "Help", SCR(HELP), 1)
-        # The second page's first line, by face (8px, the 10px faces): Shortcuts' 12 or 14 lines end there;
-        # More info's two screens are a page of rows each (codex: a page step that did nothing passed).
-        for row, node, name, page2 in ((1, SHORTCUTS, "Shortcuts", (4, 7)), (2, MORE, "More info", (8, 7))):
+        # The second page's first line in the board's face (8px: 8 rows; the 10px faces: 7): Shortcuts' 12 or 14
+        # lines end there; More info's two screens are a page of rows each (codex: a page step that did nothing,
+        # or the other face's, passed). The face from the live record (a firmware before the Font setting: 8px).
+        small = aprof.decode(aprof.read_live(h)).get("font", "small") == "small"
+        for row, node, name, page2 in ((1, SHORTCUTS, "Shortcuts", 4 if small else 7), (2, MORE, "More info", 8 if small else 7)):
             if row > 1:
                 turn(h, 1, f"to {name}", SCR(HELP), row)
             click(h, name, SCR(node), 0)
             s = turn(h, 1, f"{name} page 2", SCR(node))
-            check(s["cursor"] in page2, f"{name} page 2: cursor {s['cursor']}, not one of {page2}")
-            if s["cursor"] not in page2:
+            check(s["cursor"] == page2, f"{name} page 2: cursor {s['cursor']}, not {page2}")
+            if s["cursor"] != page2:
                 raise WalkStopped(f"{name} page 2: not where the walk expected; stopped before another click")
             turn(h, -1, f"{name} page 1", SCR(node), 0)
             click(h, f"{name} back", SCR(HELP), row)

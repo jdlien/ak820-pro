@@ -702,8 +702,8 @@ def decoded_again(saved):
     out = dict(saved)
     try:
         out["decoded"] = {"block": decode_block(bytes.fromhex(saved["block"])), "live": decode(bytes.fromhex(saved["live"]))}
-    except (KeyError, ValueError, IndexError):
-        pass   # a malformed backup: its own decode, as before
+    except (KeyError, ValueError, IndexError, TypeError, SystemExit):
+        pass   # a malformed backup (short, null, not hex): its own decode, as before (codex's verify)
     return out
 
 

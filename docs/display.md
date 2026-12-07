@@ -733,7 +733,8 @@ shows a song ([`plans/MUSIC-DISPLAY-PLAN.md`](../plans/MUSIC-DISPLAY-PLAN.md)):
 - **The wake** waits for the clock's own paint: `draw_clock()` records the
   RTC generation only on the clock's path, so a readout that hands the band
   back during a wake (its end, or `Fn`+`M`) holds the backlight until the
-  clock is up.
+  clock is up; and the hold waits while a repaint of the band is pending
+  (`clock_force_repaint`, `clock_relayout`).
 - **Saved in the clock byte's bits 3-4** (`kb_clock_byte()`), beside the
   clock in bits 0-2, in kb_eeconfig and in a profile's `PR_CLOCK`; 0 is
   Elapsed, so a zeroed or older byte reads it.
