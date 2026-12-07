@@ -44,6 +44,9 @@ SPARKLE_LICENSE="$(find "$APPSRC/.build/artifacts/sparkle" -maxdepth 3 -name LIC
 cp "$SPARKLE_LICENSE" "$C/Resources/licenses/sparkle-LICENSE.txt"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$AGENT/Cargo.toml" | head -1)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$C/Info.plist"
+# The build number Sparkle compares: rises with every version (0.6.0 -> 600).
+IFS=. read -r MA MI PA <<< "$VERSION"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $((MA * 10000 + MI * 100 + PA))" "$C/Info.plist"
 xattr -cr "$APP"
 
 echo "==> signing (inside-out)"

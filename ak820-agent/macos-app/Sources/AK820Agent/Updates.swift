@@ -29,6 +29,43 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         return "Checked " + f.localizedString(for: d, relativeTo: Date())
     }
 
+    /// The firmware guard (plans/MAC-APP-PLAN.md): the agent and the firmware
+    /// move together, so an item names the oldest firmware it needs
+    /// (`<ak820:minimumFirmware>`). Over an older or unidentified keyboard it
+    /// asks; it never decides on its own. Declining skips the item this time.
+    nonisolated func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
+        let needed = (item.propertiesDictionary["ak820:minimumFirmware"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let needed, !needed.isEmpty else { return }
+        let proceed: Bool = MainActor.assumeIsolated {
+            let status = AgentStatus.read()
+            let running = status.currentBuildToken.flatMap { Model.releases[$0] }
+            if let running, Updates.compare(running, needed) >= 0 { return true }
+            let alert = NSAlert()
+            alert.messageText = "This update needs keyboard firmware \(needed) or later"
+            alert.informativeText = running.map { "Your keyboard runs \($0). Flash \(needed) first, or the clock and now playing may stop working until you do." }
+                ?? "AK820 Agent can't tell which firmware your keyboard runs (connect it by USB to check). With older firmware, the clock and now playing may stop working until you flash \(needed)."
+            alert.addButton(withTitle: "Not Now")
+            alert.addButton(withTitle: "Show the Update")
+            NSApp.activate(ignoringOtherApps: true)
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+        if !proceed {
+            throw NSError(domain: "com.jdlien.ak820pro.app", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Skipped: this update needs keyboard firmware \(needed) or later."])
+        }
+    }
+
+    /// -1, 0 or 1 for two release tags ("v0.5.0", "0.6.1"), by their numbers.
+    static func compare(_ a: String, _ b: String) -> Int {
+        let parts = { (s: String) in s.trimmingCharacters(in: CharacterSet(charactersIn: "v")).split(separator: ".").map { Int($0) ?? 0 } }
+        let x = parts(a), y = parts(b)
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p < q ? -1 : 1 }
+        }
+        return 0
+    }
+
     nonisolated func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         Task { @MainActor in
             if self.background { NSApp.terminate(nil) }
