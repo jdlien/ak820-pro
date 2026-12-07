@@ -527,7 +527,12 @@ Steps, once CI's release exists:
 6. The manifest from the final bytes, signed, and verified with the
    committed public key.
 7. `sha256sums-windows-installer.txt` over the final bytes.
-8. Upload with `sftp -b` (no rsync; nothing that assumes deletes), never
+8. Upload with `sftp -F none -i <the release key> -o IdentitiesOnly=yes -o
+   User=ak820-release -b` (no rsync; nothing that assumes deletes). `-F
+   none` keeps gremlin's `~/.ssh/config`, whose `jdlien.com` block names
+   JD's own keys, out of it: the dry run offered JD's everyday key first
+   (Rachel's log, 12-07), which the publisher must never be handed; with
+   `-F none` only the release key is offered (checked 12-07). Never
    replacing a published file with different bytes, and telling a
    confirmed absence from a failed query (a failed check stops, it never
    falls through to an overwrite). In this order: the packages and
