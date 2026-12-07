@@ -17,10 +17,15 @@ final class Model: ObservableObject {
     private var timer: Timer?
     private var repaired = false
 
-    /// The firmware builds each release shipped, by health page 6's token.
-    static let releases: [String: String] = [
-        "0x8c6de7d9": "v0.5.0",
-    ]
+    /// The firmware builds each release shipped, by health page 6's token:
+    /// ak820-agent/firmware-releases.json, copied into the bundle at build time.
+    static let releases: [String: String] = {
+        struct Table: Decodable { struct Build: Decodable { let tag, flavor, token: String }; let builds: [Build] }
+        guard let url = Bundle.main.url(forResource: "firmware-releases", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let table = try? JSONDecoder().decode(Table.self, from: data) else { return [:] }
+        return Dictionary(table.builds.map { ($0.token, $0.tag) }, uniquingKeysWith: { a, _ in a })
+    }()
 
     init() {
         service = agent.status

@@ -102,11 +102,40 @@ cp "$via" "$stage/via.json"
     echo "  ak820ctl flash write 0x0CE0000 flash_assets.bin"
     echo "Read README.md, 'Before you flash', before either."
 } > "$stage/FIRMWARE.txt"
-( cd "$stage" && sha256sum ak820pro-via.bin ${fpb:+ak820pro-via-fpb.bin} flash_assets.bin via.json > firmware-sha256sums.txt )
+# The firmware manifest: each uploaded build's token (health page 6) from its
+# own build record, so an agent can tell which release a board runs. Agreed with
+# Warren (MAC-APP-PLAN.md, WINDOWS-INSTALLER-PLAN.md, O3). Its rows go into the
+# committed ak820-agent/firmware-releases.json too (below), which the apps embed.
+python3 - "$TAG" "$stage" "$daily" "${fpb:-}" > "$stage/firmware-manifest.json" <<'PY'
+import hashlib, json, sys
+tag, stage, daily, fpb = sys.argv[1:5]
+builds = []
+for flavor, src, name in (("daily", daily, "ak820pro-via.bin"), ("fpb", fpb, "ak820pro-via-fpb.bin")):
+    if not src:
+        continue
+    rec = json.load(open(src[:-4] + ".json"))
+    if rec.get("flavor") != flavor or not rec.get("token"):
+        sys.exit(f"{src}: its build record has no {flavor} token")
+    sha = hashlib.sha256(open(f"{stage}/{name}", "rb").read()).hexdigest()
+    builds.append({"flavor": flavor, "token": rec["token"], "bin": name, "sha256": sha, "git_head": rec["git_head"]})
+print(json.dumps({"tag": tag, "builds": builds}, indent=2))
+PY
+( cd "$stage" && sha256sum ak820pro-via.bin ${fpb:+ak820pro-via-fpb.bin} flash_assets.bin via.json firmware-manifest.json > firmware-sha256sums.txt )
 cat "$stage/FIRMWARE.txt"
 echo
 cat "$stage/firmware-sha256sums.txt"
 echo
+# The committed table the apps embed: this release's rows, appended once.
+python3 - "$stage/firmware-manifest.json" "$ROOT/ak820-agent/firmware-releases.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1])); path = sys.argv[2]
+table = json.load(open(path))
+have = {(b["tag"], b["flavor"]) for b in table["builds"]}
+new = [{"tag": m["tag"], "flavor": b["flavor"], "token": b["token"]} for b in m["builds"] if (m["tag"], b["flavor"]) not in have]
+table["builds"] += new
+open(path, "w").write(json.dumps(table, indent=2) + "\n")
+print(f"ak820-agent/firmware-releases.json: {len(new)} row(s) added for {m['tag']}; commit it on main")
+PY
 
 # --- upload -----------------------------------------------------------------
 # CI creates the Release at the end of its job; wait for it rather than race it.

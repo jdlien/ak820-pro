@@ -1,0 +1,55 @@
+{
+  "about": "Every released firmware build's token (health page 6, v7 and later), so AK820 Agent maps the board's build to its release with no network. scripts/release-firmware.sh appends each release's rows; v0.1.x predates the token. Agreed with Warren for both apps (MAC-APP-PLAN.md, WINDOWS-INSTALLER-PLAN.md).",
+  "builds": [
+    {
+      "tag": "v0.2.0",
+      "flavor": "daily",
+      "token": "0x441616c4"
+    },
+    {
+      "tag": "v0.2.0",
+      "flavor": "fpb",
+      "token": "0x26393c59"
+    },
+    {
+      "tag": "v0.3.0",
+      "flavor": "daily",
+      "token": "0x7b83a0dc"
+    },
+    {
+      "tag": "v0.3.0",
+      "flavor": "fpb",
+      "token": "0x0beb195c"
+    },
+    {
+      "tag": "v0.3.1",
+      "flavor": "daily",
+      "token": "0x09c4964a"
+    },
+    {
+      "tag": "v0.3.1",
+      "flavor": "fpb",
+      "token": "0x64eafd40"
+    },
+    {
+      "tag": "v0.4.0",
+      "flavor": "daily",
+      "token": "0x1bf1cfeb"
+    },
+    {
+      "tag": "v0.4.0",
+      "flavor": "fpb",
+      "token": "0xbbc59c82"
+    },
+    {
+      "tag": "v0.5.0",
+      "flavor": "daily",
+      "token": "0x8c6de7d9"
+    },
+    {
+      "tag": "v0.5.0",
+      "flavor": "fpb",
+      "token": "0x15023c4d"
+    }
+  ]
+}
