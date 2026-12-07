@@ -87,8 +87,12 @@ codesign --force --timestamp --sign "$SHA" "$DMG"
 notarize "$DMG"
 xcrun stapler staple "$DMG" >/dev/null
 xcrun stapler validate "$DMG" >/dev/null
-spctl -a -t exec "$APP" 2>&1 | grep -q accepted || die "Gatekeeper rejects the app"
-spctl -a -t open --context context:primary-signature "$DMG" 2>&1 | grep -q accepted || die "Gatekeeper rejects the disk image"
+# Captured, then matched: `spctl | grep -q` under pipefail fails when grep
+# stops reading early and spctl dies writing its later lines (12-07).
+GK="$(spctl -a -vv -t exec "$APP" 2>&1)" || die "Gatekeeper rejects the app: $GK"
+case "$GK" in *"source=Notarized Developer ID"*) ;; *) die "the app isn't assessed as notarized: $GK";; esac
+GK="$(spctl -a -vv -t open --context context:primary-signature "$DMG" 2>&1)" || die "Gatekeeper rejects the disk image: $GK"
+case "$GK" in *"source=Notarized Developer ID"*) ;; *) die "the disk image isn't assessed as notarized: $GK";; esac
 (cd "$DIST" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
 echo "    $(cat "$DMG.sha256")"
 
