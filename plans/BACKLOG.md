@@ -3,11 +3,27 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
-## A Music setting: how the dashboard shows a song (2026-12-07) -- planned, after the dongle clock
+## A Music setting: how the dashboard shows a song (2026-12-07) -- BUILT on `music-setting`, host-tested, codex READY; not yet on a board
 
 Elapsed, Remaining, Title only or Off, on a Music row in Bootloader's place
 (Bootloader moves into Diagnostics), with `Fn`+`M` to cycle it:
-[`MUSIC-DISPLAY-PLAN.md`](MUSIC-DISPLAY-PLAN.md).
+[`MUSIC-DISPLAY-PLAN.md`](MUSIC-DISPLAY-PLAN.md) (revision 3; the reviews and
+their dispositions in
+[`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md)).
+Owed: the board's list (black through Warren, white after the dongle clock's
+G2, on JD's word), JD's look at the 10px icon, and his call on regenerating
+the VIA keymap from the board.
+
+## The deep sleep's wake can release over a failed band clear (2026-12-07) -- noted by codex, from before the Music setting; not fixed
+
+`lcd_clear_rect()` drops a failed window command, `draw_clock()` clears its
+repaint flag anyway, and the bus is idle, so a wake's backlight hold can
+release in that pass with the old band still up; the next pump sees the
+latched loss and repairs it. A latched `gq_retry_clock` alone likewise
+doesn't hold the release once the queue drains. Seen only in codex's
+in-memory trace (the Music plan's third verify); rare, brief, self-repairing.
+Fix if it is ever seen: hold the release on a latched loss or a pending
+`gq_retry_clock`.
 
 ## The clock over the 2.4G dongle (2026-12-07) -- planned, for the next release with the Mac app
 
