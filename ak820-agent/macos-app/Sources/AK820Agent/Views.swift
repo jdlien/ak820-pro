@@ -79,6 +79,30 @@ struct NowPlayingRow: View {
     }
 }
 
+/// The app's icon drawn flat for the header: the dark tile and the bunny, with
+/// none of the glass edge highlight macOS 26 puts on the real icon, which at
+/// 44 pt reads as stray white pixels. bunny-white.pdf is the Icon Composer
+/// layer (a full 1024 artboard, the bunny in place), so it lands as it does
+/// in the icon.
+struct HeaderIcon: View {
+    private static let bunny: NSImage? = Bundle.main.url(forResource: "bunny-white", withExtension: "pdf").flatMap(NSImage.init(contentsOf:))
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack {
+                RoundedRectangle(cornerRadius: g.size.width * 0.225, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.19, green: 0.20, blue: 0.23), Color(red: 0.09, green: 0.10, blue: 0.11)],
+                                         startPoint: .top, endPoint: .bottom))
+                if let bunny = Self.bunny {
+                    Image(nsImage: bunny).resizable().interpolation(.high).scaledToFit()
+                } else {
+                    Image(nsImage: NSApp.applicationIconImage).resizable()
+                }
+            }
+        }
+    }
+}
+
 struct MainView: View {
     @ObservedObject var model: Model
 
@@ -130,9 +154,7 @@ struct MainView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 44, height: 44)
+            HeaderIcon().frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text("AK820 Agent").font(.headline)
                 Text(model.serviceText).font(.callout).foregroundStyle(.secondary)

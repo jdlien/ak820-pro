@@ -30,7 +30,7 @@ cp "$PKG/Info.plist" "$C/Info.plist"
 cp "$PKG/com.jdlien.ak820pro.app.agent.plist" "$C/Library/LaunchAgents/"
 cp "$REL/ak820-agent" "$REL/ak820" "$C/MacOS/"
 cp "$REL/nowplaying-mediaremote.dylib" "$C/Frameworks/"
-cp "$PKG/Assets.car" "$PKG/AK820Agent.icns" "$C/Resources/"
+cp "$PKG/Assets.car" "$PKG/AK820Agent.icns" "$PKG/bunny-white.pdf" "$C/Resources/"
 cp "$AGENT/firmware-releases.json" "$C/Resources/"
 # Sparkle: linked by swift build, embedded here; its MIT notice ships with it.
 SPARKLE="$(find "$APPSRC/.build/artifacts" -type d -name Sparkle.framework -path '*macos*' | head -1)"

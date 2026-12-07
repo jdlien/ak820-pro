@@ -42,6 +42,12 @@ xcrun actool "$ICON" \
 [ -f "$TMP/Assets.car" ] || { echo "actool produced no Assets.car" >&2; exit 1; }
 cp "$TMP/Assets.car" "$OUT/Assets.car"
 
+echo "==> the window's flat header icon: $OUT/bunny-white.pdf"
+# The window draws its own flat tile behind this: at 44 pt the system's glass
+# edge highlight on AppIcon reads as stray white pixels (12-07).
+command -v rsvg-convert >/dev/null || { echo "rsvg-convert (librsvg) is required" >&2; exit 1; }
+rsvg-convert -f pdf -o "$OUT/bunny-white.pdf" "$APP/icons/bunny-white.svg"
+
 echo "==> $ICON -> $OUT/AK820Agent.icns (Icon Composer's render, on the old grid)"
 # The tile at 824 px, as macOS draws the default appearance, then on a 1024
 # canvas with the soft shadow icons before macOS 26 carry themselves.
