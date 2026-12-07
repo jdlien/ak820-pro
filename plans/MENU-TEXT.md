@@ -65,7 +65,7 @@ Indicators         ▶
 Clock            24h
 Battery      Percent
 Profiles      Gaming
-Bootloader         ▶
+Music        Elapsed
 Font       10px bold
 Reset settings     ▶
 Diagnostics        ▶
@@ -76,11 +76,12 @@ Exit
 - Each row starts with its icon, its label at the third cell: Lighting the
   bulb, Screen a desktop, Connection the Bluetooth rune, Power the bolt,
   Indicators the sun, Clock a clock, Battery a vertical battery, Profiles a
-  folder, Diagnostics a chip, Bootloader a desktop with a download arrow,
+  folder, Music a pair of notes (12-07, plans/MUSIC-DISPLAY-PLAN.md), Diagnostics a chip,
   Font a large A and a small one (10-28), Reset settings the anticlockwise
   circle arrow `↺` (10-27), Help `?`, Exit `×`. A heading carries its
   section's icon; the top level's, the wrench.
-- Fourteen rows (10-28: Font added, About moved into Diagnostics as System
+- Fourteen rows (12-07: Music in Bootloader's place, Bootloader moved into
+  Diagnostics; 10-28: Font added, About moved into Diagnostics as System
   info): eight a screen in 8px, page one ending at Profiles, the rest on page
   two; seven a screen in 10px, two pages. Before 10-28, fourteen with About
   and no Font; before 10-27, thirteen; before P5, twelve.
@@ -119,15 +120,48 @@ The options are named as `Fn`+`C` names them (P4, 10-25), and the top
 level's value is the option's name: `24h:ss`, `24h`, `12h:ss`, `12h`,
 `Date`, `Off`.
 
+### Music (12-07; on the top level; title: `Music`)
+
+How the dashboard shows a song (plans/MUSIC-DISPLAY-PLAN.md). Each option
+shows what the clock's band will show while a track plays:
+
+```
+◀ Back
+■ Elapsed  2:34/3:45
+  Remaining    -1:11
+  Title only   13:45
+  Off
+```
+
+Title only's sample is the clock in its current format, hours and minutes
+only (`13:45`, `1:45` in 12 h, `Dec 7`), and nothing when the clock is Off.
+In 10px (15 columns):
+
+```
+◀ Back
+■ Elapsed   2:34
+  Remain   -1:11
+  Title    13:45
+  Off
+```
+
+The top level's value is the option's name, `Elapsed`, `Remaining`, `Title
+only`, `Off`; in 10px `Elapsed`, `Remain`, `Title`, `Off`. `Fn`+`M` cycles
+them and names the new one in the status band: `Music time`, `Music left`,
+`Music title`, `Music off`.
+
 ### Diagnostics (title: `Diagnostics`)
 
 ```
 ◀ Back
 System info        ▶
+Bootloader         ▶
 Health page        ▶
 Reset counters     ▶
 ```
 
+Bootloader moved here from the top level on 12-07, Music taking its place
+(its row has no icon here, as the page's other rows; its page is unchanged).
 System info is About's page, moved here on 10-28 (the title `System info`,
 Diagnostics' icon). Health page opens the existing Fn+D page (its own text,
 `graphics/display.c`). The Camera page was removed on 10-28. Dev builds add
@@ -264,43 +298,18 @@ Click: back
 
 ```
 ◀ Back
-Using the menu     ▶
-Customizing        ▶
 Shortcuts          ▶
 More info          ▶
 ```
 
 (More info, P1d: the credits and the QR code, at the end of this file.)
 
-Pro tips was dropped on 11-10, and Shortcuts' slider line with it, which brings
-Shortcuts to two screens in both faces. The firmware for it is the branch
-`help-trim` (`067cb8a3f0`, one commit on `row-isr`'s `6683c18134`), not yet
-merged; its daily (token `0xd15fe684`) is on white since 15:55 11-10.
-
-#### Using the menu
-
-```
-Turn: move
-Click: choose, save
-Hold: back, cancel
-Fn+click: close
-
-Auto-closes after
-60 seconds idle.
-```
-
-#### Customizing
-
-```
-Remap keys & knob at
-usevia.app over USB
-
-Load via.json from
-the repo: Settings,
-Show Design tab,
-Load Draft
-Definition.
-```
+"Using the menu" and "Customizing" were dropped on 12-07 (JD: to reach the
+first you already have to know how to use the menu, and the people who flash
+this firmware don't need the second); the README and More info's QR code
+cover both, and their menu nodes went to Music. Pro tips was dropped on
+11-10, and Shortcuts' slider line with it. Shortcuts is two screens in both
+faces.
 
 #### Shortcuts
 
@@ -314,6 +323,7 @@ Fn+X      lights
 Fn+\      effect
 Fn+B      power mode
 Fn+C      clock
+Fn+M      music
 Fn+PgUp/Dn screen
 Fn+Esc    bootloader
 ```
@@ -322,38 +332,9 @@ JD: There's a chance we may remove some of these since, for rarely-used shortcut
 
 ### Help in Large (15 columns)
 
-The same topics wrapped for the Large face (Terminus Bold 8x16: 15 columns,
-7 rows; plans/MENU-8X16-PLAN.md), the mock-up's text. The generator reads
-each block under its "#### Large: <title>" heading. Small keeps the blocks
-above.
-
-#### Large: Menu basics
-
-```
-Turn: move
-Click: choose
-Hold: back
-Fn+click: close
-
-Closes after 60
-seconds idle.
-```
-
-#### Large: Customizing
-
-```
-Remap keys and
-the knob at
-usevia.app over
-USB.
-
-Load via.json
-from the repo:
-Settings, Show
-Design tab,
-Load Draft
-Definition.
-```
+Shortcuts wrapped for the Large face (Terminus Bold 8x16: 15 columns, 7
+rows; plans/MENU-8X16-PLAN.md), the mock-up's text. The generator reads the
+block under its "#### Large: <title>" heading. Small keeps the block above.
 
 #### Large: Shortcuts
 
@@ -367,6 +348,7 @@ Fn+X    lights
 Fn+\    effect
 Fn+B    power
 Fn+C    clock
+Fn+M    music
 Fn+PgUp/Dn
         screen
 Fn+Esc

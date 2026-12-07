@@ -9,7 +9,7 @@ gate (plans/CONFIG-MENU-P1-DESIGN.md, "Tests (P1a)").
    counters' two pages, and a cancel.
 2. One measured interval (sub 10 armed): open; moves down and up with wraps;
    Power and Clock committed to another value and back (the board keeps its
-   own settings at the end); Help's four topics paged; Diagnostics' System
+   own settings at the end); Help's Shortcuts and More info paged; Diagnostics' System
    info, and Health handed off and back (Camera too, until the camera page
    was removed on 10-28); a choice cancelled; the hint; the close.
 3. Every step: the expected screen id (16 + the node) and cursor, pixels_done
@@ -17,6 +17,10 @@ gate (plans/CONFIG-MENU-P1-DESIGN.md, "Tests (P1a)").
    (b), 10-24: menu painting passes of ~16-17 ms accepted; those over 15 are
    counted and printed, not failed), none
    of 340 ms (aliased).
+4. 12-07: a step whose owner, screen or cursor isn't the one expected stops
+   the walk before its next click (codex, the Music plan's review, P1 2): a
+   click on the wrong row could open Bootloader's question, and the next one
+   confirm it.
 Never enumerates HID on Windows."""
 import argparse
 import json
@@ -34,7 +38,8 @@ from menu_s1_gate import decode_meas  # noqa: E402
 
 # menu.c's nodes: sub 5 byte 14 is 16 + the node showing.
 TOP, POWER, CLOCK, DIAG, HELP, ABOUT, EXIT = 1, 2, 3, 4, 5, 6, 7
-RESET, TOPIC0 = 10, 11
+MORE, RESET = 9, 10
+SHORTCUTS = 13   # 12-07: Help's one topic, its node kept (11 and 12 are Music's since)
 LIGHT, SCREEN, EFFECT, BRIGHT, HUE = 24, 25, 26, 27, 28   # P1b's nodes
 IND, CONN, LOCKS, CHGL = 35, 36, 37, 38                   # P2a's
 CONNINFO, PAIRING = 39, 44                                 # P3's (Pair a device: the current slot's)
@@ -47,16 +52,23 @@ S_IDLE, S_LINKING, S_PAIRING, S_CONNECTED, S_REJECTED = range(5)
 PF_WAITING, PF_RETRYING, PF_CONFIRMED, PF_SEL_LOST = 1, 2, 4, 8
 P_START, P_OPEN, P_DONE, P_ENDED, P_FAILED, P_UNSURE = range(6)
 LINK = lambda slot, st: L_BT | slot << 2 | st << 4  # noqa: E731
-# The top level since 10-28: Lighting, Screen, Connection, Power, Indicators,
-# Clock, Battery, Profiles, Bootloader, Font, Reset settings, Diagnostics,
-# Help, Exit. About is Diagnostics' System info, its first row after Back.
-R_CONN, R_POWER, R_IND, R_CLOCK, R_BATT, R_PROF, R_BOOT, R_FONT, R_DEFS, R_DIAG, R_HELP, R_EXIT = (
+# The top level since 12-07: Lighting, Screen, Connection, Power, Indicators,
+# Clock, Battery, Profiles, Music, Font, Reset settings, Diagnostics, Help,
+# Exit (Bootloader's row Music's, plans/MUSIC-DISPLAY-PLAN.md). Diagnostics'
+# rows after Back: System info (About), Bootloader (12-07), Health page,
+# Reset counters, and on dev builds the Floor probe.
+R_CONN, R_POWER, R_IND, R_CLOCK, R_BATT, R_PROF, R_MUSIC, R_FONT, R_DEFS, R_DIAG, R_HELP, R_EXIT = (
     2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+D_SYSINFO, D_BOOT, D_HEALTH, D_RESET, D_PROBE = 1, 2, 3, 4, 5
 DEFAULTS = 58   # 10-27: Reset settings' confirm (menu.c's N_DEFAULTS)
 SCR = lambda n: 16 + n  # noqa: E731
 SETTLE_S = 1.0
 
 log, fails = [], []
+
+
+class WalkStopped(Exception):
+    """A step landed somewhere other than expected: no more clicks."""
 slow, seen = [], set()   # HC_ACCT's passes of >= 15 ms, with their scopes
 meas_on = {"on": False, "over": 0}   # in the measured interval: each step's over-15 count
 
@@ -99,6 +111,8 @@ def step(h, sub, args, what, screen=None, cursor=None, owner="menu"):
         check(s["screen"] == screen, f"{what}: screen {s['screen']}, not {screen}")
     if cursor is not None:
         check(s["cursor"] == cursor, f"{what}: cursor {s['cursor']}, not {cursor}")
+    if s["owner"] != owner or (screen is not None and s["screen"] != screen) or (cursor is not None and s["cursor"] != cursor):
+        raise WalkStopped(f"{what}: not where the walk expected; stopped before another click")
     check(ms <= SETTLE_S * 1000 or sub == 3 or owner == "dash", f"{what}: settled in {ms:.0f} ms")
     check(s["invariant_fail"] & ~0x20 == 0, f"{what}: invariant_fail {s['invariant_fail']:#x}")
     return s
@@ -237,12 +251,12 @@ def main():
         step(h, 11, b"", "open (reset pass)", SCR(TOP), 0)
         turn(h, R_DIAG, "to Diagnostics", SCR(TOP), R_DIAG)
         click(h, "Diagnostics", SCR(DIAG), 1)
-        turn(h, 2, "to Reset counters", SCR(DIAG), 3)
+        turn(h, D_RESET - D_SYSINFO, "to Reset counters", SCR(DIAG), D_RESET)
         click(h, "Reset counters", SCR(RESET), 0)
         click(h, "reset", SCR(RESET), 1)
-        click(h, "back to Diagnostics", SCR(DIAG), 3)
+        click(h, "back to Diagnostics", SCR(DIAG), D_RESET)
         click(h, "Reset counters again", SCR(RESET), 0)
-        hold(h, "cancel it", SCR(DIAG), 3)
+        hold(h, "cancel it", SCR(DIAG), D_RESET)
         step(h, 11, b"", "close (reset pass)", owner="dash")
         time.sleep(1.5)   # the restore
 
@@ -313,16 +327,16 @@ def main():
             turn(h, 1, f"Profiles row {(c0 + k) % rows}", SCR(PROFILES), (c0 + k) % rows)
         hold(h, "Profiles back", SCR(TOP), R_PROF)
 
-        # Help: each topic, paged to its end and back.
+        # Help (12-07): Shortcuts and More info, each paged to its end and back.
         turn(h, R_HELP - R_PROF, "to Help", SCR(TOP), R_HELP)
         click(h, "Help", SCR(HELP), 1)
-        for t in range(4):
-            if t:
-                turn(h, 1, f"to topic {t}", SCR(HELP), 1 + t)
-            click(h, f"topic {t}", SCR(TOPIC0 + t), 0)
-            turn(h, 1, f"topic {t} page 2", SCR(TOPIC0 + t))
-            turn(h, -1, f"topic {t} page 1", SCR(TOPIC0 + t), 0)
-            click(h, f"topic {t} back", SCR(HELP), 1 + t)
+        for row, node, name in ((1, SHORTCUTS, "Shortcuts"), (2, MORE, "More info")):
+            if row > 1:
+                turn(h, 1, f"to {name}", SCR(HELP), row)
+            click(h, name, SCR(node), 0)
+            turn(h, 1, f"{name} page 2", SCR(node))
+            turn(h, -1, f"{name} page 1", SCR(node), 0)
+            click(h, f"{name} back", SCR(HELP), row)
         hold(h, "Help back", SCR(TOP), R_HELP)
 
         # Diagnostics: System info (About), and Health handed off and back.
@@ -330,9 +344,9 @@ def main():
         click(h, "Diagnostics", SCR(DIAG), 1)
         click(h, "System info", SCR(ABOUT), 0)
         click(h, "System info back", SCR(DIAG), 1)
-        turn(h, 1, "to Health", SCR(DIAG), 2)
+        turn(h, D_HEALTH - D_SYSINFO, "to Health", SCR(DIAG), D_HEALTH)
         click(h, "Health page", owner="debug")
-        click(h, "back from Health", SCR(DIAG), 2, owner="menu")
+        click(h, "back from Health", SCR(DIAG), D_HEALTH, owner="menu")
         hold(h, "Diagnostics back", SCR(TOP), R_DIAG)
 
         # 10-27: Reset settings' question, and a hold cancelling it (nothing reset).
@@ -401,6 +415,9 @@ def main():
         check(not meas["aliased"], "a pass of 340 ms or more in the interval")
         check(meas["pass_max_us"] <= 17000, f"the longest pass {meas['pass_max_us']} us")   # JD's (b)
         to_dash(h)
+    except WalkStopped as e:
+        check(False, str(e))
+        print("the menu may still be open on the board: it closes itself after 60 s idle", flush=True)
     finally:
         try:
             xfer(h, 16, bytes([0xFF, 0]))   # never leave the stand-in set

@@ -98,6 +98,7 @@ ICONS = [
     ("I_RESET", 0x21BA, 1),        # Reset settings (JD, 10-27: "circular arrow like fontawesome's arrow-rotate-left"),
                                    # the anticlockwise open circle arrow, 5 x 6 px
     ("I_FONT", 0x1F524, 2),        # Font (10-28): a large A and a small one, drawn (DRAWN)
+    ("I_MUSIC", 0xF001, 2),        # Music (12-07, plans/MUSIC-DISPLAY-PLAN.md): nf-fa-music, a pair of notes
 ]
 
 # Icons drawn by hand for this face, in place of the BDF's glyph: CH rows of

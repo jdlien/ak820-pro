@@ -41,6 +41,7 @@ mkdir -p "$kbee"
 cp -R "$here/stubs/." "$kbee/"
 cp -R "$here/stubs_kbee/." "$kbee/"
 cp "$kb/kb_eeconfig.c" "$kb/kb_eeconfig.h" "$kb/indicators.h" "$kb/indicator_levels.h" "$kbee/"
+cp "$kb/graphics/playback.h" "$kbee/graphics/"   # 12-07: PLAYBACK_MUSIC_MODES, pure
 "$cc" -std=c11 -O1 -Wall -Wextra -Wno-unused-parameter -I"$kbee" -o "$kbee/kbee" "$here/kbee.c" "$kbee/kb_eeconfig.c"
 "$kbee/kbee" || fail=1
 

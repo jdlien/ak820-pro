@@ -11,6 +11,7 @@
 #include "menu_edit.h"
 #include "menu_env.h"
 #include "profiles.h"
+#include "../kb_eeconfig.h"   /* 12-07: the clock byte's packing */
 
 void prof_test_reset(void);   /* profiles.c, MENU_HOST_TEST only: the reboot */
 
@@ -53,7 +54,7 @@ bool        env_settings_pending(void) { return fk_pending; }
 
 /* The live settings, and the setters' calls in order. */
 static env_rgb_t fk_rgb = {2, 240, 215, 86, 127, 1, 0xFF};
-static uint8_t   fk_lcd = 52, fk_ind[2] = {30, 60}, fk_clock = 4, fk_power = 1;
+static uint8_t   fk_lcd = 52, fk_ind[2] = {30, 60}, fk_clock = 4, fk_power = 1, fk_music = 0;
 static uint8_t   fk_view = 1;   /* the battery readout, BATT_VIEW_* */
 static char      calls[256];
 static void      call(const char *s) { strncat(calls, s, sizeof calls - strlen(calls) - 1); }
@@ -74,6 +75,8 @@ uint8_t env_ind_level(uint8_t w) { return fk_ind[w]; }
 void    env_ind_set(uint8_t w, uint8_t l, bool save) { fk_ind[w] = l; (void)save; call("I"); }
 uint8_t env_clock_mode(void) { return fk_clock; }
 void    env_clock_set(uint8_t m) { fk_clock = m; call("C"); }
+uint8_t env_music_mode(void) { return fk_music; }
+void    env_music_set(uint8_t m) { fk_music = m; call("U"); }   /* 12-07: the Music setting */
 uint8_t env_batt_view(void) { return fk_view; }
 void    env_batt_view_set(uint8_t v) { fk_view = v; call("B"); }
 uint8_t env_power_mode(void) { return fk_power; }
@@ -120,7 +123,7 @@ static void reset(void) {
     fk_recovering = false;
     fk_pending = false; fk_touches = 0;
     fk_rgb = (env_rgb_t){2, 240, 215, 86, 127, 1, 0xFF};
-    fk_lcd = 52; fk_ind[0] = 30; fk_ind[1] = 60; fk_clock = 4; fk_power = 1; fk_view = 1;
+    fk_lcd = 52; fk_ind[0] = 30; fk_ind[1] = 60; fk_clock = 4; fk_power = 1; fk_view = 1; fk_music = 0;
     fk_font = ENV_FONT_LARGE; fk_font_sets = 0;
     calls[0] = '\0';
     memset(fk_external, 0, sizeof fk_external);
@@ -319,21 +322,21 @@ static void test_delete_and_load(void) {
     fk_rgb.enable = 0; fk_rgb.h = 5; fk_lcd = 90; fk_clock = 0; fk_view = 1; fk_power = 3;
     calls[0] = '\0';
     CHECK(prof_load(2) == PROF_OK);
-    CHECK(strcmp(calls, "eMHSELIICBF") == 0 && fk_rgb.enable == 1 && fk_rgb.h == 200 && fk_lcd == 10 && fk_clock == 1 &&
+    CHECK(strcmp(calls, "eMHSELIICUBF") == 0 && fk_rgb.enable == 1 && fk_rgb.h == 200 && fk_lcd == 10 && fk_clock == 1 &&
           fk_view == 3 && fk_power == 3 && prof_active() == 2);
     /* A record saved off stays off: the enable last, saved, at its value. */
     fk_rgb.enable = 0;
     CHECK(prof_save(3, NULL) == PROF_OK);
     fk_rgb.enable = 1;
     calls[0] = '\0';
-    CHECK(prof_load(3) == PROF_OK && fk_rgb.enable == 0 && strcmp(calls, "eMHSDLIICBF") == 0);
+    CHECK(prof_load(3) == PROF_OK && fk_rgb.enable == 0 && strcmp(calls, "eMHSDLIICUBF") == 0);
     /* An effect id this build lacks (Breathing, 3): skipped, the rest loads. */
     uint8_t *rec = &ee[PROF_BASE + PROF_REC_OFF(2)];
     rec[PR_EFFECT] = 3;
     rec[PR_CRC]    = prof_crc8(&rec[PR_FIELDS], PR_CRC - PR_FIELDS);
     fk_rgb.mode = 1; fk_rgb.h = 0;
     calls[0] = '\0';
-    CHECK(prof_load(2) == PROF_OK_EFFECT_SKIPPED && fk_rgb.mode == 1 && fk_rgb.h == 200 && strcmp(calls, "eHSELIICBF") == 0);
+    CHECK(prof_load(2) == PROF_OK_EFFECT_SKIPPED && fk_rgb.mode == 1 && fk_rgb.h == 200 && strcmp(calls, "eHSELIICUBF") == 0);
     /* Id 4 is mode 3 in this build. Id 0 is never assigned: QMK clamps mode 0
      * to 1, so a record holding it loads without its effect (codex). */
     rec[PR_EFFECT] = 4;
@@ -984,7 +987,7 @@ static void test_reset(void) {
     int ext = fk_external[ME_DOM_RGB];
     calls[0] = '\0';
     CHECK(prof_reset() == PROF_OK && nlog == 0);
-    CHECK(strcmp(calls, "eMHSELIICBFP") == 0 && fk_rgb.mode == 1 && fk_rgb.h == 36 && fk_rgb.s == 64 &&
+    CHECK(strcmp(calls, "eMHSELIICUBFP") == 0 && fk_rgb.mode == 1 && fk_rgb.h == 36 && fk_rgb.s == 64 &&
           fk_rgb.v == 191 && fk_rgb.speed == 102 && fk_rgb.enable == 1 && fk_lcd == 80 && fk_ind[0] == 5 &&
           fk_ind[1] == 5 && fk_clock == 0 && fk_view == 1 && fk_power == 1 && fk_external[ME_DOM_RGB] == ext + 1);
     /* With a profile a side and the last record: those go, the profiles stay. */
@@ -1095,7 +1098,7 @@ static void test_font(void) {
     fk_view = 1; fk_lcd = 0; fk_power = 3; calls[0] = '\0'; fk_font_sets = 0;
     int ext = fk_external[ME_DOM_FONT];
     CHECK(apply5(small) == PROF_OK && fk_view == 2 && fk_lcd == 52 && fk_power == 1 && fk_font == ENV_FONT_SMALL &&
-          fk_font_sets == 1 && strcmp(calls, "eMHSELIICBFP") == 0 && fk_external[ME_DOM_FONT] == ext + 1);
+          fk_font_sets == 1 && strcmp(calls, "eMHSELIICUBFP") == 0 && fk_external[ME_DOM_FONT] == ext + 1);
     CHECK(hid(4, 0, 0) && memcmp(&rpt[4], small, PROF_REC) == 0);   /* flash.sh's round trip */
     CHECK(apply5(reg) == PROF_OK && fk_view == 3 && fk_font == ENV_FONT_REGULAR && fk_font_sets == 2);
     CHECK(apply5(large) == PROF_OK && fk_font == ENV_FONT_LARGE && fk_font_sets == 3);
@@ -1154,6 +1157,83 @@ static void test_icon_only(void) {
     CHECK(hid(4, 0, 0) && memcmp(&rpt[4], live, PROF_REC) == 0);   /* flash.sh's round trip */
 }
 
+/* 12-07, the Music setting (plans/MUSIC-DISPLAY-PLAN.md): PR_CLOCK holds
+ * the clock in bits 0-2 and Music in bits 3-4 (kb_eeconfig.h's packing, the
+ * live block's too), bits 5-7 clear. Captured with the clock, compared for
+ * the `*` (the byte), range-checked, applied; a record from before has the
+ * bits clear and loads Elapsed; Reset settings puts Elapsed back. */
+static void test_music(void) {
+    /* The packing, both ways, every pair; the live block's clock + 1 too. */
+    for (uint8_t c = 0; c <= KB_CLOCK_MODES; c++)
+        for (uint8_t m = 0; m < KB_MUSIC_MODES; m++) {
+            uint8_t b = kb_clock_byte(c, m);
+            CHECK(kb_clock_byte_clock(b) == c && kb_clock_byte_music(b) == m && !(b & KB_CLOCK_BYTE_SPARE));
+        }
+    CHECK(kb_clock_byte(5, 0) == 5 && kb_clock_byte(0, 3) == 0x18 && kb_clock_byte(5, 2) == 0x15);
+    CHECK(kb_clock_byte_music(0) == 0 && kb_clock_byte_clock(0x18) == 0);   /* a zeroed byte: Elapsed */
+
+    reset();
+    uint8_t r[PROF_REC], q[PROF_REC], live[PROF_REC];
+    fk_clock = 1; fk_music = 2;   /* 12h:ss, Title only */
+    CHECK(prof_save(0, NULL) == PROF_OK && prof_slot(0, r) && r[PR_CLOCK] == (1 | 2 << 3) && prof_rec_valid(r));
+    CHECK(prof_active_rec(r) == 0 && !prof_differs(r));
+    fk_music = 3;
+    CHECK(prof_differs(r));   /* a Music change stars the profile */
+    fk_music = 2; fk_clock = 0;
+    CHECK(prof_differs(r));
+    fk_clock = 4; fk_music = 0; calls[0] = '\0';
+    CHECK(prof_load(0) == PROF_OK && fk_clock == 1 && fk_music == 2 && strstr(calls, "CU") != NULL);
+    /* Every clock with every Music value is valid; a spare bit or a clock of
+     * 6 or 7 isn't, whatever Music holds. */
+    for (uint8_t c = 0; c < 8; c++)
+        for (uint8_t m = 0; m < 4; m++) {
+            memcpy(q, r, PROF_REC);
+            q[PR_CLOCK] = kb_clock_byte(c, m);
+            recrc(q);
+            CHECK(prof_rec_valid(q) == (c < 6));
+        }
+    static const uint8_t bad[4] = {0x20, 0x40 | 1, 0x80 | 0x18, 0xFF};
+    for (int i = 0; i < 4; i++) {
+        memcpy(q, r, PROF_REC);
+        q[PR_CLOCK] = bad[i];
+        recrc(q);
+        CHECK(!prof_rec_valid(q));
+    }
+    /* A record saved before: the bits clear, Elapsed. */
+    uint8_t *e0 = &ee[PROF_BASE + PROF_REC_OFF(0)];
+    e0[PR_CLOCK] = 5;
+    recrc(e0);
+    fk_music = 3;
+    CHECK(prof_load(0) == PROF_OK && fk_clock == 5 && fk_music == 0);
+    /* flash.sh's live record (HC_PROFILES 4 and 5): Music in it, the round
+     * trip; a backup from before restores Elapsed. */
+    fk_clock = 3; fk_music = 1;
+    CHECK(hid(4, 0, 0) && rpt[31] == PROF_OK && rpt[4 + PR_CLOCK] == (3 | 1 << 3) && prof_rec_valid(&rpt[4]));
+    memcpy(live, &rpt[4], PROF_REC);
+    fk_clock = 0; fk_music = 3;
+    CHECK(apply5(live) == PROF_OK && fk_clock == 3 && fk_music == 1);
+    CHECK(hid(4, 0, 0) && memcmp(&rpt[4], live, PROF_REC) == 0);
+    live[PR_CLOCK] = 3;
+    recrc(live);
+    CHECK(apply5(live) == PROF_OK && fk_clock == 3 && fk_music == 0);
+    /* The Win/Mac switch's last record carries it. */
+    reset();
+    prof_switch(false); ticks(1);
+    fk_music = 1;
+    CHECK(prof_save(0, NULL) == PROF_OK);   /* Windows' */
+    prof_switch(true); ticks(3);
+    fk_music = 3;
+    CHECK(prof_save(1, NULL) == PROF_OK);   /* the Mac's */
+    prof_switch(false); ticks(3);
+    CHECK(fk_music == 1 && kb_clock_byte_music(B(PROF_REC_OFF(PROF_LAST) + PR_CLOCK)) == 3);
+    prof_switch(true); ticks(3);
+    CHECK(fk_music == 3);
+    /* Reset settings: Elapsed. */
+    fk_music = 2;
+    CHECK(prof_reset() == PROF_OK && fk_music == 0);
+    prof_test_reset();
+}
+
 int main(void) {
     test_codec();
     test_format_and_save();
@@ -1167,6 +1247,7 @@ int main(void) {
     test_switch_codex();
     test_font();
     test_icon_only();
+    test_music();
     if (fails) {
         printf("%d check(s) failed\n", fails);
         return 1;

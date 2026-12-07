@@ -44,7 +44,7 @@
 
 void prof_test_reset(void);
 
-typedef struct { uint8_t lcd, ind[2], clock, view, font; } kb_t;
+typedef struct { uint8_t lcd, ind[2], clock, view, font, music; } kb_t;   /* music: the clock's byte's bits 3-4 (12-07) */
 static uint8_t   ee[1024], d_ee[1024];
 static kb_t      kb, d_kb, c_kb;      /* RAM, the flash, wear leveling's cache of them */
 static env_rgb_t rgb, d_rgb, c_rgb;
@@ -100,7 +100,7 @@ static bool kb_write(const char *why) {
     c_kb = kb;
     snprintf(w, sizeof w, "kb_eeconfig line 0 (%s)", why);
     if (!line(w)) return false;
-    d_kb.lcd = kb.lcd; d_kb.ind[0] = kb.ind[0]; d_kb.ind[1] = kb.ind[1]; d_kb.clock = kb.clock;
+    d_kb.lcd = kb.lcd; d_kb.ind[0] = kb.ind[0]; d_kb.ind[1] = kb.ind[1]; d_kb.clock = kb.clock; d_kb.music = kb.music;
     snprintf(w, sizeof w, "kb_eeconfig line 1 (%s)", why);
     if (!line(w)) return false;
     d_kb.view = kb.view; d_kb.font = kb.font;
@@ -145,6 +145,8 @@ uint8_t env_ind_level(uint8_t w) { return kb.ind[w]; }
 void    env_ind_set(uint8_t w, uint8_t l, bool save) { if (save && kb.ind[w] != l) kb_dirty = true; kb.ind[w] = l; }
 uint8_t env_clock_mode(void) { return kb.clock; }
 void    env_clock_set(uint8_t m) { if (kb.clock != m) kb_dirty = true; kb.clock = m; }
+uint8_t env_music_mode(void) { return kb.music; }
+void    env_music_set(uint8_t m) { if (kb.music != m) kb_dirty = true; kb.music = m; }
 uint8_t env_batt_view(void) { return kb.view; }
 void    env_batt_view_set(uint8_t v) { if (kb.view != v) kb_dirty = true; kb.view = v; }
 uint8_t env_power_mode(void) { return power; }

@@ -40,6 +40,7 @@
 #include "../graphics/res/icons12_2bpp.h"      /* 10-28: Large's icons in four greys */
 #include "../graphics/batt_text.h"           /* P4: the previews as the dashboard composes them */
 #include "../graphics/power_bulb.h"          /* 10-27: the Power choice's bulbs */
+#include "../graphics/playback.h"            /* 12-07: the Music setting's values */
 #include "../indicator_levels.h"               /* P2a: the indicators' levels and tick */
 
 static int fails;
@@ -1033,7 +1034,7 @@ static void test_mono(void) {
           !strcmp(MT_I_DIAG, FONT_MONO_I_DIAG) && !strcmp(MT_I_HELP, FONT_MONO_I_HELP) &&
           !strcmp(MT_I_ABOUT, FONT_MONO_I_ABOUT) && !strcmp(MT_I_EXIT, FONT_MONO_I_EXIT));
     CHECK(!strcmp(MT_I_LIGHT, FONT_MONO_I_LIGHT) && !strcmp(MT_I_SCREEN, FONT_MONO_I_SCREEN) &&
-          !strcmp(MT_I_BOOT, FONT_MONO_I_BOOT));
+          !strcmp(MT_I_BOOT, FONT_MONO_I_BOOT) && !strcmp(MT_I_MUSIC, FONT_MONO_I_MUSIC));
 }
 
 static void test_op_end(void) {
@@ -1334,6 +1335,10 @@ uint8_t env_power_mode(void) { return fk_power; }
 void    env_power_set(uint8_t m) { fk_power = m; fk_power_writes++; }
 uint8_t env_clock_mode(void) { return fk_clock; }
 void    env_clock_set(uint8_t m) { fk_clock = m; fk_clock_writes++; }
+static uint8_t fk_music;                     /* 12-07: the Music setting, PLAYBACK_MUSIC_* */
+static int     fk_music_writes;
+uint8_t env_music_mode(void) { return fk_music; }
+void    env_music_set(uint8_t m) { fk_music = m; fk_music_writes++; }
 void    env_health_reset(void) { fk_resets++; }
 /* The Clock's examples: the RTC's time, 13:45:01 on Oct 24, 2026. */
 static env_time_t fk_time    = {13, 45, 1, 24, 10, 2026};
@@ -1615,6 +1620,7 @@ static void fw_reset(void) {
     fake_reset();
     fk_font = ENV_FONT_SMALL;
     fk_font_writes = fk_refonts = 0;
+    fk_music = 0; fk_music_writes = 0;   /* 12-07 */
     ts_face = MT_SMALL;
     fk_prof_reset();
     po_init();
@@ -1886,7 +1892,8 @@ static int frames(const char *dir, int n) {
 static int text_slot_bad2(uint16_t y, const char *cells, uint16_t fg, bool cursor, uint16_t icon_fg);
 static int text_slot_bad(uint16_t y, const char *cells, uint16_t fg, bool cursor) {
     uint8_t c0 = (uint8_t)cells[0];
-    if (c0 == (uint8_t)FONT_MONO_I_FONT[0]) return text_slot_bad2(y, cells, fg, cursor, cursor ? 0xFFB8u : MENU_WHITE);   /* 10-28 */
+    if (c0 == (uint8_t)FONT_MONO_I_FONT[0] || c0 == (uint8_t)FONT_MONO_I_MUSIC[0])   /* 10-28; Music's 12-07 */
+        return text_slot_bad2(y, cells, fg, cursor, cursor ? 0xFFB8u : MENU_WHITE);
     return text_slot_bad2(y, cells, fg, cursor,
                           !strncmp(cells, FONT_MONO_CHECK_BOX, 2)                         ? 0x468Cu
                           : (c0 >= (uint8_t)FONT_MONO_I_POWER[0] && c0 <= (uint8_t)FONT_MONO_I_CONN[1]) ||
@@ -1917,7 +1924,7 @@ static int ts_icon12(const char *cells) {
         {FONT_MONO_I_ABOUT, ICON12_ABOUT}, {FONT_MONO_I_EXIT, ICON12_EXIT}, {FONT_MONO_I_LOAD, ICON12_LOAD},
         {FONT_MONO_I_SAVE, ICON12_SAVE}, {FONT_MONO_I_RENAME, ICON12_RENAME}, {FONT_MONO_I_DELETE, ICON12_DELETE},
         {FONT_MONO_CHECK_BOX, ICON12_SAVED}, {FONT_MONO_I_WAIT, ICON12_TRYING}, {FONT_MONO_I_FAIL, ICON12_FAILED},
-        {FONT_MONO_WRENCH, ICON12_MENU_TITLE}, {FONT_MONO_I_FONT, ICON12_FONT},
+        {FONT_MONO_WRENCH, ICON12_MENU_TITLE}, {FONT_MONO_I_FONT, ICON12_FONT}, {FONT_MONO_I_MUSIC, ICON12_MUSIC},
     };
     if (ts_face == MT_SMALL) return -1;
     for (size_t i = 0; i < sizeof m / sizeof m[0]; i++)
@@ -2026,16 +2033,17 @@ static uint8_t sub5_cursor(void) { op27(5, 0, 0); return rpt[15]; }
 /* The top level's rows (P4, JD 10-25: Battery under Clock, Diagnostics
  * under Bootloader on page two): their indices, and each row's cells with
  * the defaults' values. */
-enum { T_LIGHT = 0, T_SCREEN, T_CONN, T_POWER, T_IND, T_CLOCK, T_BATT, T_PROF, T_BOOT, T_FONT, T_DEFS, T_DIAG, T_HELP,
-       T_EXIT, T_ROWS };   /* 10-28: About in Diagnostics, as System info, its first row (D_SYSINFO) */
-enum { D_SYSINFO = 1, D_HEALTH, D_RESET, D_PROBE };   /* 10-28: the Camera page gone */   /* P5b: Profiles page one's last, Bootloader to page two; 10-27: Reset settings under it;
+enum { T_LIGHT = 0, T_SCREEN, T_CONN, T_POWER, T_IND, T_CLOCK, T_BATT, T_PROF, T_MUSIC, T_FONT, T_DEFS, T_DIAG, T_HELP,
+       T_EXIT, T_ROWS };   /* 10-28: About in Diagnostics, as System info, its first row (D_SYSINFO); 12-07: Music in
+                            * Bootloader's place, Bootloader in Diagnostics (D_BOOT) */
+enum { D_SYSINFO = 1, D_BOOT, D_HEALTH, D_RESET, D_PROBE };   /* 10-28: the Camera page gone; 12-07: Bootloader */   /* P5b: Profiles page one's last, Bootloader to page two; 10-27: Reset settings under it;
                                      * 10-28: Font under Bootloader */
 static const char *const top_rows_want[T_ROWS][2] = {
     {FONT_MONO_I_LIGHT " Lighting", FONT_MONO_TRI_R}, {FONT_MONO_I_SCREEN "Screen", "52%"},   /* 52 of 100 */
     {FONT_MONO_I_CONN "Connection", "BT 1"}, {FONT_MONO_I_POWER " Power", "Balanced"},   /* P3: the link */
     {FONT_MONO_I_IND "Indicators", FONT_MONO_TRI_R},  {FONT_MONO_I_CLOCK "Clock", "24h:ss"},
     {FONT_MONO_I_BATT " Battery", "Percent"}, {FONT_MONO_I_PROF " Profiles", "None"},
-    {FONT_MONO_I_BOOT "Bootloader", FONT_MONO_TRI_R}, {FONT_MONO_I_FONT "Font", "8px"},
+    {FONT_MONO_I_MUSIC "Music", "Elapsed"}, {FONT_MONO_I_FONT "Font", "8px"},
     {FONT_MONO_I_RESET " Reset settings", FONT_MONO_TRI_R},
     {FONT_MONO_I_DIAG " Diagnostics", FONT_MONO_TRI_R},
     {FONT_MONO_I_HELP "Help", FONT_MONO_TRI_R}, {FONT_MONO_I_EXIT " Exit", ""},
@@ -2122,15 +2130,16 @@ static void test_menu(void) {
     m_settle();
     CHECK(row_bad(T_POWER, cells2(FONT_MONO_I_POWER " Power", "Always on"), MENU_DIM) == 0);
 
-    /* Help: a topic pages by 8, clamped. Shortcuts has 11 lines: its top
-     * stops at 3. */
+    /* Help: a topic pages by 8, clamped. Shortcuts has 12 lines (12-07:
+     * Fn+M): its top stops at 4. Help's rows are Back, Shortcuts and More
+     * info (12-07: Using the menu and Customizing dropped). */
     for (int i = 0; i < 300; i++) fw_pass(5);   /* past the Saved flash */
     m_turn(T_HELP - T_CLOCK);   /* Help (page two's first row) */
     m_click();
     CHECK(sub5_screen() == 16 + 5 && sub5_cursor() == 1 && title_bad(FONT_MONO_I_HELP "Help") == 0);
-    CHECK(row_bad(1, cells2("Using the menu", FONT_MONO_TRI_R), MENU_LIT) == 0);
-    m_turn(2);   /* Shortcuts */
-    m_click();
+    CHECK(row_bad(1, cells2("Shortcuts", FONT_MONO_TRI_R), MENU_LIT) == 0 &&
+          row_bad(2, cells2("More info", FONT_MONO_TRI_R), MENU_DIM) == 0 && row_bad(3, "", 0) == 0);
+    m_click();   /* Shortcuts */
     CHECK(title_bad(FONT_MONO_I_HELP "Shortcuts") == 0 && sub5_cursor() == 0);
     CHECK(row_bad(0, "Fn+Q/W/E  BT slot", MENU_WHITE) == 0);
     CHECK(fb[20][125] == MENU_WHITE);   /* a scrollbar: the thumb at the top */
@@ -2144,14 +2153,14 @@ static void test_menu(void) {
     m_settle();
     m_turn(-1);
     m_turn(1);
-    CHECK(sub5_cursor() == 3 && row_bad(0, "Fn+Up/Dn  brightness", MENU_WHITE) == 0);
-    CHECK(row_bad(7, "Fn+Esc    bootloader", MENU_WHITE) == 0);
+    CHECK(sub5_cursor() == 4 && row_bad(0, "Fn+,/.    saturation", MENU_WHITE) == 0);
+    CHECK(row_bad(5, "Fn+M      music", MENU_WHITE) == 0 && row_bad(7, "Fn+Esc    bootloader", MENU_WHITE) == 0);
     m_turn(1);
-    CHECK(sub5_cursor() == 3);
+    CHECK(sub5_cursor() == 4);
     m_turn(-1);
     CHECK(sub5_cursor() == 0);
     m_click();   /* back to Help, Shortcuts' row */
-    CHECK(sub5_screen() == 16 + 5 && sub5_cursor() == 3 && row_bad(3, cells2("Shortcuts", FONT_MONO_TRI_R), MENU_LIT) == 0);
+    CHECK(sub5_screen() == 16 + 5 && sub5_cursor() == 1 && row_bad(1, cells2("Shortcuts", FONT_MONO_TRI_R), MENU_LIT) == 0);
     m_hold();    /* Back to the top: Help's row */
     CHECK(sub5_screen() == 16 + 1 && sub5_cursor() == T_HELP);
 
@@ -2301,21 +2310,17 @@ static void test_menu(void) {
     }
     m_click();
     m_hold();     /* from Diagnostics to the top, on its row */
-    /* Every Help topic paged to its end: 7, 8 and 11 lines (JD's text; Pro tips
-     * dropped 11-10), so its last top is 0, 0 and 3. */
+    /* Help's one topic paged to its end (12-07: Using the menu and
+     * Customizing dropped): Shortcuts' 12 lines, so its last top is 4. */
     m_turn(T_HELP - T_DIAG);   /* Help */
     m_click();
-    for (int t = 0; t < 3; t++) {
-        static const uint8_t last_top[3] = {0, 0, 3};
-        if (t) m_turn(1);
-        m_click();
-        m_turn(1);
-        CHECK(sub5_cursor() == last_top[t]);
-        m_turn(1);
-        CHECK(sub5_cursor() == last_top[t]);
-        m_click();
-        CHECK(sub5_cursor() == 1 + t);
-    }
+    m_click();   /* Shortcuts */
+    m_turn(1);
+    CHECK(sub5_cursor() == 4);
+    m_turn(1);
+    CHECK(sub5_cursor() == 4);
+    m_click();
+    CHECK(sub5_cursor() == 1);
     m_hold();
     CHECK(op27(11, 0, 0) == MI_OK && po_session() == SESSION_NONE);
 
@@ -2855,16 +2860,21 @@ static void test_p1b(void) {
     fw_pass(5);
 
     /* The bootloader item (JD, 10-24): a confirm page; a hold cancels; a
-     * click enters it (Fn+Esc's path), except on the battery's reserve. */
+     * click enters it (Fn+Esc's path), except on the battery's reserve.
+     * 12-07: in Diagnostics, after System info, without the top level's
+     * icon; its title takes Diagnostics' chip, as System info's. */
     fk_boots = 0; fk_reserve = false;
     m_open_top();
-    m_turn(T_BOOT);   /* P5b: page two's first row */
-    CHECK(sub5_cursor() == T_BOOT && row_bad(T_BOOT % 8, cells2(FONT_MONO_I_BOOT "Bootloader", FONT_MONO_TRI_R), MENU_LIT) == 0);
+    m_turn(T_DIAG);
     m_click();
-    CHECK(sub5_screen() == 16 + 34 && sub5_cursor() == 0 && title_bad(FONT_MONO_I_BOOT "Bootloader") == 0);
+    m_turn(D_BOOT - D_SYSINFO);
+    CHECK(sub5_screen() == 16 + 4 && sub5_cursor() == D_BOOT &&
+          row_bad(D_BOOT, cells2("Bootloader", FONT_MONO_TRI_R), MENU_LIT) == 0);
+    m_click();
+    CHECK(sub5_screen() == 16 + 34 && sub5_cursor() == 0 && title_bad(FONT_MONO_I_DIAG " Bootloader") == 0);
     CHECK(text_slot_bad(22, "For a firmware", MENU_WHITE, false) == 0 && text_slot_bad(86, "Hold: cancel", MENU_WHITE, false) == 0);
     m_hold();
-    CHECK(fk_boots == 0 && sub5_screen() == SC_TOP && sub5_cursor() == T_BOOT && title_bad("Cancelled") == 0);
+    CHECK(fk_boots == 0 && sub5_screen() == 16 + 4 && sub5_cursor() == D_BOOT && title_bad("Cancelled") == 0);
     m_click();
     m_click();
     CHECK(fk_boots == 1);
@@ -2880,7 +2890,7 @@ static void test_p1b(void) {
     m_click();   /* refused: the second page */
     CHECK(fk_boots == 2 && sub5_cursor() == 1 && text_slot_bad(22, "Plug in first:", MENU_WHITE, false) == 0);
     m_click();   /* back */
-    CHECK(sub5_screen() == SC_TOP && sub5_cursor() == T_BOOT && fk_boots == 2);
+    CHECK(sub5_screen() == 16 + 4 && sub5_cursor() == D_BOOT && fk_boots == 2);
     fk_reserve = false;
     CHECK(op27(11, 0, 0) == MI_OK && po_session() == SESSION_NONE);
 
@@ -3222,14 +3232,14 @@ static void test_menu_enable(void) {
     m_turn(T_DIAG);   /* Diagnostics */
     m_click();
     CHECK(sub5_screen() == 16 + 4 && sub5_cursor() == 1);
-    m_turn(1);
+    m_turn(D_HEALTH - D_SYSINFO);   /* 12-07: past Bootloader */
     m_click();
     CHECK(po_owner() == PANEL_DEBUG && po_session() == SESSION_OPEN);
     CHECK(op27(2, 0, 0) == MI_OK);
     CHECK(wait_terminal(rpt[6], 300) == MI_ST_DONE);
     for (int i = 0; i < 50 && po_owner() != PANEL_MENU; i++) fw_pass(5);
     m_settle();
-    CHECK(sub5_screen() == 16 + 4 && sub5_cursor() == 2);
+    CHECK(sub5_screen() == 16 + 4 && sub5_cursor() == D_HEALTH);
     knob(true);
     CHECK(po_session() == SESSION_NONE);
     /* After a menu session, sub 5 says so: no fixture cursor; and an opener
@@ -3354,7 +3364,7 @@ static void test_p3(void) {
     /* Its cursor is 0, whatever Reset counters' page was (codex). */
     m_turn(T_DIAG - T_CONN);
     m_click();
-    m_turn(2);
+    m_turn(D_RESET - D_SYSINFO);
     m_click();
     m_click();   /* reset: its second page */
     m_click();
@@ -3750,11 +3760,11 @@ static void test_p4(void) {
     for (int i = 0; i < 400; i++) fw_pass(5);
     m_settle();
 
-    /* Bootloader ends page one; Diagnostics opens page two (JD, 10-25). */
-    m_turn(T_BOOT - T_BATT);
-    CHECK(sub5_cursor() == T_BOOT);
-    top_frame_ok(T_BOOT);
-    m_turn(T_DIAG - T_BOOT);
+    /* Music (Bootloader's place until 12-07) on page two; then Diagnostics. */
+    m_turn(T_MUSIC - T_BATT);
+    CHECK(sub5_cursor() == T_MUSIC);
+    top_frame_ok(T_MUSIC);
+    m_turn(T_DIAG - T_MUSIC);
     CHECK(sub5_cursor() == T_DIAG);
     top_frame_ok(T_DIAG);
     m_click();
@@ -3805,6 +3815,7 @@ static int clock_tick(int sec) {
     mono_min_x      = 0xFFFFu;
     m_settle();
     CHECK(fk_time_reads == 1);
+    if (fk_time_reads != 1) printf("  clock_tick: %d reads at %02u:%02u:%02u\n", fk_time_reads, fk_time.hours, fk_time.minutes, fk_time.seconds);
     return mono_ops;
 }
 static void test_clock(void) {
@@ -4984,13 +4995,13 @@ static void test_defaults(void) {
 /* 10-28: the Large face (plans/MENU-8X16-PLAN.md): Terminus Bold 8x16, 15
  * columns and 7 rows, the mock-up's words and behaviours; the Font page both
  * ways; a host's restore with the menu open; the fixture left alone. */
-enum { SC_FONT = 16 + 61, SC_ABOUT = 16 + 6, SC_HELP = 16 + 5, SC_TOPIC0 = 16 + 11 };
+enum { SC_FONT = 16 + 61, SC_ABOUT = 16 + 6, SC_HELP = 16 + 5, SC_SHORTCUTS = 16 + 13 };   /* 12-07: Help's one topic, its node kept */
 static const char *const top_rows_l[T_ROWS][2] = {
     {FONT_MONO_I_LIGHT " Lighting", FONT_MONO_TRI_R}, {FONT_MONO_I_SCREEN "Screen", "52%"},
     {FONT_MONO_I_CONN "Link", "BT 1"}, {FONT_MONO_I_POWER " Power", ""},   /* the mode as its bulb */
     {FONT_MONO_I_IND "Indicators", FONT_MONO_TRI_R}, {FONT_MONO_I_CLOCK "Clock", "24h:ss"},
     {FONT_MONO_I_BATT " Battery", "%"}, {FONT_MONO_I_PROF " Profiles", FONT_MONO_TRI_R},
-    {FONT_MONO_I_BOOT "Bootloader", FONT_MONO_TRI_R}, {FONT_MONO_I_FONT "Font", "Bold"},   /* "10px bold"'s short */
+    {FONT_MONO_I_MUSIC "Music", "Elapsed"}, {FONT_MONO_I_FONT "Font", "Bold"},   /* "10px bold"'s short */
     {FONT_MONO_I_RESET " Defaults", FONT_MONO_TRI_R}, {FONT_MONO_I_DIAG " Diagnostics", FONT_MONO_TRI_R},
     {FONT_MONO_I_HELP "Help", FONT_MONO_TRI_R}, {FONT_MONO_I_EXIT " Exit", ""},
 };
@@ -5096,14 +5107,17 @@ static void test_large(void) {
     m_hold();
     m_unflash();
 
-    /* Help: Large's wrap, its first topic "Menu basics". */
+    /* Help: Large's wrap of its one topic, Shortcuts (12-07). */
     m_turn(T_HELP - T_CLOCK);
     m_click();
-    CHECK(sub5_screen() == SC_HELP && row_bad(1, cells2("Menu basics", FONT_MONO_TRI_R), MENU_LIT) == 0);
+    CHECK(sub5_screen() == SC_HELP && row_bad(1, cells2("Shortcuts", FONT_MONO_TRI_R), MENU_LIT) == 0 &&
+          row_bad(2, cells2("More info", FONT_MONO_TRI_R), MENU_DIM) == 0);
     m_click();
-    CHECK(sub5_screen() == SC_TOPIC0 && title_bad(FONT_MONO_I_HELP "Menu basics") == 0);
-    CHECK(row_bad(0, "Turn: move", MENU_WHITE) == 0 && row_bad(5, "Closes after 60", MENU_WHITE) == 0 &&
-          row_bad(6, "seconds idle.", MENU_WHITE) == 0);
+    CHECK(sub5_screen() == SC_SHORTCUTS && title_bad(FONT_MONO_I_HELP "Shortcuts") == 0);
+    CHECK(row_bad(0, "Fn+QWE  BT 1-3", MENU_WHITE) == 0 && row_bad(6, "Fn+\\    effect", MENU_WHITE) == 0);
+    m_turn(1);   /* the second page, from line 7 */
+    CHECK(row_bad(0, "Fn+B    power", MENU_WHITE) == 0 && row_bad(2, "Fn+M    music", MENU_WHITE) == 0 &&
+          row_bad(6, "    bootloader", MENU_WHITE) == 0);
     m_hold();
     m_hold();
 
@@ -5421,7 +5435,7 @@ static void test_font_preview(void) {
     CHECK(sub5_screen() == SC_TOP && sub5_cursor() == T_FONT && title_bad("Cancelled") == 0);
     m_unflash();
     CHECK(row_bad(T_FONT % 7, cells2(FONT_MONO_I_FONT "Font", "10px"), MENU_LIT) == 0 &&
-          row_bad(T_BOOT % 7, cells2(FONT_MONO_I_BOOT "Bootloader", FONT_MONO_TRI_R), MENU_DIM) == 0);
+          row_bad(T_MUSIC % 7, cells2(FONT_MONO_I_MUSIC "Music", "Elapsed"), MENU_DIM) == 0);
 
     /* A click saves, at once, no rest: Bold again. */
     m_click();
@@ -5486,17 +5500,16 @@ static void test_large_restore(void) {
     /* Help's Shortcuts, scrolled to its last page in Large: Small's from its top. */
     m_turn(T_HELP - T_EXIT);
     m_click();
-    m_turn(2);
-    m_click();
+    m_click();   /* Shortcuts, Help's first row (12-07) */
     m_turn(1);
     m_turn(1);
-    CHECK(sub5_screen() == SC_TOPIC0 + 2 && sub5_cursor() == 6);   /* 13 lines, the last page from 6 */
+    CHECK(sub5_screen() == SC_SHORTCUTS && sub5_cursor() == 7);   /* 14 lines (12-07: Fn+M), the last page from 7 */
     CHECK(live_apply(true) == PROF_OK && fk_font == ENV_FONT_SMALL);
     ts_face = MT_SMALL;
     m_tick_settle();
-    CHECK(sub5_screen() == SC_TOPIC0 + 2 && sub5_cursor() == 0 && row_bad(0, "Fn+Q/W/E  BT slot", MENU_WHITE) == 0);
+    CHECK(sub5_screen() == SC_SHORTCUTS && sub5_cursor() == 0 && row_bad(0, "Fn+Q/W/E  BT slot", MENU_WHITE) == 0);
     m_hold();
-    CHECK(sub5_screen() == SC_HELP && sub5_cursor() == 3);
+    CHECK(sub5_screen() == SC_HELP && sub5_cursor() == 1);
     m_hold();
 
     /* Mid-repaint: a move's paint cut short by the restore; the frame ends whole, in Large. */
@@ -5592,8 +5605,9 @@ static void test_probe(void) {
     m_settle();
     m_turn(T_DIAG);
     m_click();
-    CHECK(sub5_screen() == 16 + 4 && row_bad(4, cells2("Floor probe", FONT_MONO_TRI_R), MENU_DIM) == 0);
-    m_turn(3);
+    CHECK(sub5_screen() == 16 + 4 && row_bad(D_PROBE, cells2("Floor probe", FONT_MONO_TRI_R), MENU_DIM) == 0 &&
+          row_bad(D_BOOT, cells2("Bootloader", FONT_MONO_TRI_R), MENU_DIM) == 0);   /* 12-07: Bootloader after System info */
+    m_turn(D_PROBE - D_SYSINFO);
     m_click();
     CHECK(sub5_screen() == SC_PROBE && sub5_cursor() == 1 && title_bad(FONT_MONO_I_DIAG " Floor probe") == 0);
     CHECK(fk_pr_live && fk_pr_sets == 1 && fk_pr_r == 0 && fk_pr_g == 0 && fk_pr_b == 0);
@@ -5757,8 +5771,8 @@ static void more_face(uint8_t font, uint8_t face) {
     m_turn(T_HELP);
     m_click();
     CHECK(sub5_screen() == SC_HELP && sub5_cursor() == 1);
-    m_turn(3);   /* Help's last row */
-    CHECK(sub5_cursor() == 4 && row_bad(4, cells2("More info", FONT_MONO_TRI_R), MENU_LIT) == 0);
+    m_turn(1);   /* Help's last row (12-07: Shortcuts, More info) */
+    CHECK(sub5_cursor() == 2 && row_bad(2, cells2("More info", FONT_MONO_TRI_R), MENU_LIT) == 0);
     m_click();
     CHECK(sub5_screen() == SC_MORE && sub5_cursor() == 0 && title_bad(FONT_MONO_I_HELP "More info") == 0);
     CHECK(more_credits_bad() == 0);
@@ -5772,12 +5786,177 @@ static void more_face(uint8_t font, uint8_t face) {
     CHECK(sub5_cursor() == 0 && more_credits_bad() == 0);
     m_turn(1);
     m_click();   /* back, on its row */
-    CHECK(sub5_screen() == SC_HELP && sub5_cursor() == 4 && row_bad(4, cells2("More info", FONT_MONO_TRI_R), MENU_LIT) == 0);
+    CHECK(sub5_screen() == SC_HELP && sub5_cursor() == 2 && row_bad(2, cells2("More info", FONT_MONO_TRI_R), MENU_LIT) == 0);
     m_hold();
     CHECK(sub5_screen() == SC_TOP && sub5_cursor() == T_HELP);
     CHECK(fk_oob == oob && max_pass_bytes <= MB_PASS_BYTES && menu_max_lit <= 1 && menu_max_cursor <= 1);
     menu_watch = false;
 }
+/* --- 12-07, the Music setting (plans/MUSIC-DISPLAY-PLAN.md) -------------------
+ * The top level's row in Bootloader's place; its page: Back and the four, the
+ * saved one checked, each with what the clock's band shows in it; a click
+ * saves and returns; a hold cancels; Fn+M with the page open moves the check
+ * (the latch); Title only's sample follows the clock's format and its time,
+ * a jump whose minutes alias included; About's union bytes never show in it;
+ * a profile's summary reads the clock alone from a byte with Music's bits. In
+ * Small, then Large. */
+enum { SC_MUSIC = 16 + 11 };
+static int music_rows_bad(int cursor, int saved, const char *title_sample) {
+    const bool  w = ts_face != MT_SMALL;
+    const char *names[4]   = {"Elapsed", w ? "Remain" : "Remaining", w ? "Title" : "Title only", "Off"};
+    const char *samples[4] = {w ? "2:34" : "2:34/3:45", "-1:11", title_sample, ""};
+    int         bad        = row_bad(0, FONT_MONO_TRI_L " Back", cursor == 0 ? MENU_LIT : MENU_LEAVE);
+    for (int i = 0; i < 4; i++) {
+        char label[24];
+        snprintf(label, sizeof label, "%s%s", i == saved ? FONT_MONO_CHECK_BOX : "  ", names[i]);
+        int b = row_bad(1 + i, cells2(label, samples[i]), cursor == 1 + i ? MENU_LIT : MENU_DIM);
+        if (b) printf("  music_rows_bad: row %d (%s / %s): %d px\n", 1 + i, label, samples[i], b);
+        bad += b;
+    }
+    return bad + row_bad(5, "", 0);
+}
+static void music_face(uint8_t font, uint8_t face) {
+    static const char *const tops_s[4] = {"Elapsed", "Remaining", "Title only", "Off"};
+    static const char *const tops_l[4] = {"Elapsed", "Remain", "Title", "Off"};
+    const char *const       *tops      = face != MT_SMALL ? tops_l : tops_s;
+    const int                page      = face != MT_SMALL ? 7 : 8;
+    fw_reset();
+    fk_power = 1; fk_clock = 0; fk_lcd = 52;
+    fk_font  = font;
+    ts_face  = face;
+    fk_time    = (env_time_t){13, 45, 1, 24, 10, 2026};
+    fk_time_ok = true;
+    menu_watch = true; menu_max_lit = menu_max_cursor = 0; max_pass_bytes = 0;
+    const int oob = fk_oob;
+    CHECK(op27(11, 0, 0) == MI_OK);
+    m_settle();
+    m_turn(T_MUSIC);
+    CHECK(sub5_cursor() == T_MUSIC && row_bad(T_MUSIC % page, cells2(FONT_MONO_I_MUSIC "Music", "Elapsed"), MENU_LIT) == 0);
+    m_click();
+    CHECK(sub5_screen() == SC_MUSIC && sub5_cursor() == 1 && title_bad(FONT_MONO_I_MUSIC "Music") == 0);
+    CHECK(music_rows_bad(1, 0, "13:45") == 0);
+    /* Between the RTC's seconds nothing is read; a second without a new
+     * minute repaints nothing; a minute repaints Title only's sample, in
+     * Small its right half alone (l_first()). */
+    fk_time_reads = 0;
+    for (int i = 0; i < 200; i++) fw_pass(5);
+    CHECK(fk_time_reads == 0);
+    CHECK(clock_tick(1) == 0 && music_rows_bad(1, 0, "13:45") == 0);
+    /* A set to 13:45:58, the same minute: no signature moves, so a pass's
+     * menu_tick() takes its jump (on the board one runs every pass). */
+    fk_time.seconds = 58;
+    fk_tick++;
+    m_tick_settle();
+    CHECK(clock_tick(1) == 0 && music_rows_bad(1, 0, "13:45") == 0);
+    int n = clock_tick(1);   /* 13:46:00, an ordinary second */
+    CHECK(n > 0 && (face != MT_SMALL || mono_min_x >= 64) && music_rows_bad(1, 0, "13:46") == 0);
+    /* A set whose minutes alias the last's in 7 bits (13:46 + 128 min): the
+     * signature can't see it, so the pass's menu_tick() repaints the row
+     * whole (a jump), as the Clock page's examples. */
+    fk_time.hours   = 15;
+    fk_time.minutes = 54;
+    fk_tick++;
+    mono_ops = 0;
+    m_tick_settle();
+    CHECK(mono_ops > 0 && music_rows_bad(1, 0, "15:54") == 0);
+    /* The clock's format (Fn+C under the open page): 12 h without its AM/PM,
+     * the date, Off's nothing, and back. */
+    static const struct { uint8_t clock; const char *s; } fmts[] = {
+        {1, "3:54"}, {5, "3:54"}, {3, "Oct 24"}, {2, ""}, {4, "15:54"}, {0, "15:54"},
+    };
+    for (size_t k = 0; k < sizeof fmts / sizeof fmts[0]; k++) {
+        fk_clock = fmts[k].clock;
+        m_tick_settle();
+        CHECK(music_rows_bad(1, 0, fmts[k].s) == 0);
+    }
+    /* Unset: dashes, the date's own; Off still nothing; then set again. */
+    fk_time_ok = false;
+    (void)clock_tick(0);
+    CHECK(music_rows_bad(1, 0, "--:--") == 0);
+    fk_clock = 3;
+    m_tick_settle();
+    CHECK(music_rows_bad(1, 0, "--- --") == 0);
+    fk_clock = 2;
+    m_tick_settle();
+    CHECK(music_rows_bad(1, 0, "") == 0);
+    fk_clock   = 0;   /* latched by the pass's menu_tick(): until then Off reads no time */
+    fk_time_ok = true;
+    fk_tick++;
+    m_tick_settle();
+    CHECK(music_rows_bad(1, 0, "15:54") == 0);
+    /* Fn+M with the page open (the key's pair): the check moves, the cursor stays. */
+    fk_music = PLAYBACK_MUSIC_TITLE;
+    m_tick_settle();
+    CHECK(sub5_cursor() == 1 && music_rows_bad(1, 2, "15:54") == 0 && fk_music_writes == 0);
+    /* A hold cancels: nothing saved, back on its row. */
+    m_turn(1);
+    m_hold();
+    CHECK(sub5_screen() == SC_TOP && sub5_cursor() == T_MUSIC && fk_music == PLAYBACK_MUSIC_TITLE && fk_music_writes == 0 &&
+          title_bad("Cancelled") == 0);
+    m_unflash();
+    CHECK(row_bad(T_MUSIC % page, cells2(FONT_MONO_I_MUSIC "Music", tops[2]), MENU_LIT) == 0);
+    /* A click saves, at once, and the top level's value follows. Each value
+     * in turn, the page entered on the saved one. */
+    for (int v = 0; v < 4; v++) {
+        m_click();
+        CHECK(sub5_screen() == SC_MUSIC && sub5_cursor() == 1 + fk_music);
+        m_turn(v - (int)fk_music);
+        m_click();
+        CHECK(sub5_screen() == SC_TOP && sub5_cursor() == T_MUSIC && fk_music == v && title_bad("Saved") == 0 &&
+              row_bad(T_MUSIC % page, cells2(FONT_MONO_I_MUSIC "Music", tops[v]), MENU_LIT) == 0);
+        m_unflash();
+    }
+    CHECK(fk_music_writes == 4);
+    /* A change and the return before its first paint settles (codex, the
+     * plan's review, 5): the frame ends right. */
+    m_click();
+    CHECK(op27(1, -3, 0) == MI_OK && wait_terminal(rpt[6], 300) == MI_ST_DONE);
+    for (int i = 0; i < 2; i++) fw_pass(5);
+    CHECK(op27(2, 0, 0) == MI_OK && wait_terminal(rpt[6], 300) == MI_ST_DONE);
+    m_settle();
+    CHECK(fk_music == PLAYBACK_MUSIC_ELAPSED && row_bad(T_MUSIC % page, cells2(FONT_MONO_I_MUSIC "Music", tops[0]), MENU_LIT) == 0);
+    m_unflash();
+    /* About's snapshot, then Music within one RTC second: the page's own
+     * time, not About's bytes (the page-scoped union). */
+    m_turn(T_DIAG - T_MUSIC);
+    m_click();
+    m_click();   /* System info */
+    CHECK(title_bad(FONT_MONO_I_DIAG " System info") == 0);
+    m_hold();
+    m_hold();
+    m_turn(T_MUSIC - T_DIAG);
+    m_click();
+    CHECK(sub5_screen() == SC_MUSIC && music_rows_bad(1, 0, "15:54") == 0);
+    m_hold();
+    CHECK(op27(11, 0, 0) == MI_OK && po_session() == SESSION_NONE);
+    CHECK(fk_oob == oob && max_pass_bytes <= MB_PASS_BYTES && menu_max_lit <= 1 && menu_max_cursor <= 1);
+    menu_watch = false;
+}
+static void test_music(void) {
+    music_face(ENV_FONT_SMALL, MT_SMALL);
+    music_face(ENV_FONT_LARGE, MT_LARGE);
+    /* A profile saved with Music: its summary's clock is the byte's clock
+     * alone (24h:ss, not 0x08 % 6's Off; codex, the plan's review, 3). */
+    fw_reset();
+    fk_power = 1; fk_clock = 0; fk_lcd = fk_lcd_saved = 52;
+    fk_ind[0] = fk_ind[1] = 40;
+    fk_batt_view = BATT_VIEW_PERCENT;
+    fk_rgb = (env_rgb_t){3, 128, 255, 204, 128, 1, 0xFF};
+    fk_music = PLAYBACK_MUSIC_REMAINING;
+    CHECK(op27(11, 0, 0) == MI_OK);
+    m_settle();
+    m_turn(T_PROF);
+    m_click();
+    m_click();   /* Save new */
+    uint8_t rec[PROF_REC];
+    CHECK(prof_slot(0, rec) && rec[PR_CLOCK] == 0x08);
+    fk_prof_settle();
+    m_unflash();
+    m_click();   /* its page */
+    CHECK(sub5_screen() == SC_PSLOT && row_bad(7, FONT_MONO_I_SCREEN "52%   " FONT_MONO_I_CLOCK "24h:ss", MENU_WHITE) == 0);
+    CHECK(op27(11, 0, 0) == MI_OK && po_session() == SESSION_NONE);
+}
+
 static void test_more_info(void) {
     more_face(ENV_FONT_SMALL, MT_SMALL);
     more_face(ENV_FONT_LARGE, MT_LARGE);
@@ -5826,6 +6005,7 @@ int main(int argc, char **argv) {
     test_font_preview();
     test_probe();
     test_more_info();
+    test_music();
     if (fk_oob) printf("%d rectangle(s) off the panel\n", fk_oob);
     CHECK(fk_oob == 0);
     if (fails) {

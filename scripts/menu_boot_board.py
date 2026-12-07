@@ -1,5 +1,6 @@
 """The bootloader item on the board (plans/CONFIG-MENU-P1-DESIGN.md, "The
-bootloader item"): drives the menu by op 27 to Bootloader, sends the click
+bootloader item"): drives the menu by op 27 to Bootloader (in Diagnostics
+since 12-07), sends the click
 that enters it, and waits for the bootloader's 0C45:7140 by Windows' PnP list
 (never enumerating HID). Then `./flash.sh <artifact>` brings the board back
 (it takes an already-entered bootloader: the last backups, no jump).
@@ -14,7 +15,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 import menu_p1b_gates as g  # noqa: E402
 from menu_s0_session import mutate, open_device  # noqa: E402
 
-BOOT_PAGE, R_BOOT = 16 + 34, 8   # P5b: page two's first row
+BOOT_PAGE, DIAG_PAGE = 16 + 34, 16 + 4
+R_DIAG, D_SYSINFO, D_BOOT = 11, 1, 2   # 12-07: Bootloader in Diagnostics, after System info (plans/MUSIC-DISPLAY-PLAN.md)
 
 
 def in_bootloader():
@@ -29,7 +31,11 @@ def main():
     h = open_device()
     try:
         g.open_menu(h)
-        g.turn(h, R_BOOT)
+        g.turn(h, R_DIAG)
+        s = g.click(h)
+        if s["screen"] != DIAG_PAGE:
+            sys.exit(f"FAIL: not Diagnostics (screen {s['screen']})")
+        g.turn(h, D_BOOT - D_SYSINFO)
         s = g.click(h)
         if s["screen"] != BOOT_PAGE:
             sys.exit(f"FAIL: not the Bootloader page (screen {s['screen']})")

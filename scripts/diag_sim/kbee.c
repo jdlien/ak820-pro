@@ -5,7 +5,8 @@
  * stored, every boundary, for each field alone; a zero-filled block (QMK's
  * answer to an older version); the deferred, coalesced write; since 10-28
  * the menu's face in byte 9's bit 2, beside the readout; since 10-30 Icon
- * only, its bit 4. Built and run by run.sh. */
+ * only, its bit 4; since 12-07 the Music setting in byte 4's bits 3-4, beside
+ * the clock. Built and run by run.sh. */
 #include <stdio.h>
 #include <string.h>
 #include "quantum.h"
@@ -286,6 +287,77 @@ int main(void) {
                   "0x%02x, face %u: one write of 0x%02x, got %d 0x%02x", b, f, want, writes, stored[9]);
         }
     }
+    /* 12-07, the Music setting (plans/MUSIC-DISPLAY-PLAN.md): byte 4 is the
+     * clock + 1 in bits 0-2 (0 unset) and Music in bits 3-4; garbage as a
+     * whole with a spare bit (5-7) or a clock past 6: no clock, Elapsed. Every
+     * byte read; each setter from every byte writes the canonical byte, keeps
+     * the other field only from a valid byte, and writes nothing when the
+     * byte already is it (codex, the plan's review, 4); both orders; a
+     * reboot; the arguments out of range ignored. The other bytes kept. */
+    for (int b = 0; b < 256; b++) {
+        bool    garbage = (b & 0xE0) != 0 || (b & 7) > 6;
+        uint8_t clk_p1 = garbage ? 0u : (uint8_t)(b & 7), mus = garbage ? 0u : (uint8_t)((b >> 3) & 3);
+        uint8_t cm = 0xEE;
+        memcpy(stored, old9, sizeof old9);
+        stored[4] = (uint8_t)b;
+        boot();
+        bool have = kb_eeconfig_get_clock_mode(&cm);
+        CHECK(have == (clk_p1 != 0) && (!have || cm == clk_p1 - 1u) && kb_eeconfig_get_music_mode() == mus,
+              "byte 0x%02x: clock %d %u, music %u", b, have, cm, kb_eeconfig_get_music_mode());
+        for (uint8_t c = 0; c < 6; c++) {
+            memcpy(stored, old9, sizeof old9);
+            stored[4] = (uint8_t)b;
+            boot();
+            writes = 0;
+            kb_eeconfig_set_clock_mode(c);
+            uint8_t want = (uint8_t)((c + 1u) | (uint8_t)(mus << 3));
+            CHECK(kb_eeconfig_get_clock_mode(&cm) && cm == c && kb_eeconfig_get_music_mode() == mus, "0x%02x, clock %u", b, c);
+            settle();
+            CHECK(writes == (want != (uint8_t)b) && stored[4] == want && memcmp(stored, old9, 4) == 0 &&
+                      memcmp(stored + 5, old9 + 5, sizeof old9 - 5) == 0,
+                  "0x%02x, clock %u: 0x%02x in %d, got 0x%02x", b, c, want, writes, stored[4]);
+        }
+        for (uint8_t m = 0; m < 4; m++) {
+            memcpy(stored, old9, sizeof old9);
+            stored[4] = (uint8_t)b;
+            boot();
+            writes = 0;
+            kb_eeconfig_set_music_mode(m);
+            uint8_t want = (uint8_t)(clk_p1 | (uint8_t)(m << 3));
+            have = kb_eeconfig_get_clock_mode(&cm);
+            CHECK(kb_eeconfig_get_music_mode() == m && have == (clk_p1 != 0) && (!have || cm == clk_p1 - 1u),
+                  "0x%02x, music %u", b, m);
+            settle();
+            CHECK(writes == (want != (uint8_t)b) && stored[4] == want && memcmp(stored, old9, 4) == 0 &&
+                      memcmp(stored + 5, old9 + 5, sizeof old9 - 5) == 0,
+                  "0x%02x, music %u: 0x%02x in %d, got 0x%02x", b, m, want, writes, stored[4]);
+        }
+        /* Both orders from this byte land on one byte, which a reboot reads back. */
+        for (int first = 0; first < 2; first++) {
+            memcpy(stored, old9, sizeof old9);
+            stored[4] = (uint8_t)b;
+            boot();
+            if (first) { kb_eeconfig_set_music_mode(2); kb_eeconfig_set_clock_mode(5); }
+            else { kb_eeconfig_set_clock_mode(5); kb_eeconfig_set_music_mode(2); }
+            settle();
+            CHECK(stored[4] == (6u | 2u << 3), "0x%02x, order %d: 0x%02x", b, first, stored[4]);
+            boot();
+            CHECK(kb_eeconfig_get_clock_mode(&cm) && cm == 5 && kb_eeconfig_get_music_mode() == 2, "0x%02x, order %d, reboot", b,
+                  first);
+        }
+    }
+    memset(stored, 0, sizeof stored);
+    stored[4] = 0x0B;   /* the clock 2 (Off) + 1, Remaining */
+    boot();
+    writes = 0;
+    kb_eeconfig_set_clock_mode(6);
+    kb_eeconfig_set_clock_mode(0xFF);
+    kb_eeconfig_set_music_mode(4);
+    kb_eeconfig_set_music_mode(0xFF);
+    CHECK(!kb_eeconfig_write_pending(), "Music: out of range ignored");
+    settle();
+    CHECK(writes == 0 && stored[4] == 0x0B, "Music: out of range: nothing written, 0x%02x", stored[4]);
+
     /* The two named cases on their own. */
     memset(stored, 0, sizeof stored);
     stored[9] = 0xFE;
@@ -299,7 +371,7 @@ int main(void) {
     settle();
     CHECK(stored[9] == 0x00 && kb_eeconfig_get_font() == KB_FONT_LARGE, "Large over 0xFF: 0x%02x", stored[9]);
 
-    printf("%s kbee: the settings block's indicator and battery-readout bytes, the menu's face, Icon only\n",
+    printf("%s kbee: the settings block's indicator and battery-readout bytes, the menu's face, Icon only, the clock byte's Music\n",
            failures ? "FAIL" : "ok  ");
     return failures ? 1 : 0;
 }

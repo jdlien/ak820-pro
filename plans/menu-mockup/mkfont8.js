@@ -5,7 +5,7 @@ const fs = require("fs"), { parseBdf } = require("./bdf.js");
 const g = parseBdf(process.argv[2], 8, 16, 12);
 const coz = fs.readFileSync(__dirname + "/font6x14.hex", "utf8").trim();
 const cozRow = (i, r) => parseInt(coz.substr((i * 14 + r) * 2, 2), 16);
-const PAIRS = [0x88, 0x8a, 0x8d, 0x90, 0x92, 0x96, 0x98, 0x9a, 0x9c, 0x9e, 0xa0, 0xa4, 0xa6, 0xa9, 0xac];
+const PAIRS = [0x88, 0x8a, 0x8d, 0x90, 0x92, 0x96, 0x98, 0x9a, 0x9c, 0x9e, 0xa0, 0xa4, 0xa6, 0xa9, 0xac, 0xae];   /* 0xae: Music (12-07) */
 const ICONS = process.argv[4] === "--cozette-icons" ? {} : require("./icons16.js");   /* the icons redrawn for 8 x 16 */
 for (const [c, ic] of Object.entries(ICONS)) {
   const w = ic.art[0].length, pair = PAIRS.includes(+c);

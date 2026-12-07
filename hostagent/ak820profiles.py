@@ -92,13 +92,22 @@ BV_REG = 0x08                           # the third face (10-28): set Regular, T
 BV_FACE = BV_SMALL | BV_REG
 BV_ICON = 0x10                          # Icon only (10-30): bit 4, bits 0-1 clear
 VIEWS = {1: "percent", 2: "hours", 3: "both", 4: "icon only"}
-# What an older firmware refuses in the readout byte, newest first: the restore drops each in turn.
-LIVE_FALLBACKS = ((BV_ICON, "Icon only (a firmware from before it): the live settings sent again with Percent"),
-                  (BV_FACE, "the menu's face (a firmware from before the Font setting): "
-                            "the live settings sent again without it"))
-BLOCK_FALLBACKS = ((BV_ICON, "the profiles' Icon only (a firmware from before it): the profiles sent again with Percent"),
-                   (BV_FACE, "the profiles' font (a firmware from before profiles carried it): "
-                             "the profiles sent again without it"))
+PR_CLOCK, PR_BVIEW = 11, 12             # a record's clock byte and readout byte
+CK_CLOCK, CK_MUSIC = 0x07, 0x18         # the clock byte (12-07): the clock in bits 0-2, the Music setting in bits 3-4
+MUSICS = ["elapsed", "remaining", "title only", "off"]   # PLAYBACK_MUSIC_* (plans/MUSIC-DISPLAY-PLAN.md)
+# What an older firmware refuses, newest first, (the byte, its bits, what): the
+# restore drops each in turn. It refuses the whole record, the live one at its
+# apply, the block at its commit, so one record that carries them is enough.
+LIVE_FALLBACKS = ((PR_CLOCK, CK_MUSIC, "Music (a firmware from before it): the live settings sent again with Elapsed"),
+                  (PR_BVIEW, BV_ICON, "Icon only (a firmware from before it): the live settings sent again with Percent"),
+                  (PR_BVIEW, BV_FACE, "the menu's face (a firmware from before the Font setting): "
+                                      "the live settings sent again without it"))
+BLOCK_FALLBACKS = ((PR_CLOCK, CK_MUSIC, "the profiles' Music (a firmware from before it): the profiles sent again with "
+                                        "Elapsed"),
+                   (PR_BVIEW, BV_ICON, "the profiles' Icon only (a firmware from before it): the profiles sent again "
+                                       "with Percent"),
+                   (PR_BVIEW, BV_FACE, "the profiles' font (a firmware from before profiles carried it): "
+                                       "the profiles sent again without it"))
 STATUS = {0: "ok", 1: "bad request", 2: "no such restore (token)", 3: "busy (a deep sleep's recovery, or a restore)",
           4: "invalid", 5: "write failed", 6: "incomplete (a page missing)", 7: "unknown record format",
           8: "ok, the effect skipped (this build lacks it)"}
@@ -315,9 +324,21 @@ def bv_without(v, bits):
     return v & ~(bits & BV_FACE) & 0xFF
 
 
-def block_has(block, bits):
-    """Whether any record in the block has any of `bits` in its readout byte."""
-    return any(block[2 + s * REC] != 0 and block[2 + s * REC + 12] & bits for s in range(block_slots(block)))
+def field_without(at, v, bits):
+    """Byte `at` of a record with `bits` taken out: the readout byte's as
+    bv_without(); the clock byte's Music (12-07) as Elapsed, its clock kept."""
+    return bv_without(v, bits) if at == PR_BVIEW else v & ~bits & 0xFF
+
+
+def block_has(block, bits, at=PR_BVIEW):
+    """Whether any record in the block has any of `bits` in its byte `at`."""
+    return any(block[2 + s * REC] != 0 and block[2 + s * REC + at] & bits for s in range(block_slots(block)))
+
+
+def block_refusable(block):
+    """Whether an older firmware could refuse the block at its commit: a
+    record carrying any of BLOCK_FALLBACKS' bits."""
+    return any(block_has(block, bits, at) for at, bits, _ in BLOCK_FALLBACKS)
 
 
 def block_faces(block):
@@ -325,15 +346,15 @@ def block_faces(block):
     return block_has(block, BV_FACE)
 
 
-def block_without(block, bits):
-    """The block with `bits` taken out of every record's readout byte
-    (bv_without), each crc taken again: for a firmware from before them, which
-    refuses a record with them at the commit."""
+def block_without(block, bits, at=PR_BVIEW):
+    """The block with `bits` taken out of every record's byte `at`
+    (field_without), each crc taken again: for a firmware from before them,
+    which refuses a record with them at the commit."""
     b = bytearray(block)
     for s in range(block_slots(block)):
         o = 2 + s * REC
-        if b[o] != 0 and b[o + 12] & bits:
-            b[o + 12] = bv_without(b[o + 12], bits)
+        if b[o] != 0 and b[o + at] & bits:
+            b[o + at] = field_without(at, b[o + at], bits)
             b[o + 26] = crc8(b[o + 1:o + 26])
     return bytes(b)
 
@@ -343,11 +364,11 @@ def block_without_faces(block):
     return block_without(block, BV_FACE)
 
 
-def rec_without(live, bits):
-    """The live record with `bits` taken out of its readout byte (bv_without),
+def rec_without(live, bits, at=PR_BVIEW):
+    """The live record with `bits` taken out of its byte `at` (field_without),
     the crc taken again over bytes 1-25."""
     r = bytearray(live)
-    r[12] = bv_without(r[12], bits)
+    r[at] = field_without(at, r[at], bits)
     r[26] = crc8(r[1:26])
     return bytes(r)
 
@@ -359,14 +380,15 @@ def without_face(live):
 
 def apply_live(h, live):
     """Sub 5, then the flush. Returns the apply's status and the record the
-    board took: a firmware from before Icon only (10-30) refuses one with its
-    bit, and one from before the Font setting (10-28) one with the face's bit
-    set (and one from before Regular, bit 3), so that is sent once more
-    without each, newest first."""
+    board took: a firmware from before the Music setting (12-07) refuses one
+    with its bits in the clock byte, one from before Icon only (10-30) one
+    with its bit, and one from before the Font setting (10-28) one with the
+    face's bit set (and one from before Regular, bit 3), so that is sent once
+    more without each, newest first."""
     st = busy_retry(lambda: xfer(h, 5, live)[31], "apply")
-    for bits, what in LIVE_FALLBACKS:
-        if st == 4 and live[12] & bits:
-            live = rec_without(live, bits)
+    for at, bits, what in LIVE_FALLBACKS:
+        if st == 4 and live[at] & bits:
+            live = rec_without(live, bits, at)
             print(f"  the board refused {what}")
             st = busy_retry(lambda: xfer(h, 5, live)[31], "apply")
     if st not in (0, 8):
@@ -426,8 +448,13 @@ def decode(r):
         d["lock_lights"] = r[9]
     if f & PF_CHARGING:
         d["charging_light"] = r[10]
-    if f & PF_CLOCK:
-        d["clock"] = CLOCKS[r[11]] if r[11] < len(CLOCKS) else r[11]
+    if f & PF_CLOCK:   # 12-07: the clock in bits 0-2, the Music setting in bits 3-4
+        c = r[PR_CLOCK]
+        if c & ~(CK_CLOCK | CK_MUSIC) or (c & CK_CLOCK) >= len(CLOCKS):
+            d["clock"] = c   # out of range: the raw byte
+        else:
+            d["clock"] = CLOCKS[c & CK_CLOCK]
+            d["music"] = MUSICS[(c & CK_MUSIC) >> 3]
     if f & PF_BVIEW:
         v = r[12]
         if not v & ~(BV_VIEW | BV_FACE | BV_ICON) and (v & BV_FACE) != BV_FACE and not (v & BV_ICON and v & BV_VIEW):
@@ -496,13 +523,13 @@ def describe(doc):
             else:
                 l = s.get("lighting", {})
                 lines.append(f" {mark} slot {i + 1}: {s['name']}: {l.get('effect')} h{l.get('hue')} s{l.get('sat')} "
-                             f"v{l.get('val')}, screen {s.get('screen')}%, clock {s.get('clock')}")
+                             f"v{l.get('val')}, screen {s.get('screen')}%, clock {s.get('clock')}, music {s.get('music')}")
         last = blk.get("last")
         if isinstance(last, dict):
             l = last.get("lighting", {})
             lines.append(f"    {'Windows' if last['side'] == 'windows' else 'the Mac'}'s settings as left: "
                          f"{l.get('effect')} h{l.get('hue')} s{l.get('sat')} v{l.get('val')}, screen "
-                         f"{last.get('screen')}%, clock {last.get('clock')}")
+                         f"{last.get('screen')}%, clock {last.get('clock')}, music {last.get('music')}")
         elif last == "damaged":
             lines.append("    the other side's settings as left: damaged (reads as none)")
     lv = doc.get("decoded", {}).get("live")
@@ -510,7 +537,8 @@ def describe(doc):
         l = lv.get("lighting", {})
         lines.append(f"live: {l.get('effect')} {'on' if l.get('on') else 'off'} h{l.get('hue')} s{l.get('sat')} "
                      f"v{l.get('val')} speed {l.get('speed')}, screen {lv.get('screen')}%, locks {lv.get('lock_lights')}, "
-                     f"charging {lv.get('charging_light')}, clock {lv.get('clock')}, battery {lv.get('battery')}, "
+                     f"charging {lv.get('charging_light')}, clock {lv.get('clock')}, music {lv.get('music')}, "
+                     f"battery {lv.get('battery')}, "
                      + (f"font {lv['font']}, " if "font" in lv else "") + f"power {lv.get('power')}")
     return "\n".join(lines)
 
@@ -590,13 +618,12 @@ def cmd_restore(path, block_only, live_only):
         if want is not None:
             src = None if block_only else doc.get("switch")
             side = {"windows": 1, "mac": 2}.get(src, 0)
-            refusable = block_has(want, BV_ICON | BV_FACE)
-            st = commit(h, token, side, may_refuse=refusable)
-            for bits, what in BLOCK_FALLBACKS:   # newest first, as apply_live's
-                if st == 4 and block_has(want, bits):
-                    want = block_without(want, bits)
+            st = commit(h, token, side, may_refuse=block_refusable(want))
+            for at, bits, what in BLOCK_FALLBACKS:   # newest first, as apply_live's
+                if st == 4 and block_has(want, bits, at):
+                    want = block_without(want, bits, at)
                     print(f"  the board refused {what}")
-                    st = write_block(h, want, g, may_refuse=block_has(want, BV_ICON | BV_FACE), side=side)
+                    st = write_block(h, want, g, may_refuse=block_refusable(want), side=side)
             if st == 4:
                 raise SystemExit("restore refused at commit: invalid (the board's profiles read as empty)")
             flipped = confirm_side(h, g, src, src if side else g.side)

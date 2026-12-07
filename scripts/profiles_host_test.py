@@ -180,14 +180,20 @@ class FakeBoard:
     write fails (bit 1); `stuck`: the flip never ends; `switch`: the switch's reading ([10] bit 2) where it
     differs from the side settled ([9]): a countdown already running (codex's verify)."""
     def __init__(self, live, old=False, refuse=False, pre_icon=False, side=1, pre_side=False, latch=False,
-                 stuck=False, flip_polls=2, switch=None):
+                 stuck=False, flip_polls=2, switch=None, pre_music=False):
         self.live, self.old, self.refuse, self.pre_icon, self.sent, self.reply = live, old, refuse, pre_icon, [], None
+        self.pre_music = pre_music or old or pre_icon   # 12-07: every firmware before the Music setting
         self.block = bytes([ap.MAGIC_V4, 0xFF]) + bytes(8 * ap.REC)
         self.staged, self.commits = None, 0
         self.side, self.pre_side, self.latch, self.stuck = side, pre_side, latch, stuck
         self.switch = switch or side
         self.flip_polls, self.pending, self.settled = flip_polls, (flip_polls if self.switch != side else 0), side
         self.subs, self.commit_sides, self.flipped = [], [], False
+
+    def clock_bad(self, v):
+        """The clock byte (12-07): the clock in bits 0-2 and Music in 3-4 (bits 5-7 clear); a firmware from
+        before takes the clock alone, 0-5."""
+        return v >= 6 if self.pre_music else bool(v & 0xE0) or (v & 7) >= 6
 
     def bv_bad(self, v):
         if self.old:
@@ -217,7 +223,7 @@ class FakeBoard:
         elif sub == 3:
             self.commits += 1
             recs = [bytes(self.staged[2 + i * ap.REC:2 + (i + 1) * ap.REC]) for i in range(8)]
-            bad = self.refuse or any(r[0] != 0 and self.bv_bad(r[12]) for r in recs)
+            bad = self.refuse or any(r[0] != 0 and (self.bv_bad(r[12]) or self.clock_bad(r[11])) for r in recs)
             if bad:
                 self.block = bytes([ap.MAGIC_V4, 0xFF]) + bytes(8 * ap.REC)
             else:
@@ -230,7 +236,7 @@ class FakeBoard:
         elif sub == 5:
             r = bytes(q[4:4 + ap.REC])
             self.sent.append(r)
-            bad = not ap.rec_ok(r) or self.refuse or self.bv_bad(r[12])
+            bad = not ap.rec_ok(r) or self.refuse or self.bv_bad(r[12]) or self.clock_bad(r[11])
             q[31] = 4 if bad else 0
             if not bad:
                 self.live = r
@@ -392,6 +398,67 @@ with tempfile.TemporaryDirectory() as tmp:
               f"cmd_restore, backup on {swtch}, board on {board}, {args} {kw}: [7] {b.commit_sides}, "
               f"subs {order}, {res} {out}")
     ap.time.monotonic = real_monotonic
+
+# 12-07, the Music setting (plans/MUSIC-DISPLAY-PLAN.md): the clock byte's bits 3-4, beside the clock in 0-2.
+# Decoded apart; a firmware from before refuses a record with them, the live one at its apply and the whole
+# block at its commit (codex, the plan's review, P1 1), so the restore sends each once more with Elapsed,
+# then, onto one from before the Font setting, without the face too.
+def mrec(clock_byte, bview=2, h=36, state=1):
+    body = bytearray(25)
+    body[0] = ap.PF_LIVE if state == 1 else 0x3F
+    body[1] = 1; body[2] = 1; body[3] = h; body[4] = 64; body[5] = 191; body[6] = 102
+    body[7] = 60; body[8] = 5; body[9] = 5; body[10] = clock_byte; body[11] = bview; body[12] = 1
+    return bytes([state]) + bytes(body) + bytes([ap.crc8(body)])
+
+m_s, e_s, e_l = mrec(4 | 3 << 3, 2 | ap.BV_SMALL), mrec(4, 2 | ap.BV_SMALL), mrec(4, 2)
+dm = ap.decode(m_s)
+check(dm["clock"] == "24h" and dm["music"] == "off" and ap.decode(e_s)["music"] == "elapsed",
+      f"decode: the clock and Music apart: {dm}")
+check(ap.decode(mrec(1 | 2 << 3))["clock"] == "12h:ss" and ap.decode(mrec(1 | 2 << 3))["music"] == "title only",
+      "decode: Title only beside 12h:ss")
+check(ap.decode(mrec(0x20))["clock"] == 0x20 and "music" not in ap.decode(mrec(0x20)) and ap.decode(mrec(6))["clock"] == 6,
+      "decode: a spare bit or a clock past 5, raw")
+check(ap.rec_without(m_s, ap.CK_MUSIC, ap.PR_CLOCK) == e_s, "rec_without: Music out, the clock kept, the crc again")
+check("clock 24h, music off" in ap.describe({"decoded": {"live": dm}}), "describe's live line: Music")
+for kw, want_sent, said in (({}, [m_s], ()),
+                            ({"pre_music": True}, [m_s, e_s], ("with Elapsed",)),
+                            ({"old": True}, [m_s, e_s, e_l], ("with Elapsed", "without it"))):
+    b = FakeBoard(large, **kw)
+    (res, out) = quiet(ap.apply_live, b, m_s)
+    check(res == (0, want_sent[-1]) and b.sent == want_sent and b.live == want_sent[-1] and all(w in out for w in said),
+          f"apply_live, Music, {kw or 'this firmware'}: {res} {out}")
+b = FakeBoard(large, refuse=True)
+(res, out) = quiet(ap.apply_live, b, m_s)
+check(isinstance(res, SystemExit) and b.sent == [m_s, e_s, e_l], "Music: a refusal after every retry")
+# The block: Music in one saved slot only, or in the last record only, each enough for an older firmware to
+# refuse the whole block at its commit; the live record Elapsed, so only the block's retry can save it.
+slot_m = mrec(1 | 1 << 3, 1 | ap.BV_REG, 11)
+last_m = mrec(2 << 3, 1, 36, ap.PS_LAST | 1)
+for where in ("slot", "last"):
+    blk = bytearray(bytes([ap.MAGIC_V4, 0xF0]) + bytes(8 * ap.REC))
+    blk[2:2 + ap.REC] = slot_m if where == "slot" else mrec(1, 1 | ap.BV_REG, 11)
+    blk[2 + 7 * ap.REC:2 + 8 * ap.REC] = last_m if where == "last" else mrec(0, 1, 36, ap.PS_LAST | 1)
+    blk = bytes(blk)
+    check(ap.block_refusable(blk) and ap.block_has(blk, ap.CK_MUSIC, ap.PR_CLOCK) and
+          not ap.block_has(ap.block_without(blk, ap.CK_MUSIC, ap.PR_CLOCK), ap.CK_MUSIC, ap.PR_CLOCK),
+          f"block_has / block_without, Music in the {where}")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "p.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"format": 4, "block": blk.hex(), "live": e_l.hex()}, f)
+        for kw, commits in (({}, 1), ({"pre_music": True}, 2), ({"old": True}, 3)):
+            b = FakeBoard(live_rec(1), **kw)
+            ap.open_device = lambda: b
+            (res, out) = quiet(ap.cmd_restore, path, False, False)
+            got_slot, got_last = b.block[2:2 + ap.REC], b.block[2 + 7 * ap.REC:2 + 8 * ap.REC]
+            music_kept = not kw
+            check(res == 0 and b.commits == commits and b.block[0] == ap.MAGIC_V4 and
+                  ((got_slot[11] >> 3) != 0) == (music_kept and where == "slot") and
+                  ((got_last[11] >> 3) != 0) == (music_kept and where == "last") and
+                  (got_slot[11] & 7) == 1 and ap.rec_ok(got_slot) and got_last[26] == ap.crc8(got_last[1:26]) and
+                  ((got_slot[12] & ap.BV_REG) != 0) == (not kw.get("old")) and
+                  "profiles restored and read back" in out and ("with Elapsed" in out) == bool(kw),
+                  f"cmd_restore, Music in the {where}, {kw or 'this firmware'}: {res} {b.commits} {out}")
 
 print("host conversion:", "all checks passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

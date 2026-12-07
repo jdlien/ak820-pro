@@ -7,6 +7,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "graphics/playback.h"
 
 static int failures;
@@ -123,6 +124,46 @@ static void off(void) {
     CHECK(!playback_off(&p));
 }
 
+/* The band's text (plans/MUSIC-DISPLAY-PLAN.md): Elapsed's "pos/dur",
+ * Remaining's "-left", the position alone without a duration in both; the
+ * hours only when there are any; the longest within PLAYBACK_TEXT_MAX. */
+static void formats(void) {
+    char    b[PLAYBACK_TEXT_MAX + 1];
+    uint8_t n;
+    n = playback_format(b, 154, 1125, false);
+    CHECK(n == 10 && strcmp(b, "2:34/18:45") == 0);
+    n = playback_format(b, 154, 1125, true);
+    CHECK(n == 6 && strcmp(b, "-16:11") == 0);
+    n = playback_format(b, 154, 0, true);   /* a stream: the position, as Elapsed */
+    CHECK(n == 4 && strcmp(b, "2:34") == 0);
+    n = playback_format(b, 154, 0, false);
+    CHECK(n == 4 && strcmp(b, "2:34") == 0);
+    n = playback_format(b, 0, 0, false);
+    CHECK(n == 4 && strcmp(b, "0:00") == 0);
+    n = playback_format(b, 1125, 1125, true);   /* at the end */
+    CHECK(n == 5 && strcmp(b, "-0:00") == 0);
+    n = playback_format(b, 2000, 1125, true);   /* past it (never shown: playback_shown() clamps) */
+    CHECK(n == 5 && strcmp(b, "-0:00") == 0);
+    n = playback_format(b, 3723, 5025, false);
+    CHECK(n == 15 && strcmp(b, "1:02:03/1:23:45") == 0);
+    n = playback_format(b, 60, 3783, true);   /* over an hour left */
+    CHECK(n == 8 && strcmp(b, "-1:02:03") == 0);
+    n = playback_format(b, 3599, 3600, false);
+    CHECK(strcmp(b, "59:59/1:00:00") == 0);
+    n = playback_format(b, 0xFFFFu, 0xFFFFu, false);
+    CHECK(n == PLAYBACK_TEXT_MAX && strcmp(b, "18:12:15/18:12:15") == 0);
+    n = playback_format(b, 0, 0xFFFFu, true);
+    CHECK(n == 9 && strcmp(b, "-18:12:15") == 0);
+}
+
+/* The band's owner: the readout only while playing, in Elapsed or Remaining. */
+static void owners(void) {
+    CHECK(playback_owns_band(true, PLAYBACK_MUSIC_ELAPSED) && playback_owns_band(true, PLAYBACK_MUSIC_REMAINING));
+    CHECK(!playback_owns_band(true, PLAYBACK_MUSIC_TITLE) && !playback_owns_band(true, PLAYBACK_MUSIC_OFF));
+    for (uint8_t m = 0; m < PLAYBACK_MUSIC_MODES; m++) CHECK(!playback_owns_band(false, m));
+    CHECK(!playback_owns_band(true, PLAYBACK_MUSIC_MODES));
+}
+
 int main(void) {
     two_ignored_presses_give_the_anchor_back();
     a_press_after_an_unserviced_deadline_acts_on_the_anchor();
@@ -132,6 +173,8 @@ int main(void) {
     clamps();
     the_timer_wraps();
     off();
+    formats();
+    owners();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -4,8 +4,8 @@ writes graphics/res/menu_text_pages.h from JD's text, plans/MENU-TEXT.md.
 
     python scripts/gen_menu_text.py [--check] < /dev/null
 
-- The three topics (Using the menu, Customizing, Shortcuts; Pro tips was
-  dropped 11-10) are the fenced blocks under their "#### <title>" headings in
+- The one topic, Shortcuts (Pro tips was dropped 11-10; Using the menu
+  and Customizing 12-07, their nodes Music's), is the fenced block under their "#### <title>" headings in
   MENU-TEXT.md, which JD edits (10-24: it replaced the mockup as the words'
   source, so his edits reach the firmware as they are); blank lines are kept,
   notes outside the fences ignored.
@@ -28,9 +28,9 @@ TEXT = os.path.join(ROOT, "plans", "MENU-TEXT.md")
 FW = os.path.join(os.environ.get("AK820_QMK_HOME") or os.path.join(ROOT, "qmk_firmware-ak820pro"),   # the tree being built
                   "keyboards", "a_jazz", "ak820pro")
 OUT = os.path.join(FW, "graphics", "res", "menu_text_pages.h")
-TOPICS = ["Using the menu", "Customizing", "Shortcuts"]
+TOPICS = ["Shortcuts"]
 COLS = 20
-TOPICS_L = ["Menu basics", "Customizing", "Shortcuts"]   # Large's, under "#### Large: <title>"
+TOPICS_L = ["Shortcuts"]   # Large's, under "#### Large: <title>"
 COLS_L = 15
 
 
@@ -67,10 +67,10 @@ def define(path, name):
 # topic's lines joined with spaces, its value from the firmware, what it is).
 # A pattern the text doesn't use isn't checked; one it uses must agree.
 FACTS = [
-    ("Using the menu", r"(\d+) seconds idle|after (\d+) s idle",
-     lambda: define(os.path.join(FW, "menu", "menu_input.h"), "MI_IDLE_MS") // 1000, "the idle close, s"),
-    ("Using the menu", r"(\d+) min mid-edit",
-     lambda: define(os.path.join(FW, "menu", "menu_input.h"), "MI_BACKSTOP_MS") // 60000, "the backstop, min"),
+    # 12-07: none. The two this held (the idle close and the backstop) were
+    # quoted by Using the menu, dropped with Customizing. A topic that quotes
+    # a firmware number again lists it here:
+    # (topic, r"pattern (\d+)", lambda: define(os.path.join(FW, ...), "NAME"), "what it is"),
 ]
 
 
@@ -95,7 +95,7 @@ def main():
     pages = read_pages()
     check_facts(pages)
     pages_l = read_pages(TOPICS_L, "Large: ")
-    check_facts(pages_l, {"Using the menu": "Menu basics"})
+    check_facts(pages_l)
     for pg, cols in ((pages, COLS), (pages_l, COLS_L)):
         for title, lines in pg.items():
             for s in [title] + lines:
