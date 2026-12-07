@@ -40,6 +40,11 @@ final class Model: ObservableObject {
         service = agent.status
         warning = Model.olderAgent()
         enableOnFirstLaunch()
+        if misplaced && !Updates.shared.background {
+            // The LetsMove pattern: ask once at launch, plainly; the banner and
+            // its button stay for anyone who says no.
+            DispatchQueue.main.async { [weak self] in self?.askToMove() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -99,6 +104,16 @@ final class Model: ObservableObject {
         if path.contains("/AppTranslocation/") { return true }
         let readOnly = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly
         return readOnly == true
+    }
+
+    func askToMove() {
+        let a = NSAlert()
+        a.messageText = "Move AK820 Agent to Applications?"
+        a.informativeText = "It's running from its disk image. To keep your keyboard's clock and now playing going after you eject it, AK820 Agent needs to be in the Applications folder."
+        a.addButton(withTitle: "Move to Applications")
+        a.addButton(withTitle: "Not Now")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn { moveToApplications() }
     }
 
     /// Copy the app into /Applications (or ~/Applications where /Applications
