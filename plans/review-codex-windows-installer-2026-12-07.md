@@ -589,3 +589,158 @@ W1–W3 are substantially better, but their acceptance cases do not yet settle e
 The blockers are R1–R4’s contracts and the corresponding W1 acceptance gaps, not the absence of completed spike results. Amend those before using revision 4 as the baseline for building, with W1–W3 first.
 
 **NOT READY**
+# Codex's fourth verify, of revision 5 (2026-12-07)
+
+Verified `22a4b9d` (gpt-6-astra, xhigh, read-only; prompt
+`review-prompt-windows-installer-verify4.txt`; the first attempt read
+nothing, its sandbox refusing to start a shell, and was rerun): **NOT
+READY**, the design kept ("the separate-copy architecture is worth
+keeping"). Now resolved: R1, R6 (at plan level), V1. Revision 6 writes the
+contracts asked for and makes the machine-only questions W1's pass
+conditions; JD then moved to the spikes ("six rounds with codex is probably
+fine by now unless you're thinking we still have serious unresolved
+issues"), codex to review again with the spikes' data.
+
+| # | Rating | Finding | Disposition |
+|---|---|---|---|
+| F1 | P1 | The CLI's install can't simply be parameterised: it copies `current_exe()` as `ak820.exe`, uses `\ak820pro`, retires Python, stops by the shared event, and its restore doesn't put back the old bytes or task | **Accepted:** one procedure with explicit sources, destination, data directory, task folder and name, stop method and migration policy; the app's On fences (task disabled), keeps the old copy and task definition, proves success by a fresh status, and puts both back on failure or shows Repair needed |
+| F2 | P1 | A dead caller's scheduler request can land after a later operation succeeded; a live stuck controller | **Accepted as W1's to measure:** if a request can complete after its caller's death, a completion boundary (the operation's id in the task, checked stable) goes in before anything ships; Force ends a stuck controller of ours |
+| F3 | P1 | Daemon self-cleanup can't finish an uninstall with no daemon; other app processes at uninstall | **Accepted:** the hook's order leaves least when cut short; leftovers without a daemon are inert, listed by `ak820 status` and removed by `ak820 uninstall --app-leftovers`; the window and update check closed by message, then handle |
+| F4 | P1 | A missing `current\` may be an update, not an uninstall | **Accepted:** the presence fact is W1's to choose from what survives an apply (the candidate: Velopack's uninstall entry), checked twice, errors counting as present, rechecked under the lifecycle mutex; mixed versions after a failed refresh tested |
+| F5 | P1 | Legacy checks only at On; a sleeping old timekeeper or old diagnostic already running; the process walk fails open | **Accepted:** clock-entry checks after taking the lock for every caller (an `ak820ctl`, a timekeeper by command line, an `ak820.exe` `clock` read); a fail-closed walk; the legacy boundary restated as "switch off and keep the task disabled" |
+| F6 | P1 | PowerShell removal's split lock admits an install between drain and delete | **Accepted:** the whole removal under the lifecycle mutex |
+| F7 | P2 | The manifest across the copy refresh; a client that skips the key's bridge release | **Accepted:** the proof written under the target version before the handoff, re-verified at On, a missing proof falling back to the signer with a visible note; dual signatures from the new key's arrival |
+| F8 | P2 | Refusal outcomes; Python's clean boundary | **Accepted:** status 2 and the task's finite retries, shown as waiting; the timekeeper's non-zero exit; it waits `RESYNC_SETTLE` before its first child; W1 with Python as the next holder |
+| F9 | P2 | The firmware script's two fixes | **Done** by Hutch in `6483520`, after the verified tree |
+
+## Fourth verify, verbatim
+
+Revision 5 removes two real hazards: Velopack no longer replaces the running daemon’s executable, and the common clock lock excludes supported diagnostics from both learners. **It still has P1 gaps in installation, recovery, and cleanup.** Those gaps do not require restoring the old `app.state` design, but observation alone does not resolve them.
+
+This is plan-level verification: specified fixes count even before implementation. I read only repository files, wrote nothing, and treated the supplied Velopack/Blaze Viewer facts as given.
+
+| Finding | Verdict | What remains |
+|---|---|---|
+| **R1 — Diagnostic/timekeeper overlap** | **Resolved** | All supported participants now claim the same nonwaiting reservation. The protected orphan check closes the surviving-child case. Retry and recovery acceptance details remain **F8** below. |
+| **R2 — Unrecoverable state and updater ownership** | **Partly** | Removing the operation record and separating the daemon copy eliminate the original record-reclamation and updater-handoff problems. Repair still depends on an unsuitable rollback procedure and incomplete cleanup. **F1–F4.** |
+| **R3 — Late scheduler mutations** | **Partly** | Whole-operation locking resolves the contradictory short-critical-section rule; diagnostic-only mode removes the bundled CLI’s mutation hazard. A dead caller’s outstanding scheduler request can still contradict a later operation. **F2–F3.** |
+| **R4 — Preflight roles and legacy coverage** | **Partly** | Own-registration exceptions and removal of `--anyway` fix the role contradictions. Visible legacy checks remain confined to On, leaving other supported startup paths exposed. **F5.** |
+| **R5 — Manifest and key contract** | **Partly** | Exact-byte signing, strict parsing, complete membership, full packages, key validation and exact-artifact handoff are adequate. Manifest retention across the new copy-refresh boundary and skipped key-transition releases need explicit treatment. **F7.** |
+| **R6 — Firmware-script baseline** | **Resolved at plan level** | The description now matches `bc7d9df`: pre-tag preparation, comparison of existing rows, and upload without tracked writes. The two remaining script fixes are correctly acknowledged. **F9.** |
+| **2 — Clock ownership** | **Partly** | Supported-client exclusion is resolved; the remaining legacy-start ordering is **F5**. |
+| **3 — Lifecycle serialization** | **Partly** | Updating independently of the daemon is sound. Copy replacement, late mutations, and interrupted uninstall remain **F1–F4**. |
+| **6 — Legacy removal and fencing** | **Partly** | The removal sequence and permission to migrate are correct, but its split lock scope admits another installer between draining and unregistering. **F6**, plus **F5**. |
+| **V1 — Python’s incomplete participation** | **Resolved** | The single reservation excludes diagnostics throughout Python’s lifetime without making its C child acquire its parent’s lock. |
+| **V3 — Handoff and lock order** | **Partly** | Durable updater ownership transfer is no longer needed for daemon-file safety. Outstanding scheduler work and controller/daemon dependencies remain. **F1–F4.** |
+| **V4 — Deadlines and rollback** | **Partly** | The former deadline arithmetic is gone, but the extracted installer cannot deliver the promised restoration, and daemon cleanup does not replace a complete uninstall. **F1–F3.** |
+| **V7 — PowerShell coordination** | **Partly** | The common clock reservation resolves cross-user supported clock overlap. Removal can still race a fresh installation between lifecycle critical sections. **F6.** |
+
+The open findings, ranked:
+
+1. **F1 — P1: Extracting `install` with a task name and directory is not enough to implement the app’s operation.**
+
+   The relevant behaviors are concrete:
+
+   - It copies `current_exe()` as **`ak820.exe`**. Called from the window executable, that would copy the window under the CLI’s name. It also derives `bin` beneath the directory used for shared logs and status, whereas the proposed layout separates those locations. [cli.rs:734](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:734), [cli.rs:746](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:746), [cli.rs:760](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:760)
+   - Registration still selects the hard-coded `\ak820pro` folder. Parameterizing only the task name does not put the app’s task in the root folder. [task.rs:228](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:228)
+   - It calls `retire_python`, which stops and deletes Python registrations. That is CLI takeover policy, conflicting with the app’s refusal policy. Its live-owner waits also require reconsideration when repairing an owned daemon without a task. [cli.rs:812](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:812), [cli.rs:884](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:884)
+   - It stops the daemon only when the old registration exists, and its stop helper signals the shared event. The app needs verified-process stopping even when its registration is missing. [cli.rs:788](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:788), [cli.rs:986](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:986)
+   - **Its restore closure does not restore the previous binary or registration.** It starts whatever is registered at that moment. After replacement, that can be the new executable; after registration, it can be the new task definition. Earlier stop/wait errors bypass restoration, and a missing fresh heartbeat merely prints a warning. [cli.rs:774](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:774), [cli.rs:793](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:793), [cli.rs:826](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:826), [cli.rs:843](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:843)
+
+   **Change:** Specify a shared mechanism with explicit source files, destination, data directory, task folder/name, identity-aware stopping, and separate CLI/app migration policies. Define rollback using retained old bytes and task configuration, or explicitly choose a recoverable failed state instead of promising restoration. A start without verified fresh status must not count as success.
+
+   Also define startup fencing during copy replacement. The current stop/wait sequence does not disable future launches; task restarts remain enabled. Holding lifecycle throughout On is workable **provided the daemon does not need that mutex to acknowledge shutdown or publish the startup status On is awaiting**. [task.rs:177](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:177), [cli.rs:961](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:961)
+
+2. **F2 — P1: “Idempotent and starts from observation” does not order outstanding scheduler requests.**
+
+   The separate copy removes the updater’s dependency on stopping the daemon. It does not remove this sequence:
+
+   1. An old Off issues a task deletion and its caller dies.
+   2. A new On observes the task, registers/starts the daemon, verifies status, and reports success.
+   3. The old deletion completes afterward.
+
+   The registration—the plan’s wanted-on state—has now disappeared. Conversely, a late registration after Off can resurrect wanted-on. No operation record is needed for either failure. The existing registration and deletion are synchronous service calls; their caller’s disappearance supplies no completion evidence. [task.rs:241](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:241), [task.rs:320](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:320)
+
+   A later explicit Repair may help **after** outstanding work has settled. That is weaker than the plan’s claim that the next observing operation converges safely. [Plan:182](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:182)
+
+   **Change:** Require W1 to establish a completion/ordering boundary before a conflicting operation can report success. If Windows cannot provide that boundary after caller death, use an independent coordinator or another explicitly justified recovery boundary. The plan need not prescribe a journal, but it must stop treating a snapshot as proof of quiescence. Define a usable cancellation/recovery action for a live controller stuck holding lifecycle, too; repeated “busy” is not that action.
+
+3. **F3 — P1: Daemon self-cleanup cannot complete every interrupted uninstall.**
+
+   Two ordinary counterexamples defeat the proposed fallback:
+
+   - The app was never switched on: the update task exists, but there is no daemon to clean it up.
+   - Off stops the daemon and deletes its task; the uninstall hook then dies before deleting the update task. No daemon remains, and no daemon task can start one.
+
+   If the hook dies after stopping the daemon but before deleting its task, cleanup may wait for another logon rather than one hour. Therefore the claimed completion bound and “both tasks gone” outcome do not follow. [Plan:205](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:205), [Plan:218](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:218)
+
+   The plan also explicitly terminates the bundled diagnostic but does not specify how a separately running window/update-check process is closed during uninstall. The singleton does not do that: hooks intentionally bypass it. [Plan:212](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:212), [Plan:228](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:228)
+
+   **Change:** Provide cleanup that can finish when the daemon is absent and the package directory has disappeared. W1 must establish whether Velopack supplies enough guaranteed cleanup lifetime; otherwise specify an independent cleanup mechanism. Define shutdown of every owned app process, excluding the executing uninstaller/controller, and distinguish immediate uninstall completion from any explicitly accepted delayed cleanup.
+
+   Making bundled `install` **and** `uninstall` refuse before mutations is a valid fix for the old “kill a mutating CLI” problem. Keep that change.
+
+4. **F4 — P1: Missing `current\AK820 Agent.exe` is not yet proven to mean uninstall.**
+
+   The daemon now survives package replacement, but its hourly check deletes both tasks when the main executable is absent. If `current` is temporarily unavailable during apply, an old daemon can mistake an update for removal. The restarted app then finds no app task and preserves “off,” losing the previous wanted-on state. Whether Velopack exposes that interval is precisely an unknown W1 must settle. [Plan:207](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:207), [Plan:221](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:221)
+
+   Cleanup also needs serialization with reinstall and On. It must recheck absence after acquiring lifecycle, avoid treating an inspection error as absence, and remain able to service a controller’s stop request.
+
+   **Change:** Identify an installation-presence fact that W1 proves survives an update, or otherwise distinguish package replacement from completed removal. Exercise cleanup precisely during apply and reinstall, including a suspended updater. An arbitrary longer delay would not establish the distinction.
+
+   **Keeping the old daemon running meanwhile is otherwise a sound design.** Test failed refresh as an intentional mixed-version state: accurate version/liveness display, toleration of older status fields, and a working Repair path.
+
+5. **F5 — P1: Caller-specific preflight fixes the self-refusal, but leaves a legacy-start ordering gap.**
+
+   Only On checks a recognizable timekeeper command line and an external `ak820.exe`. Managed/CLI daemon startup and the new diagnostic omit those checks. A sleeping, unregistered old timekeeper can already be present when a supported participant starts; an old diagnostic can already be reading when a scheduled daemon starts. That ordering is not the stated exception of starting legacy software *beside an already-running agent*. [Plan:54](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:54), [Plan:299](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:299)
+
+   The existing daemon checks the Python registration and `ak820ctl.exe`, while the diagnostic checks old task ownership. Neither detects the sleeping parent or old diagnostic. [daemon.rs:138](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/daemon.rs:138), [cli.rs:622](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:622)
+
+   **Change:** Carry the visible legacy checks into supported clock-entry paths, with verified caller/installer exceptions. Alternatively narrow support explicitly to require disabling all relevant scheduled starts during legacy use; “switch off first” must describe that boundary accurately.
+
+   Preserve fail-closed process inspection too. The current process helper treats unsuccessful `Process32FirstW`/`Process32NextW` calls as enumeration termination without distinguishing errors. Reusing it unchanged does not establish absence. [process.rs:28](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/process.rs:28)
+
+6. **F6 — P1: PowerShell removal’s split critical section permits installation between drain and deletion.**
+
+   The proposed sequence disables under lifecycle, releases lifecycle to stop processes, then reacquires it to unregister. Another installer can register and start fresh Python tasks after the old processes are gone but before the remover reacquires lifecycle. The remover can then delete the new registrations while their new processes remain alive. [Plan:314](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:314)
+
+   **Change:** Either hold lifecycle through disable–stop–confirm–delete, consistent with revision 5’s whole-operation policy, or revalidate the exact registration/process generation after reacquisition and refuse to delete replacements. Test removal racing installation, not only two installations. The common clock lock prevents two supported clock owners here; it does not make the installation result correct.
+
+7. **F7 — P2: Finish manifest continuity across copy refresh and key rotation.**
+
+   The package authentication design is now adequate against the named network/feed attacks. First-install signature verification is also coherent with the stated threat model.
+
+   Two continuity cases remain:
+
+   - The authenticated manifest must survive apply **before** the restarted app refreshes the copy. “Kept beside the copy after an update” does not define the crash boundary, selection when copy A remains while app B is installed, or recovery when B’s proof is missing. [Plan:195](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:195), [Plan:380](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:380)
+   - Adding K2 in a K1-signed bridge release helps clients that install that release. A client that skips it still knows only K1 and cannot authenticate a later manifest signed only by K2. Retaining the bridge package alone does not help if its discoverable manifest is no longer verifiable. [Plan:385](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:385)
+
+   **Change:** Persist and identify authenticated proof for the target app version before handoff, with an explicit missing-proof recovery path. Define an old-key-verifiable bridge/discovery path or overlapping signatures for skipped releases. Add both cases to W2. No additional same-user attacker model is needed.
+
+8. **F8 — P2: Specify contention outcomes and test every receiving clock participant.**
+
+   A daemon retrying every minute while `ak820 clock` holds the reservation is **safe**: each attempt must exit before RTC traffic. Removing `--anyway` is consistent with that policy. However, refusal must produce the exit status that actually requests task retry, failed claimants/probes must promptly close handles, and the window must distinguish contention from successful startup. The retry policy is finite—999 retries—not an unlimited recovery guarantee. [task.rs:177](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:177)
+
+   Starting `ClockLoop` unresolved is an appropriate small change. Both sync and status reads use its guarded `open`; failed opens preserve the flag, and successful resynchronization clears it. [agent.rs:936](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/agent.rs:936), [agent.rs:953](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/agent.rs:953), [agent.rs:1151](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/agent.rs:1151)
+
+   **Change:** Define refusal/retry behavior for both daemon and Python, including manual invocation. Extend W1’s late-reply case to **Python as the next owner**, and make explicit how its first child gets the required clean boundary. Python currently launches C directly, and C writes before its first read without resynchronization. [ak820-timekeeper.py:139](C:/Users/jdlien/code/ak820-pro/hostagent/ak820-timekeeper.py:139), [ak820ctl.c:73](C:/Users/jdlien/code/ak820-pro/time-util-ak820pro/ak820ctl.c:73)
+
+9. **F9 — P2: Keep the acknowledged firmware publication fixes as release gates.**
+
+   The pre-tag/upload split and existing-row comparison are implemented. [release-firmware.sh:155](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:155)
+
+   The uploader still excludes untracked files from cleanliness checks, and a failed asset download still falls through to unconditional `--clobber`. [release-firmware.sh:65](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:65), [release-firmware.sh:190](C:/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:190)
+
+   **Change:** Enforce the already-planned relevant-untracked-input check and confirmed-absence-versus-download-failure distinction; skip identical assets and upload absent assets without replacing existing bytes. This is outstanding implementation work, not a defect in the revised release ordering.
+
+W1–W3’s acceptance coverage stands as follows:
+
+| Spike | Assessment |
+|---|---|
+| **W1** | **Partly sufficient.** It now covers many important boundaries and correctly requires usable outcomes. Add late mutations arriving **after a subsequent operation succeeds**; failure after each copy/register/start step; restart during replacement; uninstall when never enabled and after the daemon has already stopped; cleanup during update/reinstall; window/update-check shutdown; PowerShell removal racing installation; diagnostic-held reservation across daemon retries; and late-reply handoff to Python. The current daemon-cleanup fallback cannot satisfy all these cases. |
+| **W2** | **Substantially sufficient for authentication.** The real-apply attack cases settle the principal trust unknowns. Add retained-manifest crash/recovery and skipped key-transition releases. Preserve the exact-file handoff requirement and the prohibition on unauthenticated replacement execution. |
+| **W3** | **Sufficient at plan level.** Together with release validation, it covers the three PEs, build directories, resources, static CRT, rebuild triggers and macOS isolation. No completed result is required before starting it. |
+
+The blockers are the missing P1 contracts and corresponding W1 outcomes, **not the absence of completed spikes**. The separate-copy architecture is worth keeping; amend those contracts before using revision 5 as the implementation baseline, with W1–W3 first.
+
+**NOT READY**

@@ -1,17 +1,19 @@
 # AK820 Agent for Windows: a signed installer and a window (2026-12-07)
 
-**Status:** revision 5, after codex's review and three verifies, every
-finding taken
+**Status:** revision 6, the baseline for the spikes. Codex reviewed
+revision 1 and verified revisions 2 to 5, every finding taken
 ([`review-codex-windows-installer-2026-12-07.md`](review-codex-windows-installer-2026-12-07.md)).
-Revisions 2 to 4 built an ever finer protocol around a daemon running from
-Velopack's own directory; the third verify (R1-R6) showed it still had
-states it couldn't leave. **Revision 5 removes the cause instead:** the
-daemon runs from its own copy, installed by the CLI's existing, audited
-install procedure, so an update never touches a running daemon and every
-state is repaired by switching the agent on again; and the clock has one
-lock, which every supported participant takes, the diagnostic included.
-Nothing built. The Windows half of [`MAC-APP-PLAN.md`](MAC-APP-PLAN.md)
-(Hutch's, on Buzz), built on gremlin by Warren. Windows sources go in
+Its fourth verify (F1-F9) kept revision 5's design (the daemon from its own
+copy, one clock lock) and asked for contracts this revision writes; the
+questions only a machine can answer (whether a Task Scheduler request can
+land after its caller dies, whether Velopack's apply ever leaves no app,
+how long a hook may run) are W1's pass conditions, not the plan's
+guesses. **JD, 12-07:** "six rounds with codex is probably fine by now
+unless you're thinking we still have serious unresolved issues"; none is
+open that a spike isn't built to settle, so the spikes start, and codex
+reviews again with their data and before any build reaches a keyboard.
+The Windows half of [`MAC-APP-PLAN.md`](MAC-APP-PLAN.md) (Hutch's, on
+Buzz), built on gremlin by Warren. Windows sources go in
 `ak820-agent/windows-app/` and `ak820-agent/packaging/windows/`; shared Rust
 only as "Shared seams" says. The template is Blaze Viewer's Windows release
 (`../blazeviewer/scripts/release-windows.ps1`, the `mod win` of
@@ -36,10 +38,20 @@ of the app running.
   admin, built-in updates; full packages only (`vpk pack --delta None`,
   about a megabyte each, nothing reconstructed on the client).
 - **A window, no tray icon** (JD, 12-07), as the Mac app.
-- **The icon:** the Jackrabbit bunny, white on the Mac's dark tile, with
-  Windows 11's smaller corner radius, a faint light rim for a dark taskbar,
-  and the bunny larger at 32 px and below. Candidates rendered 12-07; JD
-  picks the radius.
+- **The icon:** the Jackrabbit bunny, white on the Mac's dark tile, on a
+  rounded tile with corners at 20% of its width (JD, 12-07: option B, "more
+  consistent with other icons I have that use rounded corners"), a faint
+  light rim for a dark taskbar, and the bunny larger at 32 px and below.
+- **The update feed:** `https://downloads.jdlien.com/ak820-agent/win/` (JD,
+  12-07), a static folder on JD's droplet as Blaze Viewer's
+  `downloads.blazeviewer.app`, set up by Rachel Sysadmin, published from
+  gremlin over SSH.
+- **The first launch switches the agent on** (the Mac's `84b77dd`; JD: "a
+  slider nobody thinks to click is a support ticket"), if the preflight
+  passes; after that the switch is the owner's.
+- **No On from anywhere but the installed root** (the Mac's `6db1915`): a
+  development build or an executable run from a package or a download
+  folder offers no On and says why.
 - **Signing:** Azure Trusted Signing (endpoint
   `https://wus.codesigning.azure.net/`, account `jdlien-signing`, profile
   `jdlien-public-trust`) for every executable; an Ed25519 key of JD's, as
@@ -179,57 +191,100 @@ of the app running.
 
 ## Operations
 
-Every operation is the CLI's install or uninstall procedure, moved into the
-library and given a task name and a directory (the CLI keeps calling it
-with its own), under the user's **lifecycle mutex**
-`Global\ak820pro-lifecycle-<user SID>` (the user's DACL). The window and
-hooks hold it for the whole operation; another controller waits up to 2 s
-and then shows "busy" with the holder. **Every operation is idempotent and
-starts from what it observes** (the tasks actually registered, their
-principals and actions, the processes actually running, the copy actually
-there), never from a record, so a crash, a killed hook or a late Task
-Scheduler request leaves nothing that the next operation doesn't see and
-converge. A mutex left by a crashed holder comes back `WAIT_ABANDONED`,
-which is safe for the same reason.
+**One procedure, two policies.** The CLI's install and uninstall (`cli.rs:712`)
+become a library procedure taking, explicitly: the source files (the CLI:
+`ak820-agent.exe` and its own `ak820.exe`; the app: `current\ak820-agent.exe`
+only), the destination directory, the data directory (always
+`%LOCALAPPDATA%\ak820pro\`), the task's folder and name (the CLI:
+`\ak820pro\AK820Pro-agent`; the app: the root's `AK820Agent-app-<SID>`), how
+to stop a daemon (the CLI: the shared event, as today; the app: the
+verified process), and the migration policy (the CLI retires the Python
+agents, as today; the app refuses beside them). The CLI's behaviour stays
+as it is; the app's path differs where codex's verify said the CLI's
+can't be borrowed (`cli.rs:734`, `:760`, `:812`, `:986`).
 
-- **On** (the switch; also **Repair**): the preflight (below); verify
-  `current\ak820-agent.exe`'s Authenticode signer, and its hash against
-  the manifest the app authenticated for this version (kept beside the
-  copy after an update; a first install from `Setup.exe` has only the
-  signature); stage it beside the copy, stop a daemon of ours (its
-  event, its task, then its verified handle), rename it into place,
-  register the app's task, start it, wait for a fresh status. A failure
-  after the stop restarts what ran before. This is the repair for every
-  state the window can show: a task without a copy, a copy without a
-  task, a stopped task, a daemon older than the app.
-- **Off:** stop a daemon of ours, delete the app's task, leave the copy
-  (Repair finds it).
-- **After an update:** Velopack restarts the app. On start, if the app's
-  task is registered and the copy's version (its version resource) differs
-  from the app's, the app runs On. Until it does, the old daemon keeps
-  running from its copy, untouched by the update. If the refresh fails, the
-  window says so and offers Repair.
-- **Velopack's hooks,** matched first in `main()`, before Velopack's own
-  startup and the single-instance mutex:
-  - `--veloapp-install`: register the update task. The agent stays off
-    until the owner switches it on.
-  - `--veloapp-updated`, `--veloapp-obsolete`: nothing (the restarted app
-    refreshes the copy).
-  - `--veloapp-uninstall`: Off, then delete the update task and the copy.
-    It exits 0 regardless, since Velopack goes on; so the daemon also
-    cleans up after itself (next).
-- **The daemon's own cleanup:** a managed daemon checks, at start and
-  hourly, that `current\AK820 Agent.exe` exists. If the app is gone, it
-  deletes its own two tasks (by their SID names, verified as ours) and
-  exits; its copy, which nothing runs any more, stays on disk (listed
-  below). An uninstall hook killed half-way therefore ends, at the latest,
-  an hour later or at the next logon, with nothing running and both tasks
-  gone. (Windows only, in `daemon.rs`.)
-- **Other app processes:** the window and an update check share a per-user
-  single-instance mutex, taken without waiting (a second launch activates
-  the window and exits). An uninstall terminates a running bundled
-  diagnostic `ak820.exe` through its verified handle after a short wait;
-  an update leaves it, and Velopack's apply waits for or fails on it (W1).
+**The app's On** (also **Repair**), under the user's lifecycle mutex
+`Global\ak820pro-lifecycle-<user SID>` (the user's DACL; another controller
+waits 2 s, then shows "busy" with the holder):
+
+1. The preflight (below). Verify the source: its Authenticode signer, and
+   its hash against the authenticated manifest kept for the installed
+   version (below), or the signature alone for a first install.
+2. **Fence:** disable the app's task if registered, so no logon or
+   restart starts a daemon mid-way. The daemon never takes the lifecycle
+   mutex, for anything.
+3. **Stop** a daemon of ours: its generation's event, then the task, then
+   its verified handle; confirm the exit.
+4. **Keep the old:** the copy renamed to `ak820-agent.exe.old`, the task's
+   definition saved as XML in memory.
+5. **Replace:** the staged new copy renamed into place; the task registered
+   (or re-enabled) with the new definition.
+6. **Start and prove:** start the task and wait (20 s) for a fresh status
+   from a process of ours with the new version. **No fresh status is a
+   failure.**
+7. **On failure** at 5 or 6: stop what started, put back the `.old` copy
+   and the saved definition (or delete the task if there was none), start
+   it if it ran before, and say what failed; if putting back fails too,
+   leave the task disabled and the window shows **Repair needed** with the
+   reason. On success, delete `.old`.
+
+**Off:** the same lock, fence and stop, then delete the app's task; the
+copy stays.
+
+**What "from observation" covers, and what W1 must prove.** Each operation
+reads the tasks, processes and copy as they are before it acts, and checks
+its post-condition after (the task as written, the daemon fresh or gone).
+That leaves one hazard: a Task Scheduler request from a controller that
+died mid-call landing **after** a later operation succeeded. W1 measures
+whether a request can complete after its caller's death; if it can, a
+registration change gets a completion boundary (each request tagged with
+the operation's id in the task's description, a later operation refusing
+to report success until it has seen its own id stable across a settle)
+before anything ships. A live controller stuck holding the lifecycle
+mutex is shown with its pid, and **Force** ends it (a verified process of
+ours, after a confirmation), after which the next operation starts from
+observation.
+
+**After an update:** Velopack restarts the app. If the app's task is
+registered and the copy's version differs, the app runs On. Until then the
+old daemon keeps running, untouched by the update; the window shows the
+mixed versions, tolerating an older status file's missing keys, and offers
+Repair if the refresh failed.
+
+**Velopack's hooks,** matched first in `main()`, before Velopack's own
+startup and the single-instance mutex:
+
+- `--veloapp-install`: register the update task. The first normal launch
+  then switches the agent on (above).
+- `--veloapp-updated`, `--veloapp-obsolete`: nothing.
+- `--veloapp-uninstall`, in this order, so a hook cut short leaves least:
+  delete the update task; fence and delete the app's task; close every
+  other app process of ours (the window, an update check: their
+  single-instance window message, then their verified handles after a
+  short wait; the executing hook excluded); stop the daemon; end a
+  running bundled `ak820.exe`; delete the copy. It exits 0 regardless.
+
+**Cleanup without the app:** a hook cut short can leave a running daemon,
+or an app task, or the update task. Two backstops, whichever runs first:
+
+- **The daemon:** a managed daemon checks, at start and hourly, the
+  **installation-presence fact** W1 proves survives an update but not an
+  uninstall (the candidate: Velopack's own uninstall entry under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AK820Agent`,
+  checked twice a minute apart, an inspection error counting as present).
+  If the app is gone, it takes the lifecycle mutex, checks again, deletes
+  its own two tasks (verified as ours) and exits.
+- **No daemon:** an update task left behind runs an executable that no
+  longer exists and does nothing; an app task left without a copy fails
+  to start and does nothing. Both are inert, are listed by `ak820 status`,
+  and are removed by `ak820 uninstall --app-leftovers` (a CLI command that
+  deletes only tasks named `AK820Agent-*-<the user's SID>` whose action is
+  missing). W1 measures how often a hook is cut short at all.
+
+**Other app processes:** the window and an update check share a per-user
+single-instance mutex, taken without waiting (a second launch activates
+the window and exits). An update leaves a running bundled `ak820.exe`, and
+Velopack's apply waits for or fails on it (W1).
 
 ## The window
 
@@ -270,39 +325,53 @@ waiting** by every supported participant, held for:
   children run under it);
 - the whole of an `ak820 clock` read.
 
-An existing name, or access denied (another account's), means another
-participant: the daemon doesn't start with `--clock` (its task retries a
-minute later, as today), the timekeeper exits saying who has the clock, and
-`ak820 clock` refuses. On Windows `--anyway` is gone: to read the clock by
-hand, switch the agent off. Its creation is atomic, so any two
-participants starting together can't both proceed. It also announces a
-sleeping revised timekeeper to every account.
+**Refusal:** an existing name, or access denied (another account's), means
+another participant. The daemon exits with status 2, which its task's
+restart policy retries a minute later (999 times, `task.rs:177`: finite,
+and the window says "waiting for the clock: held by another program" from
+the status file's last line, not "running"). The timekeeper exits non-zero
+with the same words (its own task, if registered, retries; by hand, it's
+printed). `ak820 clock` refuses. On Windows `--anyway` is gone. Every
+claimant that fails closes its handle at once. The lock's creation is
+atomic, so two participants starting together can't both proceed, and it
+announces a sleeping revised timekeeper to every account.
 
 **At the protected boundary,** after taking the lock and before any RTC
-command: refuse if any `ak820ctl.exe` runs (an orphan of a dead timekeeper,
-or a hand-run one; never killed by the agent), then start clean: drain,
-`RESYNC_SETTLE`, drain, refusing if input is still arriving. For the daemon
-that's its clock loop starting `unresolved` (a one-line change, "Shared
-seams"); for `ak820 clock`, its own open. `WAIT_ABANDONED` doesn't arise
-(nothing waits), and a lock whose holder died is simply free, with the
-clean start covering what it left.
+command: the legacy checks for this caller (the preflight, below), then a
+clean start. The daemon's clock loop starts `unresolved` (Hutch's
+`6483520`), so its first open drains, waits `RESYNC_SETTLE` and drains. An
+`ak820 clock` read does the same on its own handle. The revised timekeeper
+waits `RESYNC_SETTLE` after taking the lock and before its first
+`ak820ctl` run: a late reply to the previous holder reaches only the
+handles open when it arrives, and its child's handle isn't open yet (W1
+checks this with Python as the next holder). A lock whose holder died is
+simply free; the clean start covers what it left.
 
 Legacy, outside this: an unrevised timekeeper or an older CLI's `ak820
-clock`, started by hand beside a running agent. The daemon's startup
-refusals stay (`daemon.rs:138`); INSTALL.txt says to switch the agent off
-before using them.
+clock` started by hand **while an agent is running**. What is already
+running when a supported participant starts is checked (below). INSTALL.txt
+says it plainly: before using an older tool by hand, switch the agent off
+and keep it off (its task disabled) until you're done.
 
 ## The preflight, by caller
 
 | Caller | Refuses on |
 |---|---|
-| **A managed daemon's start** | the clock lock not taken (with `--clock`); an `ak820ctl.exe` after taking it; the Python timekeeper's task registered; the CLI's `\ak820pro\AK820Pro-agent` registered (another install); its own task not registered or not pointing at its own image |
-| **A CLI daemon's start** | as today, plus the clock lock not taken, an `ak820ctl.exe` after it, and the user's `\AK820Agent-app-<SID>` registered (its own `AK820Pro-agent` is expected) |
-| **The window's On** | the CLI's task or the Python tasks registered; `Global\ak820pro-agent` held with no daemon of ours; the clock lock held while no daemon of ours runs; `Global\ak820pro-nowplaying` held with no daemon; an `ak820ctl.exe`; a timekeeper process recognised by its command line (`ProcessCommandLineInformation`, the user's own); an `ak820.exe` running from outside our roots |
-| **`ak820 clock`** | the clock lock not taken; an `ak820ctl.exe` after it; the timekeeper's task registered |
+| **A managed daemon's start** | the clock lock not taken (with `--clock`); then the clock-entry checks; the CLI's `\ak820pro\AK820Pro-agent` registered (another install); its own task not registered or not pointing at its own image |
+| **A CLI daemon's start** | as today, plus the clock lock not taken, the clock-entry checks, and the user's `\AK820Agent-app-<SID>` registered (its own `AK820Pro-agent` is expected) |
+| **The window's On** | the CLI's task or the Python tasks registered; `Global\ak820pro-agent` held with no daemon of ours; the clock lock held while no daemon of ours runs; `Global\ak820pro-nowplaying` held with no daemon; the clock-entry checks |
+| **`ak820 clock`** | the clock lock not taken; then the clock-entry checks; the timekeeper's task registered |
 
-A scheduler query that fails is a finding, never a pass. Every finding is
-named in the refusal.
+**The clock-entry checks,** run after taking the clock lock by every
+caller: an `ak820ctl.exe` running; a Python process whose command line
+names `ak820-timekeeper.py`; an `ak820.exe` other than the caller whose
+command line is a `clock` read. Command lines come from
+`ProcessCommandLineInformation` for the user's own processes; another
+account's processes are covered by the clock lock (revised) and not at all
+(legacy, documented). **Process inspection fails closed:** the snapshot's
+walk tells `ERROR_NO_MORE_FILES` apart from an error (today's helper
+doesn't, `process.rs:28`), and a process that can't be inspected counts as
+a finding. A scheduler query that fails is a finding too.
 
 ## The installers
 
@@ -311,17 +380,17 @@ named in the refusal.
   refuses while the user's app task is registered or a managed daemon runs;
   `uninstall` acts on `AK820Pro-agent` only. `ak820 status` lists the app's
   tasks.
-- **The PowerShell installer** takes the lifecycle mutex only around its
-  checks and task changes:
+- **The PowerShell installer** takes the lifecycle mutex for each whole
+  operation, as the app does:
   - **install refuses** while an app install exists (the user's app task,
     `%LOCALAPPDATA%\AK820Agent\`, a managed daemon, or the clock lock
     held), rechecked under the mutex; a scheduler error refuses, and a
     missing task is told apart from a failed query.
-  - **`-Uninstall` is always allowed** (the window's migration): disable
-    the Python tasks; outside the mutex, stop the timekeeper and now-playing
+  - **`-Uninstall` is always allowed** (the window's migration), all under
+    the mutex: disable the Python tasks; stop the timekeeper and now-playing
     processes identified by their command lines and their `ak820ctl.exe`
     children by parent pid and a creation time after the parent's, each
-    held by handle; confirm them gone; then, under the mutex, unregister.
+    held by handle; confirm them gone; unregister.
   - The revised timekeeper takes the clock lock on Windows.
 
 ## Changes to the Rust agent
@@ -335,7 +404,8 @@ Windows-only, under `src/platform/windows/` and `src/bin/`, unless in
    stop event.
 3. The clock lock for the daemon and `ak820 clock`, the `ak820ctl` check
    at the boundary, `--anyway` removed on Windows.
-4. The preflight by caller; the daemon's own cleanup.
+4. The preflight by caller, with a process walk that fails closed; the
+   daemon's own cleanup; `ak820 uninstall --app-leftovers`.
 5. The CLI's fence and its diagnostic-only mode under the app's root.
 6. The icon and version resources in all three executables (`build.rs`,
    the Windows SDK's `rc.exe`; a development build without it warns, a
@@ -343,10 +413,9 @@ Windows-only, under `src/platform/windows/` and `src/bin/`, unless in
 
 ## Shared seams
 
-- **`ClockLoop` starts `unresolved`** (`agent.rs:929`): the daemon's first
-  clock open after start, and so after taking the clock lock, resyncs. On
-  macOS it costs one 250 ms wait at the first open. One line, after a word
-  with Hutch.
+- **`ClockLoop` starts `unresolved`** (Hutch's `6483520`): the daemon's
+  first clock open after start, and so after taking the clock lock,
+  resyncs. On macOS it costs one 250 ms wait at the first open.
 - **No `Platform::clock_txn()`:** the transaction lock is gone, so that
   seam isn't needed (Hutch had handed it over; handed back).
 - **The status keys** are Hutch's (`a635bc5`); Windows adds no word to
@@ -374,21 +443,30 @@ Windows-only, under `src/platform/windows/` and `src/bin/`, unless in
   member set to equal the manifest's exactly, each member's hash, and the
   nuspec's id and version to match; checks each marked executable's
   Authenticode signature, timestamp and signer (by subject: Trusted
-  Signing's certificates rotate). It then hands **that file** to
-  `Update.exe`, rechecking its hash immediately before, with nothing
-  re-selected from the feed (W2 confirms Velopack applies the file it was
-  given). Anything else stops the update and says why. On the next start,
-  On checks the daemon's source against the same manifest before copying
-  it: a second layer.
+  Signing's certificates rotate). It then **keeps the proof:** the manifest and its
+  signature, written to `%LOCALAPPDATA%\ak820pro\app\manifests\` under the
+  target version (a temporary name, then a rename) **before** the handoff;
+  then hands **that file** to `Update.exe`, rechecking its hash immediately
+  before, with nothing re-selected from the feed (W2 confirms Velopack
+  applies the file it was given). Anything else stops the update and says
+  why. After the restart, On re-verifies the kept manifest's signature and
+  checks the daemon's source against it before copying: a second layer.
+  With the copy at version A and the app at B, On uses B's proof; **if B's
+  proof is missing** (a crash before it was written can't happen, since it
+  is written first; a deleted file can), On falls back to the first-install
+  rule (the Authenticode signer alone), logs it, and the window shows it.
 - **No downgrades:** newer than the running version, by the signed
   manifest, whatever the feed says.
 - **The key:** the release refuses to run without the private key, checks
   that it derives the committed public key and that the signature it
   makes verifies, and never generates one implicitly (only
   `-NewUpdateKey`, on JD's request). JD keeps the private key backed up in
-  his password manager. The app accepts a short list of public keys, so a
-  new key is introduced by a release signed with the old one that carries
-  both, before the old one is dropped.
+  his password manager. The app accepts a short list of public keys. A new
+  key K2 arrives in a release whose app knows both; from then on **every
+  manifest is signed by both keys** (two signature files), so a client
+  that skipped that release still verifies with K1; K1's signature is
+  dropped only after a year with no K1-only client expected, and never
+  without JD's word.
 - **Asking first,** as Sparkle: the window shows the version and its notes
   and installs on a click.
 - **Weekly while the window is closed:** the update task's
@@ -397,8 +475,8 @@ Windows-only, under `src/platform/windows/` and `src/bin/`, unless in
   exits on a decline, its window's close, or nothing new.
 - **Continuity:** the feed URL compiled into an install keeps answering;
   moving it takes a release that knows both, published while the old one
-  serves; nothing a feed references is deleted. O1 is settled before the
-  first install ships.
+  serves; nothing a feed references is deleted. The URL is
+  `https://downloads.jdlien.com/ak820-agent/win/` (JD, 12-07).
 - **The firmware guard** is the Mac's: the table compiled in, the online
   `firmware-manifest.json` for newer firmware; unknown, stale or
   wireless-only says so and the owner chooses. A warning, never a lock.
@@ -450,9 +528,9 @@ upload, then the Mac's disk image from Buzz and these Windows steps, in
 either order. Once JD has added the Azure secrets, `SIGNING_REQUIRED` makes
 a tag build sign the zip's two executables before zipping, take the sums
 after, and fail without the secrets; until then the zip ships unsigned and
-its notes say so. Asked of Hutch for `release-firmware.sh`: the same
-absence-versus-failure rule before `--clobber` (a failed download currently
-falls through to it), and untracked files in its inputs counted.
+its notes say so. Hutch's `6483520` gave `release-firmware.sh` the same
+absence-versus-failure rule before `--clobber` and counts untracked files
+under the release's inputs.
 
 ## The gates
 
@@ -479,13 +557,13 @@ not by an API's return code.
 
 | Spike | Acceptance |
 |---|---|
-| **W1, the lifecycle** | A minimal signed package of the real daemon and a stub app. The hooks: arguments, path, version, timing, timeout, a non-zero exit, an overrun; Velopack restarting the app after an apply; what it does with a running bundled `ak820.exe` at apply and uninstall. Repair reaching a clean state from each of: a task without a copy, a copy without a task, a stopped task, an old copy, a hook or window killed mid-operation (mid Task Scheduler call included, its late effect observed), an abandoned lifecycle mutex. Uninstall with the window open and a diagnostic running; uninstall with its hook killed, then the daemon's own cleanup. An update applied from the weekly task with the agent on. Tasks: root-folder creation by two standard users in both orders beside a legacy `\ak820pro`; neither able to replace or delete the other's. The stop event: precreated, signalled, wrong type, denied. An old CLI's `install` and `uninstall`, with and without `AK820Pro-agent` registered. The new CLI and the PowerShell installer at once, and across two users. The clock: a revised timekeeper starting during an `ak820 clock` read and the reverse; a timekeeper killed with its `ak820ctl` child surviving; the daemon's first sync after another participant's timed-out read takes no stale reply. If Velopack's hooks can't hold an Off, the fallback is the daemon's own cleanup, measured here. |
-| **W2, trust** | The first signed `Setup.exe` through a browser on a clean standard-user machine: SmartScreen and UAC as seen; every signature. What Velopack itself checks; then the app's checks on the real apply path against: an altered manifest, signature, feed or package; a missing or wrong key; another id or channel; an older JD-signed package relabelled as newer; a package mixing two releases' members; an extra, renamed or duplicate member; a delta entry; another signer; an expired or rotated certificate; an older version; a redirect; a cut download; the feed changing between authentication and apply. **Accepted only if no replacement code runs unauthenticated.** |
+| **W1, the lifecycle** | A minimal package of the real daemon and a stub app (signed when O2 is settled; the lifecycle doesn't need it). The hooks: arguments, path, version, timing, timeout, a non-zero exit, an overrun; Velopack restarting the app after an apply; what it does with a running bundled `ak820.exe` at apply and uninstall. **Whether `current\` or the uninstall entry is ever missing during an apply**, with the updater suspended mid-way: the presence fact chosen from what survives. **Whether a Task Scheduler request completes after its caller is killed**, and whether it can land after a later operation succeeded: if so, the completion boundary goes in before anything ships. On failing after each of copy, register and start, with a restart during the replacement: the old copy and task back, or Repair needed, never a silent half. Repair from: a task without a copy, a copy without a task, a stopped task, an old copy, a killed controller (mid-call included), an abandoned lifecycle mutex, a live stuck controller (Force). Uninstall: never switched on; with the daemon already stopped; with the window and an update check open and a diagnostic running; cut short after each step, then the daemon's cleanup or the inert leftovers and `--app-leftovers`; the daemon's cleanup during an update and a reinstall (it must not fire). An update applied from the weekly task with the agent on; a refresh that fails, leaving mixed versions with a working Repair. Tasks: root-folder creation by two standard users in both orders beside a legacy `\ak820pro`; neither able to replace or delete the other's. The stop event: precreated, signalled, wrong type, denied. An old CLI's `install` and `uninstall`, with and without `AK820Pro-agent` registered. The new CLI and the PowerShell installer at once and across two users; a PowerShell removal racing an installation. The clock: a revised timekeeper starting during an `ak820 clock` read and the reverse; the daemon's retries while a read holds the lock; a timekeeper killed with its `ak820ctl` child surviving; a late reply after another participant's timed-out read, with the daemon and with Python as the next holder. |
+| **W2, trust** | The first signed `Setup.exe` through a browser on a clean standard-user machine: SmartScreen and UAC as seen; every signature. What Velopack itself checks; then the app's checks on the real apply path against: an altered manifest, signature, feed or package; a missing or wrong key; another id or channel; an older JD-signed package relabelled as newer; a package mixing two releases' members; an extra, renamed or duplicate member; a delta entry; the kept proof deleted before the restart; a client that skipped the release introducing a new key; another signer; an expired or rotated certificate; an older version; a redirect; a cut download; the feed changing between authentication and apply. **Accepted only if no replacement code runs unauthenticated.** |
 | **W3, the resources** | Builds from the documented directories on gremlin and CI, macOS untouched; all three PEs inspected; a resource change triggers a rebuild. |
 
 ## Order
 
-1. The icon (`scripts/build-windows-icons.ps1`; JD's radius) and W3.
+1. The icon (`scripts/build-windows-icons.ps1`, option B) and W3.
 2. W1 and W2.
 3. Rust: the procedure moved into the library, identity, `managed`, the
    stop event, the clock lock and the `unresolved` start, the preflight,
@@ -493,7 +571,7 @@ not by an API's return code.
    installer and the timekeeper's clock lock. With tests.
 4. The window app.
 5. The release script; a signed test build; the gates.
-6. The feed (O1), the first release; `INSTALL.txt` and the README's
+6. The feed (Rachel's folder), the first release; `INSTALL.txt` and the README's
    Windows section rewritten.
 
 ## What stays on disk
@@ -507,17 +585,13 @@ old CLI's binaries in `%LOCALAPPDATA%\ak820pro\bin`. INSTALL.txt lists them.
 
 ## Open
 
-- **O1, the update feed's host:** the repository read through
-  `raw.githubusercontent.com`, as the Mac's `site/appcast.xml` is (the
-  packages then live in the repository, about a megabyte a release), the
-  release's own assets if Velopack's feed can name absolute URLs (W2), or
-  a server JD owns, as Blaze Viewer's. It must keep answering.
 - **O2, the signing credentials:** Blaze Viewer's `.env.release` read in
   place for the Azure values, or copied here; the Ed25519 key is new.
+  Needed for W2, not for W1 or W3.
 
 ## JD's steps
 
-- O1 and O2; the icon's radius.
+- O2.
 - The Ed25519 update key (`release-windows.ps1 -NewUpdateKey`; the private
   half into `.env.release` and the password manager, the public half
   committed).
