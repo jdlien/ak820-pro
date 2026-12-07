@@ -1423,7 +1423,7 @@ and the gauge's slept seconds with it. Left as is: small against a sleep of
 minutes to hours. Fix it with `wk_ticks0` (Gremlin's branch has it) if the
 gauge's energy count ever needs it.
 
-## The agent in its own repo: a notarized Mac release, a signed Windows build (2026-10-20) -- pending, for later
+## The agent in its own repo: a notarized Mac release, a signed Windows build (2026-10-20) -- the repo move dropped 12-07; the Mac app in `MAC-APP-PLAN.md`, built here
 
 JD is fine with moving `ak820-agent/` to a separate repository and
 releasing it properly from there:

@@ -14,7 +14,8 @@ and signs a `.dmg`, but nothing is notarized, tagged or published; the
 Releases hold only the Windows v0.1.0/v0.1.1. **Decided 10-20:** Phase 6
 goes ahead later, from a separate repo for the agent, with a notarized Mac
 release and a signed Windows build ([`BACKLOG.md`](BACKLOG.md), "The agent
-in its own repo"). The helper is vendored in `ak820-agent/helper/` (`f5121e5`), and
+in its own repo"). **Revisited 12-07:** built here, as a notarized
+**AK820 Agent.app** ([`MAC-APP-PLAN.md`](MAC-APP-PLAN.md)). The helper is vendored in `ak820-agent/helper/` (`f5121e5`), and
 the per-exchange memory growth found afterwards is fixed (`bf7b7f3`,
 [`AK820-AGENT-MACOS-LEAK-PLAN.md`](AK820-AGENT-MACOS-LEAK-PLAN.md)). Audits:
 [Phase audits](#phase-audits).
