@@ -208,8 +208,14 @@ VM's Safari from the Mac over Parallels' private network.
   `/Applications`; the image ejected and the agent killed: launchd restarted
   it from `/Applications`. A reboot: the agent started at login. Switched
   off: the job and its process gone.
-- **Still owed:** Bluetooth and the dongle on JD's Mac (a VM can't see the
-  keyboard's BLE); an update end to end with a release candidate.
+- **On JD's Mac with the keyboard** (the app's agent, 13:44-13:47): the
+  cable out on BT, the agent went to the lock lights in ~15 s (7 frames, no
+  retries or failures: the title, the transport, the next track); on 2.4G
+  the radio qualified in 3 s and carried the track, the lock lights standing
+  down. The Bluetooth clock frame didn't get its turn (the switch to 2.4G
+  came inside the 10-minute hold-off after a USB sync); the same agent held
+  the clock within ~20 ms over Bluetooth on 10-21.
+- **Still owed:** an update end to end with a release candidate.
 
 ## The window's look (12-07)
 
