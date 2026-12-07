@@ -223,12 +223,16 @@ resident but the agent.
 
 - **Sparkle 2** through SwiftPM, as in Blaze Viewer; asks before
   installing. `CFBundleVersion` increases with every release.
-- **The feed is published last and stays put:** on the project's GitHub
-  Pages site (`site/`), written only after the release's disk image is
-  uploaded, so it never points at a missing file. The release workflow
-  publishes the Windows zip before any Mac asset exists, which rules out
-  GitHub's `releases/latest/download` redirect. It keeps the last few
-  items, not one.
+- **The feed is published last and stays put:** `site/appcast.xml`, read
+  straight from the repository
+  (`https://raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml`),
+  committed only after the release's disk image is uploaded, so it never
+  points at a missing file; `release-macos.sh --check-feed` then waits until
+  it offers the new version at the signed length. Not the Pages site
+  (12-07): its one workflow gates on the power page's checks, so a failing
+  power check would hold every update back. Not GitHub's
+  `releases/latest/download` redirect: the release workflow publishes the
+  Windows zip before any Mac asset exists. It keeps the last few items.
 - **The EdDSA key is JD's to make:** `generate_keys --account ak820-agent`
   in JD's keychain; its public key in `Info.plist`.
 - **The firmware guard asks, it doesn't decide** (review P0 4). The board

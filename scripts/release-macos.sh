@@ -3,6 +3,7 @@
 # after Blaze Viewer's scripts/release-macos.sh. From a clean checkout at the tag:
 #
 #   scripts/release-macos.sh vX.Y.Z [--min-firmware vA.B.C] [--no-upload] [--allow-dirty]
+#   scripts/release-macos.sh vX.Y.Z --check-feed     after site/appcast.xml is pushed
 #
 #  1. preflight: a clean tree at the tag; Cargo.toml's version is the tag's;
 #  2. cargo test, then scripts/build-macos-app.sh (built and signed inside-out);
@@ -14,8 +15,11 @@
 #     written into site/appcast.xml (the three newest items kept);
 #  6. uploaded to the tag's GitHub release beside the Windows zip and the
 #     firmware (CI makes the release; this waits for it).
-# Then commit site/appcast.xml on main: the Pages workflow publishes it at
-# https://jdlien.github.io/ak820-pro/appcast.xml, after the disk image exists.
+# Then commit site/appcast.xml on main and push: the app reads it straight from
+# the repository (FEED below), with no workflow in between: the Pages workflow,
+# which gates on the power page's checks, would hold an update back whenever
+# those fail. --check-feed then waits until the published feed offers the new
+# version and its disk image downloads at the signed length.
 #
 # --min-firmware names the oldest firmware release this agent needs
 # (default: the tag itself, since the agent and the firmware move together).
@@ -28,16 +32,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 TAG="${1:?usage: release-macos.sh vX.Y.Z [--min-firmware vA.B.C] [--no-upload] [--allow-dirty]}"; shift
-MINFW="$TAG"; UPLOAD=1; ALLOW_DIRTY=0
+MINFW="$TAG"; UPLOAD=1; ALLOW_DIRTY=0; CHECK_FEED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --min-firmware) MINFW="${2:?}"; shift 2 ;;
     --no-upload) UPLOAD=0; shift ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
+    --check-feed) CHECK_FEED=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
 VERSION="${TAG#v}"
+FEED="https://raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml"
 PROFILE="${NOTARY_PROFILE:-photoblaze-notary}"
 APPSRC="$ROOT/ak820-agent/macos-app"
 APP="$APPSRC/build/AK820 Agent.app"
@@ -45,6 +51,23 @@ DIST="$APPSRC/dist"
 DMG="$DIST/AK820Agent-$VERSION.dmg"
 SHA="$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')"
 die() { echo "release-macos: $*" >&2; exit 1; }
+
+if [ "$CHECK_FEED" = 1 ]; then
+  echo "==> waiting for $FEED to offer $VERSION (GitHub caches it ~5 min)"
+  for _ in $(seq 1 60); do
+    XML="$(curl -fsSL -H 'Cache-Control: no-cache' "$FEED?t=$(date +%s)" 2>/dev/null || true)"
+    case "$XML" in *"<sparkle:shortVersionString>$VERSION<"*) break ;; esac
+    sleep 10
+  done
+  case "$XML" in *"<sparkle:shortVersionString>$VERSION<"*) ;; *) die "the feed doesn't offer $VERSION after 10 min";; esac
+  ITEM="$(python3 -c 'import re,sys; v=sys.argv[1]; x=sys.stdin.read(); m=re.search(r"<item>(?:(?!</item>).)*<sparkle:shortVersionString>"+re.escape(v)+r"<(?:(?!</item>).)*</item>", x, re.S); print(m.group(0) if m else "")' "$VERSION" <<< "$XML")"
+  URL="$(sed -n 's/.*enclosure url="\([^"]*\)".*/\1/p' <<< "$ITEM")"
+  LEN="$(sed -n 's/.*length="\([0-9]*\)".*/\1/p' <<< "$ITEM")"
+  GOT="$(curl -fsSIL "$URL" | awk 'tolower($1)=="content-length:" {n=$2} END {gsub("\r","",n); print n}')"
+  [ -n "$URL" ] && [ "$GOT" = "$LEN" ] || die "the feed's disk image $URL answers length '$GOT', the item says '$LEN'"
+  echo "    the feed offers $VERSION; $URL downloads at the signed length ($LEN bytes)"
+  exit 0
+fi
 
 echo "==> preflight"
 CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' ak820-agent/Cargo.toml | head -1)"
@@ -134,4 +157,4 @@ if [ "$UPLOAD" = 1 ]; then
   gh release view "$TAG" >/dev/null 2>&1 || die "no release $TAG after 15 min (did the tag push run the release workflow?)"
   gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
 fi
-echo "==> done. Now commit site/appcast.xml on main and push: Pages publishes the feed."
+echo "==> done. Now commit site/appcast.xml on main, push, and run: $0 $TAG --check-feed"

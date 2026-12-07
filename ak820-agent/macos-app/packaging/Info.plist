@@ -29,7 +29,7 @@
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://jdlien.github.io/ak820-pro/appcast.xml</string>
+	<string>https://raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>WrHxkKyOyrxEEmorGqjbLR8kZVcH74AYGg+95DiYX3E=</string>
 	<key>SUScheduledCheckInterval</key>
