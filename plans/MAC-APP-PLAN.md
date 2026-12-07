@@ -155,9 +155,24 @@ AK820 Agent.app/Contents/
   once. The hand-installed agent's old grant doesn't carry over. So the app
   asks in its own process and then restarts its agent; the daemon still
   never asks.
-- **Still to see:** the Login Items row (its name and icon); moving the app,
-  trashing it while on, logging out and in; Automation's attribution for
-  Music and Spotify (expected to be the app's too, as Input Monitoring is).
+- **Login Items:** "AK820 Agent.app" with the bunny icon under Background
+  App Activity, "Running in background", with its own switch: a second way
+  to turn it off that the app must notice.
+- **Moving the app breaks the agent:** once it exits, launchd can't find its
+  program (exit 78, `EX_CONFIG`, retried for ever). `register()` alone then
+  answers "enabled" and fixes nothing; `unregister()` then `register()` from
+  the new place does. The grant survives the move. So the app checks at each
+  launch that its agent is alive (`updated=` fresh) and re-registers if not.
+- **Trashing the app while on:** the agent runs until it exits, then the
+  registration is left dead (`EX_CONFIG`, no process, nothing in the way).
+  The window's "switch off" is the way to uninstall; the README says so.
+  Whether macOS clears the dead one at the next login: the gate's relogin.
+- **Automation:** with the helper unloadable, the agent asked Music over
+  AppleScript, macOS showed its consent dialog, and after JD's OK the read
+  worked. It also found a bug: the track script no longer compiled on
+  macOS 27 (`st` as a variable, -2741), fixed in `0011742` with a test that
+  compiles it against Music's dictionary.
+- **Still to see:** logging out and in (the gate).
 
 ## The window's look (12-07)
 
