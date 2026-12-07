@@ -51,6 +51,12 @@ if [[ -n $(git -C "$FW" status --porcelain --untracked-files=no) ]]; then
 fi
 at=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)
 [[ $at == "$TAG" ]] || die "this checkout is not at $TAG (git describe says '${at:-no tag}'); check the tag out first"
+# The parent checkout clean too, not only the firmware's (Warren's plan, codex): the
+# assets, via.json and this script come from it.
+if [[ -n $(git -C "$ROOT" status --porcelain --untracked-files=no) ]]; then
+    git -C "$ROOT" status --short --untracked-files=no >&2
+    die "this checkout is dirty; the release is made from the tag as committed"
+fi
 
 # newest clean build of HEAD for a flavour, or nothing
 pick() { ls -t "$OUT"/via-"$1"-"$short"-2*.bin 2>/dev/null | grep -v -- '-dirty-' | head -1 || true; }
@@ -106,17 +112,26 @@ cp "$via" "$stage/via.json"
 # own build record, so an agent can tell which release a board runs. Agreed with
 # Warren (MAC-APP-PLAN.md, WINDOWS-INSTALLER-PLAN.md, O3). Its rows go into the
 # committed ak820-agent/firmware-releases.json too (below), which the apps embed.
-python3 - "$TAG" "$stage" "$daily" "${fpb:-}" > "$stage/firmware-manifest.json" <<'PY'
+python3 - "$TAG" "$stage" "$daily" "${fpb:-}" "$pin" > "$stage/firmware-manifest.json" <<'PY'
 import hashlib, json, sys
-tag, stage, daily, fpb = sys.argv[1:5]
+tag, stage, daily, fpb, pin = sys.argv[1:6]
 builds = []
 for flavor, src, name in (("daily", daily, "ak820pro-via.bin"), ("fpb", fpb, "ak820pro-via-fpb.bin")):
     if not src:
         continue
     rec = json.load(open(src[:-4] + ".json"))
-    if rec.get("flavor") != flavor or not rec.get("token"):
-        sys.exit(f"{src}: its build record has no {flavor} token")
     sha = hashlib.sha256(open(f"{stage}/{name}", "rb").read()).hexdigest()
+    # The record must describe the very file uploaded (Warren's plan, codex): its
+    # hash, a clean build, deps.lock's pinned commit, the flavour, a token.
+    problems = [why for ok, why in (
+        (rec.get("flavor") == flavor, f"flavour {rec.get('flavor')!r}, not {flavor!r}"),
+        (bool(rec.get("token")), "no token"),
+        (rec.get("bin_sha256") == sha, f"bin_sha256 {rec.get('bin_sha256')} isn't the uploaded file's {sha}"),
+        (rec.get("dirty") is False, f"dirty {rec.get('dirty')!r}"),
+        (rec.get("git_head") == pin, f"git_head {rec.get('git_head')} isn't deps.lock's pin {pin}"),
+    ) if not ok]
+    if problems:
+        sys.exit(f"{src}: its build record doesn't match: " + "; ".join(problems))
     builds.append({"flavor": flavor, "token": rec["token"], "bin": name, "sha256": sha, "git_head": rec["git_head"]})
 print(json.dumps({"tag": tag, "builds": builds}, indent=2))
 PY
@@ -144,6 +159,16 @@ for _ in $(seq 1 90); do
     sleep 10
 done
 gh release view "$TAG" >/dev/null 2>&1 || die "no Release for $TAG after 15 min -- did the tag push, and did .github/workflows/release.yml run?"
+# --clobber may replace an asset with the same bytes (a rerun), never with
+# different ones (Warren's plan, codex): published firmware doesn't change.
+published=$(mktemp -d)
+for f in "$stage"/*; do
+    name=$(basename "$f")
+    if gh release download "$TAG" -p "$name" -D "$published" >/dev/null 2>&1; then
+        cmp -s "$f" "$published/$name" || die "$TAG already carries a different $name; a published asset isn't replaced (a new tag, or delete it by hand)"
+    fi
+done
+rm -rf "$published"
 gh release upload "$TAG" "$stage"/* --clobber
 echo
 echo "release $TAG now carries:"
