@@ -174,6 +174,21 @@ AK820 Agent.app/Contents/
   compiles it against Music's dictionary.
 - **Still to see:** logging out and in (the gate).
 
+## S2's result (12-07)
+
+`ak820-agent/spikes/macapp/s2-package.sh`: S1's app notarized and stapled,
+then a disk image of it signed, notarized and stapled (profile
+`photoblaze-notary`: `NowPlayingNotary` isn't on Buzz; either serves, an
+app-specific password belongs to the Apple ID). Both read "Notarized
+Developer ID". The image quarantined as Safari does, mounted, the app copied
+out with `ditto`: every file in `/Applications/AK820 Agent.app` carried
+`com.apple.quarantine`, the helper included. Opened: macOS's downloaded-app
+question (JD's Open), then registration; **perl loaded the quarantined,
+notarized helper in place, no dialog, no hang**, and now playing came
+through MediaRemote (no fallback in the log). Input Monitoring carried over.
+So the helper stays in `Contents/Frameworks/`; no copy-out (change 1's
+fallback isn't needed).
+
 ## The window's look (12-07)
 
 Small and light: a compact window of menu-like rows, an icon, a label and
