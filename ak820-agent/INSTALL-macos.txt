@@ -47,7 +47,7 @@ Updates
 Uninstalling
   Turn the switch off, quit, and drag AK820 Agent to the Trash. (Turn it off
   first: trashed while on, the agent keeps running until it next stops, and
-  macOS keeps a dead entry for it until then.) The log and status files stay in
+  macOS keeps a dead entry for it after that.) The log and status files stay in
   ~/Library/Logs/ak820pro and ~/Library/Application Support/ak820pro; delete
   them by hand if you want them gone.
 
