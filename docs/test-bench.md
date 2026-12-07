@@ -1014,6 +1014,10 @@ until its reads run in a helper process. To stop a run, signal its own
 Python process (`pgrep -f 'MacOS/Python scripts/riden_step.py'`), not the
 shell that started it.
 
+**Retired 12-06:** the power logger stopped (23:14:19) and its
+LaunchAgent disabled; white's harness, logger and presser come out, and
+the keyboard goes back to ordinary use.
+
 **On 11-18:** the supply was off, as it had been since 23:29 11-17 (when
 ridenboard's link dropped), and the bench note said nothing was connected
 to the terminals.

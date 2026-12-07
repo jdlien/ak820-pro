@@ -96,8 +96,16 @@ dumped at 20:38 12-03 for the swap.
 
 ## Owed, in order
 
-1. **The bench is back (12-06):** the pack in the harness, `supply-on-pack`
-   off, relay 2 on, (0,13) Play/Pause again (`0x00AE`).
+1. **The bench is being retired (12-06).** The battery log dumped at
+   23:07 (`~/Documents/ak820pro-battlogs/log-20261206-*-prestrip.csv`);
+   the power logger stopped at 23:14:19 and its LaunchAgent disabled
+   (`launchctl enable gui/$UID/com.jdlien.ak820pro.powerlog`, then
+   `bootstrap`, brings it back). Next, JD's hands: the harness and the
+   presser's wires out, the pack straight onto the board, the silicone and
+   foam back in, the case closed. After that white is an ordinary keyboard:
+   no relay, no data-line switching, no logger; a flash takes a plain USB
+   cable and JD's `Fn`+`Esc`. Until JD has done it, relay 2 is on, the
+   data line off.
 2. **The reserve's last stage on the board: done but for two paths**
    (12-03/04; `docs/battery.md`, "The reserve's last stage";
    `history/riden-test2-20261203/`, `riden-timer-20261203/`,

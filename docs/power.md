@@ -156,7 +156,8 @@ The office worst case, 8 h of nonstop typing a day and asleep the other 16:
   white, the keyboard mostly untouched: a steady 47.5 mA (46.3-48.9),
   2,730 mAh in 57.5 h from full, the logger's count; **a full charge, ~3.4
   days to the RGB cut**. The keyboard read 23% at the end against ~30% by
-  that count (~1,160 of ~3,890 mAh left to the cut).
+  that count (~1,160 of ~3,890 mAh left to the cut); it had started at
+  88.5%, not 100, when the full pack went back in (its battery log).
 
 ### Modelled: the power modes at JD's use
 
