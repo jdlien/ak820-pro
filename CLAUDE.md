@@ -55,12 +55,13 @@ unexplained ≥25 ms stall count, which moved from 12 to 18 across a day of
 testing; a quiet night settles it, and **do not poll the board to
 investigate** — a health read is itself board traffic, and the daemon already
 samples it into its status file every 5 minutes.
-**macOS: built and running on JD's Mac since 2026-09-16, not released.** The
-LaunchAgent `com.jdlien.ak820pro.agent` owns now-playing (MediaRemote, through
-the vendored helper in `ak820-agent/helper/`, hosted by `/usr/bin/perl`) and
-the clock; the bash now-playing agent and the Python timekeeper are disabled
-there. No macOS build is published and nothing is notarized: Phase 6 stops
-before Apple. Status, owed checks and audits:
+**macOS: running on JD's Mac since 2026-09-16, released as AK820 Agent.app in
+v0.6.0 (12-08).** The app (`ak820-agent/macos-app/`, notarized, Sparkle
+updates; [`plans/MAC-APP-PLAN.md`](plans/MAC-APP-PLAN.md)) runs the agent as
+its own job `com.jdlien.ak820pro.app.agent`, which owns now-playing
+(MediaRemote, through the vendored helper in `ak820-agent/helper/`, hosted by
+`/usr/bin/perl`) and the clock. The bash now-playing agent and the Python
+timekeeper are retired (12-08). Status, owed checks and audits:
 [`plans/AK820-AGENT-CROSSPLATFORM-PLAN.md`](plans/AK820-AGENT-CROSSPLATFORM-PLAN.md).
 305 unit tests, the 2,309-case folding fixture, a 4-test replay of the
 timekeeper's log and a 2-test health capture. Read
@@ -774,19 +775,26 @@ agent's installer from here. `venv-win` (native python) stays for the
 development scripts.
 
 macOS host agents are LaunchAgents. **Since 2026-09-16 the Rust daemon owns
-now-playing and the clock** (`ak820 install --clock`, label
-`com.jdlien.ak820pro.agent`; binaries in
-`~/Library/Application Support/ak820pro/bin`, the status file one level up,
-log `~/Library/Logs/ak820pro/ak820-agent.log`). Install stops and disables
-the bash now-playing agent (`com.jdlien.ak820pro.nowplaying`) and the Python
-timekeeper (`com.jdlien.ak820pro.timekeeper`); `ak820 uninstall` re-enables
-them unless `--keep-bash-off` / `--keep-timekeeper-off`, and
-`hostagent/install-agents.sh` refuses to start either beside a daemon that owns
-its job. The MediaRemote helper is built by `scripts/build-helper-macos.sh`
-and the binaries signed by `scripts/sign-agent-macos.sh` (TCC keys Automation
-consent on the signature); `scripts/package-macos.sh` makes the release `.dmg`
-and stops before notarization. The user-facing description is
-`ak820-agent/INSTALL-macos.txt`.
+now-playing and the clock**; **since v0.6.0 (12-08) AK820 Agent.app is how it
+installs**: the app registers its own job `com.jdlien.ak820pro.app.agent`
+(SMAppService), and `scripts/release-macos.sh` releases it (run in JD's own
+Terminal: a sandboxed agent shell can't read the notarization profile;
+[`docs/releasing.md`](docs/releasing.md)). ⚠️ Pause or restart that job with
+`launchctl kill SIGSTOP|SIGCONT` or `launchctl kickstart -k
+gui/$UID/com.jdlien.ak820pro.app.agent`, and note that a Sparkle update
+doesn't restart a running agent yet. `ak820 install --clock` still installs the
+daemon alone from a clone (label `com.jdlien.ak820pro.agent`; binaries in
+`~/Library/Application Support/ak820pro/bin`), refused beside the app's job.
+Both write the status file to `~/Library/Application Support/ak820pro/` and
+the log to `~/Library/Logs/ak820pro/ak820-agent.log`. **The bash now-playing
+agent and the Python timekeeper are retired (12-08):** `nowplaying-macos.sh`,
+their LaunchAgent templates and `install-agents.sh` are deleted,
+`ak820-timekeeper.py` refuses to start (it stays as the clock's oracle);
+`ak820 install` and `ak820 uninstall` remove a leftover of either, and the
+app won't switch on beside one. The MediaRemote helper is built by
+`scripts/build-helper-macos.sh` and the binaries signed by
+`scripts/sign-agent-macos.sh` (TCC keys Automation consent on the signature).
+The user-facing description is `ak820-agent/INSTALL-macos.txt`.
 
 `build.sh` enforces the submodule pin, structural binary checks and via.json /
 enum sync; it refuses a dirty or off-pin tree. `flash.sh`, in order:
@@ -925,16 +933,16 @@ wired mode. `Fn`+`P` (pair) is unbound by default.
   starves everything else. (On Windows, contention, not exclusivity: the
   interface is shareable; replies are what collide. Measured 2026-09-05. On
   macOS a hidapi poller seizes it outright.) `ak820 status` shows the daemon
-  and the older agents; `hostagent/install-agents.sh --status` the older
-  agents alone. → [hardware.md](docs/hardware.md)
+  and any leftover of the retired agents. → [hardware.md](docs/hardware.md)
 - ⚠️ **Drawing to the LCD can eat keystrokes.** `lcd_draw_flash_text()` is
   synchronous, one LCD operation per glyph (~1.6 ms each); a full-screen
   `lcd_clear_rect()` blocks ~43 ms. Bulk drawing goes through the glyph queue,
   and big clears go in bands. Both rules were learned the hard way on
   2026-09-03. → [display.md](docs/display.md)
 - ⚠️ **Never edit an installed LaunchAgent plist with PlistBuddy** — it silently
-  strips the XML comments. Edit `hostagent/*.plist.in` and re-run the installer;
-  the daemon's plist is generated whole by `ak820 install`, so re-run that.
+  strips the XML comments. The daemon's plist is generated whole by `ak820
+  install`, so re-run that; the app's is in its bundle
+  (`ak820-agent/macos-app/packaging/`), so rebuild the app.
 - ⚠️ **Multiple sessions**: coordinate via SendMessage, claim files, flash only
   provenance-named artifacts. → [hardware.md](docs/hardware.md)
 - ⚠️ **SPI0's `DMACNT` never counts down.** It holds the programmed length;
@@ -1030,8 +1038,10 @@ ak820 clock [--raw]   # the RTC, printed as `ak820ctl clock --read` prints it
 `watch` is the one to reach for when something looks like contention: its drain
 lines name whose traffic is landing on our handle. There is deliberately **no
 CLI clock set**: one owner of the clock, or the lead learner is wrong. ⚠️ And
-**`ak820 clock` refuses while the Python timekeeper task is running** — our
-GET reply lands in its `ak820ctl`'s read and becomes one of *its* measurement
+**`ak820 clock` refuses beside any other clock owner** — a leftover Python
+timekeeper, the daemon with `--clock`, and on macOS AK820 Agent.app's job even
+while paused (`--anyway` is the answer for a deliberately paused one): our
+GET reply would land in the owner's read and become one of *its* measurement
 samples (the phase-2 audit's P1). `--anyway` accepts one possibly spoiled
 sync; the other commands only print a note, because their replies fail the
 C's version check rather than feed its learner.
@@ -1051,9 +1061,9 @@ generator checks the table against `ak820text.py`'s own `to_ascii` across all
 carrying a different Unicode version fails loudly instead of drifting.
 
 **Host tools** — `hostagent/` (`ak820text.py`, `ak820keymap.py`,
-`ak820health.py`, `ak820lighting.py`, `ak820battery.py`; and the older agents
-the daemon replaced, kept as the fallback: `nowplaying-macos.sh`,
-`ak820-timekeeper.py`, the LaunchAgent templates and `install-agents.sh`);
+`ak820health.py`, `ak820lighting.py`, `ak820battery.py`; `ak820-timekeeper.py`
+stays only as the clock's oracle and refuses to start: the Python and bash
+agents the daemon replaced are retired, 12-08);
 `scripts/` (soak, bt_faults, consolelog, check_via_sync); `time-util-ak820pro/` (`ak820ctl`, `assets/mkraw.py`,
 `mkanim.py`); `SonixFlasherC/` (flasher, libusb build).
 
