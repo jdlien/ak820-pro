@@ -85,7 +85,7 @@ idle. Screenshots are the firmware's own frames, rendered by its host test.
 Save up to seven sets of settings: the lighting, the screen's level, the
 indicators, the clock, the battery readout, the font and the Music setting. Resting on a
 profile for 0.3 s previews it, and a profile can be renamed by typing on the
-keyboard. Bind **Prof+** and **Prof-** in VIA to step through them with a key.
+keyboard. `Fn`+`A` and `Fn`+`S` step to the previous and next one.
 
 **Each side of the Win/Mac switch remembers its own settings.** Flip the
 switch and the other side comes back as you left it, saved as a profile or
@@ -316,13 +316,14 @@ The menu covers all of these. They are here for speed.
 | `Fn`+`Home` | Screen on/off |
 | `Fn`+`C` | Clock format |
 | `Fn`+`M` | Music: the time into the song, the time left, Music+clock, or off |
+| `Fn`+`A` / `S` | Previous / next settings profile |
 | `Fn`+`B` | Power mode |
 | `Fn`+`D` | Health page (hold to reset its counters) |
 | `Fn`+`Esc` | Bootloader |
 
-A board updated with `flash.sh` keeps its own VIA keymap, where `Fn`+`M` may
-do nothing yet: bind VIA's **Music** key (among its custom keycodes) on both
-Fn layers.
+A board updated with `flash.sh` keeps its own VIA keymap, where `Fn`+`M`,
+`Fn`+`A` and `Fn`+`S` may do nothing yet: bind VIA's **Music**, **Prof-** and
+**Prof+** keys (among its custom keycodes) on both Fn layers.
 
 ## Before you flash
 

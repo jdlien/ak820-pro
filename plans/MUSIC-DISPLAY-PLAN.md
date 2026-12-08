@@ -1,17 +1,20 @@
 # How the dashboard shows what's playing: a Music setting (plan, revision 4, 2026-12-07)
 
-**Status: on the mainline since 12-07** (`ak820pro-jdlien` fast-forwarded
-from `0d8da8b797` to `45ffe4f400`, revision 4, with the dongle clock's
-`radio-clock` under it, then to `8e10d62e13`, the VIA keymap regenerated
-with `Fn`+`M`; no `deps.lock` pin or tag yet), **for v0.6.0**, which waits
-for the dongle clock's tracking fix on the mainline (`clock-tracking`, merged
-after its G2 run 2: main's agent sends dongle frames every 60 s, which only
-that fix trims).
+**Status: on the mainline since 12-07, for v0.6.0** (`ak820pro-jdlien`
+fast-forwarded from `0d8da8b797` to `45ffe4f400`, revision 4, with the
+dongle clock's `radio-clock` under it, then to `8e10d62e13`, the VIA keymap
+regenerated with `Fn`+`M`). On 12-08 the dongle clock's tracking fix
+(`clock-tracking`: main's agent sends dongle frames every 60 s, which only
+that fix trims) was merged on top, `b4e2960b4f`, the release's source; its
+G2 run 2 is deferred to after the release. The merge touches none of the
+Music setting's files. Its builds: daily 26,720 B below the settings store
+(heap gap 1,768 B), dev 356 B (heap gap 256 B).
 Revision 4 passed on black (`history/music-black-20261207/`): the board
 walk, Bootloader from Diagnostics, the flash round trip, the cable-out cases
 and JD's eye; not run there, the same-pass stress with a track over an hour.
-White takes it with the dongle clock's tracking fix (`clock-tracking`, on
-top of it), whose dev image ends 488 B below the settings store. Revision 3
+White has run it since 23:14 12-07 in `clock-tracking` (`db2499171c`); the
+daemon's health read at 12:10 12-08: no stall >= 25 ms, the loop's widest
+gap 10 ms. Revision 3
 answers
 codex's review of revision 2, and its review of the code after
 ([`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md),
@@ -512,11 +515,16 @@ Help's two rows), done on JD's word.
 >   profiles.
 > - **Help** has two rows now, Shortcuts (with `Fn`+`M`) and More info.
 >
+> - **The default keymap** (a board flashed fresh, or with `--no-backup`):
+>   Play/Pause on the top row's Delete key (it was F19, for the test bench),
+>   and the previous and next settings profile on `Fn`+`A` and `Fn`+`S`.
+>
 > **Upgrading from v0.5.0:** `flash.sh` restores your own VIA keymap, which
 > has nothing on `Fn`+`M` yet. Bind VIA's **Music** key on both Fn layers:
 > load this release's `via.json` (Settings, Show Design tab, Load Draft
 > Definition), then pick **Music** among the custom keycodes for `M` on
-> layers 1 and 3. **Going back to v0.5.0:** an older firmware doesn't know
+> layers 1 and 3 (and, if you want them, **Prof-** and **Prof+** for `A`
+> and `S`). **Going back to v0.5.0:** an older firmware doesn't know
 > the Music setting; `flash.sh` restores your settings and profiles onto it
 > with Music back at Elapsed, and keeps your clock format.
 

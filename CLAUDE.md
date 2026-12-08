@@ -846,8 +846,9 @@ firmware.
   `customKeycodes[]`. APPEND ONLY** — inserting shifts every later keycode and
   corrupts existing VIA keymaps (`scripts/check_via_sync.py` guards this).
 - **The Next and Previous settings-profile keys** (`PROF_NXT`, `PROF_PRV`;
-  "Prof+" and "Prof-" among VIA's custom keycodes) are unbound by default:
-  bind them in VIA. A press loads the next or previous saved profile and
+  "Prof+" and "Prof-" among VIA's custom keycodes) are on `Fn`+`S` and
+  `Fn`+`A` in the default keymap since `8e10d62e13` (12-07); a board that
+  keeps an older VIA keymap binds them in VIA. A press loads the next or previous saved profile and
   names it in the dashboard's status band.
 - ⚠️ **VIA's macro buffer is 18 B since the 10-31 audit** (19 B from P5d,
   10-26): the profiles' block (seven profiles and the Win/Mac switch's
