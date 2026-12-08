@@ -60,7 +60,7 @@ pub struct Release {
 /// Standard base64 with padding, as `sign_update` prints a signature.
 pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     let s = s.trim();
-    if s.len() % 4 != 0 {
+    if !s.len().is_multiple_of(4) {
         return Err("base64 of a length not a multiple of 4".into());
     }
     let val = |c: u8| -> Result<u32, String> {
@@ -272,7 +272,7 @@ pub const MAX_IMAGE: usize = 256 * 1024;
 pub const IMAGE_ALIGN: usize = 64;
 
 pub fn check_image(image: &[u8], build: &Build) -> Result<(), String> {
-    if image.is_empty() || image.len() > MAX_IMAGE || image.len() % IMAGE_ALIGN != 0 {
+    if image.is_empty() || image.len() > MAX_IMAGE || !image.len().is_multiple_of(IMAGE_ALIGN) {
         return Err(format!(
             "an image of {} bytes can't be this keyboard's (at most {MAX_IMAGE}, a multiple of {IMAGE_ALIGN})",
             image.len()

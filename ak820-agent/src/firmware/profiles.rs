@@ -278,18 +278,28 @@ fn busy_retry(what: &str, mut f: impl FnMut() -> Result<u8, ProfilesError>) -> R
     Err(refused(format!("{what}: the board stayed busy")))
 }
 
-/// Sub 7, or P5a's four slots when it's unhandled.
-pub fn geometry(wire: &impl Wire) -> Result<Geometry, ProfilesError> {
+/// Sub 7's flags (`[10]`): a flip pending, a flip's write failed.
+pub const FLAG_FLIP_PENDING: u8 = 0x01;
+pub const FLAG_FLIP_FAILED: u8 = 0x02;
+
+/// Sub 7 with its flags, or `None` when it's unhandled (P5a-P5c, or a
+/// firmware before profiles: the page read tells them apart).
+pub fn geometry_raw(wire: &impl Wire) -> Result<Option<(Geometry, u8)>, ProfilesError> {
     let r = match xfer(wire, 7, &[], &[]) {
         Ok(r) => r,
-        Err(ProfilesError::Unhandled) => return Ok(Geometry::new(4, MAGIC_V1)),
+        Err(ProfilesError::Unhandled) => return Ok(None),
         Err(e) => return Err(e),
     };
     let g = Geometry::new(usize::from(r[4]), r[8]);
     if usize::from(r[5]) != REC || usize::from(r[7]) != PAGE || slots_of(r[8]) != Some(usize::from(r[4])) || g.pages() != usize::from(r[6]) {
         return Err(refused(format!("the board's profile geometry is new to this tool: {:02x?}", &r[4..9])));
     }
-    Ok(Geometry { side: Side::from_byte(r[9]), takes_side: r[10] & 0x80 != 0, ..g })
+    Ok(Some((Geometry { side: Side::from_byte(r[9]), takes_side: r[10] & 0x80 != 0, ..g }, r[10] & 0x7F)))
+}
+
+/// Sub 7, or P5a's four slots when it's unhandled.
+pub fn geometry(wire: &impl Wire) -> Result<Geometry, ProfilesError> {
+    Ok(geometry_raw(wire)?.map(|(g, _)| g).unwrap_or(Geometry::new(4, MAGIC_V1)))
 }
 
 /// A block's slot count, from its size (an unformatted one's magic is 0).
@@ -307,7 +317,12 @@ fn rec(block: &[u8], s: usize) -> &[u8] {
 pub fn read_block(wire: &impl Wire, g: &Geometry) -> Result<Vec<u8>, ProfilesError> {
     let mut out = Vec::with_capacity(g.size());
     for p in 0..g.pages() {
-        let r = xfer(wire, 0, &[p as u8], &[4])?;
+        // Unhandled at the first page is a firmware before profiles; past it,
+        // the board contradicts itself.
+        let r = xfer(wire, 0, &[p as u8], &[4]).map_err(|e| match e {
+            ProfilesError::Unhandled if p > 0 => refused(format!("the board answered page 0 and not page {p}")),
+            e => e,
+        })?;
         if r[5] != ST_OK {
             return Err(refused(format!("the read of page {p} was refused: {}", status_name(r[5]))));
         }
@@ -631,10 +646,35 @@ pub struct Profiles {
     pub live: [u8; REC],
 }
 
+/// The block, the live record and the switch's side, read as one: the
+/// geometry before and after must agree, with no flip pending or failed, or
+/// one side's label could go with the other side's settings. "Unhandled" means
+/// a firmware before profiles only at the first probe and the first page;
+/// anywhere after, it is a contradiction and fails the backup.
 pub fn snapshot(wire: &impl Wire) -> Result<Profiles, ProfilesError> {
-    let g = geometry(wire)?;
+    let unsettled = |flags: u8| flags & (FLAG_FLIP_PENDING | FLAG_FLIP_FAILED) != 0;
+    let before = geometry_raw(wire)?;
+    if let Some((_, flags)) = before {
+        if unsettled(flags) {
+            return Err(refused("the board is mid-flip of the Win/Mac switch, or a flip's write failed: try again in a moment"));
+        }
+    }
+    let g = before.map(|(g, _)| g).unwrap_or(Geometry::new(4, MAGIC_V1));
     let block = read_block(wire, &g)?;
-    let live = read_live(wire)?;
+    let contradiction = |e: ProfilesError| match e {
+        ProfilesError::Unhandled => refused("the board answered the profiles' pages and not the rest"),
+        e => e,
+    };
+    let live = read_live(wire).map_err(contradiction)?;
+    let after = geometry_raw(wire).map_err(contradiction)?;
+    match (before, after) {
+        (None, None) => {}
+        (Some((a, _)), Some((b, flags))) if a == b && !unsettled(flags) => {}
+        _ => return Err(refused("the Win/Mac switch's side changed during the backup: try again")),
+    }
+    if slots_of(block[0]).is_none() && block_slots(&block).is_ok_and(|n| (0..n).any(|s| rec(&block, s)[0] != 0)) {
+        return Err(refused("the board's profile block holds records and no header (a restore in progress?): try again"));
+    }
     Ok(Profiles { format: format_of(g.magic).unwrap_or(0), switch: g.side, block, live })
 }
 
@@ -643,8 +683,10 @@ pub fn snapshot(wire: &impl Wire) -> Result<Profiles, ProfilesError> {
 pub enum Restored {
     /// The live settings and the profiles (if any) restored and read back.
     All,
-    /// The live settings restored; the profiles not (the Python's exit 4):
-    /// the backup keeps them, and the caller suppresses a second RGB restore.
+    /// The live settings applied and flushed; the profiles not, or not
+    /// confirmed (the Python's exit 4), for the reason given: the backup
+    /// keeps them for a restore again, and the caller must not write the
+    /// lighting over the live settings that landed.
     LiveOnly(String),
 }
 
@@ -666,19 +708,42 @@ pub fn restore(wire: &impl Wire, b: &Profiles, notes: &mut Vec<String>) -> Resul
             Ok(w) => want = Some(w),
             Err(e) => block_err = Some(e.to_string()),
         }
+    } else if (0..slots).any(|s| rec(&b.block, s)[0] != 0) {
+        block_err = Some("the backup's profile block holds records and no header".into());
     }
     let t = match &want {
         Some(w) => Some(write_pages(wire, w, &g)?),
         None => None,
     };
     let (st, sent) = apply_live(wire, &b.live, notes)?;
-    let back = read_live(wire)?;
-    if back[1..26] != sent[1..26] && st != ST_OK_EFFECT_SKIPPED {
-        notes.push("the live settings read back differently: the board clamped something".into());
-    }
-    if st == ST_OK_EFFECT_SKIPPED {
-        notes.push("the effect skipped (this build lacks it)".into());
-    }
+    // From here the live settings have landed: whatever fails after is the
+    // profiles' (codex, F1's review, 7).
+    let rest = || -> Result<(), ProfilesError> {
+        let back = read_live(wire)?;
+        if back[1..26] != sent[1..26] && st != ST_OK_EFFECT_SKIPPED {
+            notes.push("the live settings read back differently: the board clamped something".into());
+        }
+        if st == ST_OK_EFFECT_SKIPPED {
+            notes.push("the effect skipped (this build lacks it)".into());
+        }
+        commit_and_confirm(wire, &g, b, want, t, notes)
+    };
+    Ok(match (rest(), block_err) {
+        (Ok(()), None) => Restored::All,
+        (Ok(()), Some(e)) => Restored::LiveOnly(e),
+        (Err(e), _) => Restored::LiveOnly(format!("{e} (the live settings landed; restore again for the profiles)")),
+    })
+}
+
+fn commit_and_confirm(
+    wire: &impl Wire,
+    g: &Geometry,
+    b: &Profiles,
+    want: Option<Vec<u8>>,
+    t: Option<u8>,
+    notes: &mut Vec<String>,
+) -> Result<(), ProfilesError> {
+    let g = *g;
     if let (Some(mut w), Some(t)) = (want, t) {
         let side = Side::byte(b.switch);
         let mut st = commit(wire, t, side, block_refusable(&w))?;
@@ -702,10 +767,7 @@ pub fn restore(wire: &impl Wire, b: &Profiles, notes: &mut Vec<String>) -> Resul
             return Err(refused("the profiles' read-back differs from the backup: the restore didn't land"));
         }
     }
-    Ok(match block_err {
-        Some(e) => Restored::LiveOnly(e),
-        None => Restored::All,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -842,6 +904,17 @@ pub mod board {
         pub refuses: Cell<Option<(usize, u8)>>,
         pub staged: RefCell<Option<(u8, Vec<u8>)>>,
         pub log: RefCell<Vec<u8>>,
+        /// Each commit's side byte (`[7]`).
+        pub commit_sides: RefCell<Vec<u8>>,
+        /// A flip, after a commit naming the side the switch isn't on: the
+        /// sub 7 polls it stays pending (`u32::MAX`: never done), and whether
+        /// its write fails.
+        pub flip_polls: Cell<u32>,
+        pub flip_fails: Cell<bool>,
+        pub pending: Cell<u32>,
+        failed: Cell<bool>,
+        /// A sub this board answers "unhandled", as if its firmware lacked it.
+        pub unhandled_sub: Cell<Option<u8>>,
         queue: RefCell<VecDeque<Vec<u8>>>,
     }
 
@@ -852,7 +925,7 @@ pub mod board {
             live[26] = crc8(&live[1..26]);
             let mut block = vec![0u8; g.size()];
             block[0] = g.magic;
-            block[1] = if paired(g.magic) { 0xFF } else { 0xFF };
+            block[1] = 0xFF; // no active slot, in either encoding
             Board {
                 g,
                 block: RefCell::new(block),
@@ -861,6 +934,12 @@ pub mod board {
                 refuses: Cell::new(None),
                 staged: RefCell::new(None),
                 log: RefCell::new(Vec::new()),
+                commit_sides: RefCell::new(Vec::new()),
+                flip_polls: Cell::new(1),
+                flip_fails: Cell::new(false),
+                pending: Cell::new(0),
+                failed: Cell::new(false),
+                unhandled_sub: Cell::new(None),
                 queue: RefCell::new(VecDeque::new()),
             }
         }
@@ -873,6 +952,10 @@ pub mod board {
             let mut r = req[..REPORT_LEN].to_vec();
             let sub = req[3];
             self.log.borrow_mut().push(sub);
+            if self.unhandled_sub.get() == Some(sub) {
+                r[0] = UNHANDLED;
+                return r;
+            }
             match sub {
                 7 => {
                     r[4..11].copy_from_slice(&[
@@ -882,8 +965,14 @@ pub mod board {
                         PAGE as u8,
                         self.g.magic,
                         Side::byte(self.g.side),
-                        if self.g.takes_side { 0x80 } else { 0 },
+                        (if self.g.takes_side { 0x80 } else { 0 })
+                            | (if self.pending.get() > 0 { FLAG_FLIP_PENDING } else { 0 })
+                            | (if self.failed.get() { FLAG_FLIP_FAILED } else { 0 }),
                     ]);
+                    let p = self.pending.get();
+                    if p > 0 && p != u32::MAX {
+                        self.pending.set(p - 1);
+                    }
                 }
                 0 => {
                     let p = usize::from(req[4]);
@@ -912,6 +1001,21 @@ pub mod board {
                     if ok {
                         *self.block.borrow_mut() = buf;
                         r[6] = ST_OK;
+                        let side = req[7];
+                        self.commit_sides.borrow_mut().push(side);
+                        if self.g.takes_side && side != 0 && side != Side::byte(self.g.side) {
+                            // The flip: the live settings kept as the side
+                            // the commit named, in the last record.
+                            if self.flip_fails.get() {
+                                self.failed.set(true);
+                            } else {
+                                self.pending.set(self.flip_polls.get());
+                                let mut last = *self.live.borrow();
+                                last[0] = PS_LAST | (side - 1);
+                                last[26] = crc8(&last[1..26]);
+                                self.block.borrow_mut()[2 + LAST * REC..2 + (LAST + 1) * REC].copy_from_slice(&last);
+                            }
+                        }
                     } else {
                         r[6] = ST_INVALID;
                     }
@@ -976,7 +1080,7 @@ mod restore_tests {
         let b = Board::new(g);
         {
             let mut blk = b.block.borrow_mut();
-            blk[1] = if paired(g.magic) { 0x00 } else { 0 };
+            blk[1] = 0x00; // slot 1, on both sides when paired
             for s in [0usize, 2] {
                 let o = 2 + s * REC;
                 blk[o] = 1;
@@ -1037,6 +1141,79 @@ mod restore_tests {
         }
         assert_eq!(*dst.live.borrow(), backup.live);
         assert!(!dst.log.borrow().contains(&3), "nothing committed");
+    }
+
+    fn taking_side(side: Side) -> Board {
+        Board::new(Geometry { slots: 8, magic: MAGIC_V4, side: Some(side), takes_side: true })
+    }
+
+    #[test]
+    fn the_commit_names_the_backups_side_and_a_flip_is_confirmed() {
+        let backup = backup_from(&with_profiles(v4(), 0x02)); // taken on the Mac side
+        // The board on the same side: the commit names it, nothing flips.
+        let dst = taking_side(Side::Mac);
+        let mut notes = Vec::new();
+        assert_eq!(restore(&dst, &backup, &mut notes).unwrap(), Restored::All);
+        assert_eq!(*dst.commit_sides.borrow(), [2]);
+        // The switch on Windows: the board flips after the commit, and the
+        // profiles are compared without the last record it rewrote.
+        let dst = taking_side(Side::Windows);
+        dst.flip_polls.set(3);
+        let mut notes = Vec::new();
+        assert_eq!(restore(&dst, &backup, &mut notes).unwrap(), Restored::All);
+        assert!(notes.iter().any(|n| n.contains("flipped to the windows side")), "{notes:?}");
+    }
+
+    #[test]
+    fn a_failure_after_the_live_settings_landed_says_they_landed() {
+        let backup = backup_from(&with_profiles(v4(), 0x02));
+        // The flip's write failed.
+        let dst = taking_side(Side::Windows);
+        dst.flip_fails.set(true);
+        let mut notes = Vec::new();
+        match restore(&dst, &backup, &mut notes).unwrap() {
+            Restored::LiveOnly(why) => assert!(why.contains("flip failed") && why.contains("landed"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*dst.live.borrow(), backup.live);
+        // The commit unanswered.
+        let dst = Board::new(v4());
+        dst.unhandled_sub.set(Some(3));
+        match restore(&dst, &backup, &mut notes).unwrap() {
+            Restored::LiveOnly(why) => assert!(why.contains("landed"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*dst.live.borrow(), backup.live);
+    }
+
+    #[test]
+    fn a_flip_that_never_ends_is_reported_not_waited_on() {
+        let backup = backup_from(&with_profiles(v4(), 0x02));
+        let dst = taking_side(Side::Windows);
+        dst.flip_polls.set(u32::MAX);
+        let mut notes = Vec::new();
+        match restore(&dst, &backup, &mut notes).unwrap() {
+            Restored::LiveOnly(why) => assert!(why.contains("didn't finish its flip"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_snapshot_is_consistent_or_refused() {
+        // Mid-flip at the start.
+        let b = taking_side(Side::Windows);
+        b.flip_polls.set(u32::MAX);
+        b.pending.set(u32::MAX);
+        assert!(matches!(snapshot(&b), Err(ProfilesError::Refused(w)) if w.contains("mid-flip")));
+        // Geometry and pages answered, the live read "unhandled": a
+        // contradiction, never a firmware before profiles.
+        let b = with_profiles(v4(), 0x02);
+        b.unhandled_sub.set(Some(4));
+        assert!(matches!(snapshot(&b), Err(ProfilesError::Refused(_))));
+        // Records with no header.
+        let b = with_profiles(v4(), 0x02);
+        b.block.borrow_mut()[0] = 0;
+        assert!(matches!(snapshot(&b), Err(ProfilesError::Refused(w)) if w.contains("no header")));
     }
 
     #[test]

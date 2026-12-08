@@ -50,6 +50,17 @@ pub fn try_take_clock() -> Result<Option<RadioLock>, String> {
     take(clock_path())
 }
 
+/// The board lock (`plans/FIRMWARE-UPDATE-PLAN.md`): held by an update from
+/// its claim to its restore's end, and by `ak820 firmware backup|restore`, so
+/// no two of them talk to the board at once.
+pub fn board_path() -> PathBuf {
+    PathBuf::from("/Users/Shared/ak820pro/board.lock")
+}
+
+pub fn try_take_board() -> Result<Option<RadioLock>, String> {
+    take(board_path())
+}
+
 /// `O_NOFOLLOW` (`<sys/fcntl.h>` on Darwin): an open of a symlink fails
 /// (`ELOOP`) instead of following it.
 const O_NOFOLLOW: i32 = 0x0000_0100;

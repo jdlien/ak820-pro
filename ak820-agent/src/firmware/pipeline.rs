@@ -380,7 +380,7 @@ mod tests {
                     self.own.borrow_mut().push_back(r);
                     Ok(Sent::Yes)
                 }
-                (0x07 | 0x08 | 0x09, 3, _) => self.light.write_report(data, t),
+                (0x07..=0x09, 3, _) => self.light.write_report(data, t),
                 _ if self.keymap_fails.get() => Err(HidError::Stuck),
                 _ => self.km.write_report(data, t),
             }

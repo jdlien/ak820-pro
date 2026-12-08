@@ -150,7 +150,7 @@ pub fn write_journal(dir: &Path, j: &Journal) -> Result<(), String> {
 /// journaled), or there and unreadable (damaged, or no permission), which is
 /// evidence and is never taken for absent.
 pub enum JournalState {
-    Read(Journal),
+    Read(Box<Journal>),
     Missing,
     Unreadable(String),
 }
@@ -159,7 +159,7 @@ pub fn journal_state(dir: &Path) -> Result<JournalState, String> {
     let p = dir.join("journal.json");
     match fs::read_to_string(&p) {
         Ok(text) => Ok(match serde_json::from_str(&text) {
-            Ok(j) => JournalState::Read(j),
+            Ok(j) => JournalState::Read(Box::new(j)),
             Err(e) => JournalState::Unreadable(format!("{}: {e}", p.display())),
         }),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(JournalState::Missing),
@@ -185,7 +185,7 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             return match journal_state(&dir)? {
-                JournalState::Read(j) => Ok(Claim::Existing(j)),
+                JournalState::Read(j) => Ok(Claim::Existing(*j)),
                 JournalState::Missing if dir.join(RECOVERED).exists() => Ok(Claim::Unjournaled),
                 JournalState::Missing => Err(format!("request {} is being claimed (no journal yet)", req.id)),
                 JournalState::Unreadable(e) => Err(format!("request {}'s journal is unreadable: {e}", req.id)),
@@ -339,7 +339,7 @@ pub fn recover(root: &Path) -> Result<Recovery, String> {
                 found.blocked.push((dir, why));
                 continue;
             }
-            JournalState::Read(j) => j,
+            JournalState::Read(j) => *j,
         };
         if j.phase.finished() {
             continue;

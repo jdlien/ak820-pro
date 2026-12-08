@@ -10,10 +10,16 @@
 //! part is written, synced and read back**: written into `<dir>.partial`, then
 //! renamed to `<dir>`. A set that isn't published doesn't exist, so nothing
 //! past the backup can run on half of one.
+//!
+//! The staging directory is this call's own, created exclusively beside the
+//! target under a name nothing else uses; nothing that exists is ever
+//! removed or overwritten. A set read back must hold exactly the files its
+//! `set.json` says it does, so a missing `profiles.json` is an error, never
+//! a firmware before profiles.
 
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +38,7 @@ pub fn from_hex(s: &str) -> Result<Vec<u8>, String> {
         (c as char).to_digit(16).map(|d| d as u8).ok_or_else(|| format!("not hex: {:?}", c as char))
     };
     let b = s.as_bytes();
-    if b.len() % 2 != 0 {
+    if !b.len().is_multiple_of(2) {
         return Err("odd-length hex".into());
     }
     b.chunks(2).map(|p| Ok(digit(p[0])? << 4 | digit(p[1])?)).collect()
@@ -133,10 +139,15 @@ impl ProfilesFile {
 
     pub fn profiles(&self) -> Result<Profiles, String> {
         let live: [u8; REC] = from_hex(&self.live)?.try_into().map_err(|_| "the live record isn't 27 bytes".to_string())?;
+        if !profiles::rec_ok(&live) {
+            return Err("the live record fails its crc".into());
+        }
+        let block = from_hex(&self.block)?;
+        profiles::block_slots(&block).map_err(|e| e.to_string())?;
         Ok(Profiles {
             format: self.format,
             switch: self.switch.as_deref().and_then(Side::from_name),
-            block: from_hex(&self.block)?,
+            block,
             live,
         })
     }
@@ -206,37 +217,43 @@ fn json<T: Serialize>(v: &T) -> Result<String, String> {
     serde_json::to_string_pretty(v).map(|s| s + "\n").map_err(|e| e.to_string())
 }
 
-/// Write `set` as `dir`: into `<dir>.partial`, each file synced, the whole
-/// read back and compared, then renamed into place. A `dir` that already
-/// exists is refused: a published set is never overwritten.
+/// Write `set` as `dir`: into a staging directory of this call's own, each
+/// file synced, the whole read back and compared, the directory synced, then
+/// renamed into place and the parent synced. A `dir` that exists is refused:
+/// a published set is never overwritten.
 pub fn publish(dir: &Path, set: &BackupSet) -> Result<(), String> {
     if dir.exists() {
         return Err(format!("{} already exists: a published set is never overwritten", dir.display()));
     }
-    let partial = PathBuf::from(format!("{}.partial", dir.display()));
-    if partial.exists() {
-        fs::remove_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let name = dir.file_name().and_then(|n| n.to_str()).ok_or_else(|| format!("{}: no name", dir.display()))?;
+    let parent = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let staging = parent.join(format!(".{name}.staging-{}-{nanos}", std::process::id()));
+    fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    let result = stage_and_rename(&staging, dir, parent, set);
+    if result.is_err() {
+        // Only this call's own directory, and only if it is still there.
+        let _ = fs::remove_dir_all(&staging);
     }
-    fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    result
+}
+
+fn stage_and_rename(staging: &Path, dir: &Path, parent: &Path, set: &BackupSet) -> Result<(), String> {
     let saved = &set.set.saved;
-    write_synced(&partial.join("keymap.json"), &json(&KeymapFile::new(&set.keymap, saved))?)?;
-    write_synced(&partial.join("lighting.json"), &json(&LightingFile::from(set.lighting))?)?;
+    write_synced(&staging.join("keymap.json"), &json(&KeymapFile::new(&set.keymap, saved))?)?;
+    write_synced(&staging.join("lighting.json"), &json(&LightingFile::from(set.lighting))?)?;
     if let Some(p) = &set.profiles {
-        write_synced(&partial.join("profiles.json"), &json(&ProfilesFile::new(p, saved))?)?;
+        write_synced(&staging.join("profiles.json"), &json(&ProfilesFile::new(p, saved))?)?;
     }
-    write_synced(&partial.join("set.json"), &json(&set.set)?)?;
-    let back = read(&partial)?;
+    write_synced(&staging.join("set.json"), &json(&set.set)?)?;
+    let back = read(staging)?;
     if back != *set {
-        return Err(format!("the backup set read back differently from {}", partial.display()));
+        return Err(format!("the backup set read back differently from {}", staging.display()));
     }
-    fs::rename(&partial, dir).map_err(|e| format!("publishing {}: {e}", dir.display()))?;
-    if let Some(parent) = dir.parent() {
-        // The rename itself made durable.
-        if let Ok(d) = fs::File::open(parent) {
-            let _ = d.sync_all();
-        }
-    }
-    Ok(())
+    super::txn::sync_dir(staging)?;
+    // rename(2) refuses a non-empty target; the check above refused any.
+    fs::rename(staging, dir).map_err(|e| format!("publishing {}: {e}", dir.display()))?;
+    super::txn::sync_dir(parent)
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
@@ -244,18 +261,64 @@ fn parse<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Read a set back (published or partial).
+/// A part `set.json` records as absent (`none: ...`).
+fn absent(part: &str) -> bool {
+    part.starts_with("none")
+}
+
+/// Read a set back, its files checked against `set.json`'s inventory: the
+/// keymap and the lighting always; the profiles exactly when it says so.
 pub fn read(dir: &Path) -> Result<BackupSet, String> {
     let set: SetFile = parse(&dir.join("set.json"))?;
+    if absent(&set.keymap) || absent(&set.lighting) {
+        return Err(format!("{}: a set without its keymap or its lighting", dir.display()));
+    }
     let keymap = parse::<KeymapFile>(&dir.join("keymap.json"))?.keymap()?;
     let lighting = parse::<LightingFile>(&dir.join("lighting.json"))?.into();
     let pf = dir.join("profiles.json");
-    let profiles = if pf.exists() { Some(parse::<ProfilesFile>(&pf)?.profiles()?) } else { None };
+    let profiles = match (absent(&set.profiles), pf.exists()) {
+        (false, true) => Some(parse::<ProfilesFile>(&pf)?.profiles()?),
+        (true, false) => None,
+        (false, false) => {
+            return Err(format!("{}: set.json says the profiles were saved, and profiles.json is missing", dir.display()))
+        }
+        (true, true) => {
+            return Err(format!("{}: set.json says there were no profiles, and profiles.json is there", dir.display()))
+        }
+    };
     Ok(BackupSet { set, keymap, lighting, profiles })
+}
+
+/// The Python tools' three files (`ak820keymap.py dump`, `ak820lighting.py
+/// dump`, `ak820profiles.py dump`; the last absent for a firmware before
+/// profiles) published as a set, its provenance said: the board and its
+/// location unknown, each part named by the file it came from.
+pub fn import(dir: &Path, saved: &str, keymap: &Path, lighting: &Path, profiles: Option<&Path>) -> Result<BackupSet, String> {
+    let named = |p: &Path| format!("imported from {}", p.display());
+    let set = BackupSet {
+        set: SetFile {
+            saved: saved.into(),
+            source_token: "unknown (imported)".into(),
+            location: "unknown (imported)".into(),
+            keymap: named(keymap),
+            lighting: named(lighting),
+            profiles: profiles.map(named).unwrap_or_else(|| "none: not imported".into()),
+        },
+        keymap: parse::<KeymapFile>(keymap)?.keymap()?,
+        lighting: parse::<LightingFile>(lighting)?.into(),
+        profiles: profiles.map(|p| parse::<ProfilesFile>(p)?.profiles()).transpose()?,
+    };
+    if let Some(p) = &set.profiles {
+        profiles::check_records(&p.block).map_err(|e| e.to_string())?;
+    }
+    publish(dir, &set)?;
+    Ok(set)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
@@ -263,6 +326,12 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(format!("{}.partial", d.display()));
         d
+    }
+
+    fn four_slots_v4() -> Vec<u8> {
+        let mut b = vec![0xA4, 0xFF];
+        b.resize(2 + 8 * REC, 0);
+        b
     }
 
     fn sample() -> BackupSet {
@@ -288,7 +357,7 @@ mod tests {
                 macros: Some(vec![b'h', b'i', 0, 0, 0]),
             },
             lighting: Lighting { animation_index: 9, hue: 191, sat: 255, val: 125, speed: 60 },
-            profiles: Some(Profiles { format: 4, switch: Some(Side::Mac), block: vec![0xA4, 0xFF], live }),
+            profiles: Some(Profiles { format: 4, switch: Some(Side::Mac), block: four_slots_v4(), live }),
         }
     }
 
@@ -300,6 +369,66 @@ mod tests {
         assert_eq!(read(&d).unwrap(), sample());
         assert!(publish(&d, &sample()).is_err(), "never overwritten");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_set_is_read_only_whole() {
+        let d = scratch("inventory");
+        publish(&d, &sample()).unwrap();
+        let pf = d.join("profiles.json");
+        let kept = fs::read(&pf).unwrap();
+        fs::remove_file(&pf).unwrap();
+        assert!(read(&d).unwrap_err().contains("profiles.json is missing"), "never read as a firmware before profiles");
+        fs::write(&pf, kept).unwrap();
+        let set_json = fs::read_to_string(d.join("set.json")).unwrap().replace("\"profiles\": \"saved\"", "\"profiles\": \"none: x\"");
+        fs::write(d.join("set.json"), set_json).unwrap();
+        assert!(read(&d).unwrap_err().contains("no profiles"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn publishing_never_removes_what_exists() {
+        let d = scratch("sibling");
+        // A published set named like the old staging name sits beside it.
+        let sibling = PathBuf::from(format!("{}.partial", d.display()));
+        publish(&sibling, &sample()).unwrap();
+        let before = fs::read(sibling.join("set.json")).unwrap();
+        publish(&d, &sample()).unwrap();
+        assert_eq!(fs::read(sibling.join("set.json")).unwrap(), before);
+        // A failed publish leaves nothing of its own behind.
+        let parent = d.parent().unwrap();
+        let leftovers = || {
+            fs::read_dir(parent)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".staging-"))
+                .count()
+        };
+        let n = leftovers();
+        let mut bad = sample();
+        bad.profiles.as_mut().unwrap().live[26] ^= 1; // its own crc wrong: the read-back refuses
+        let e = scratch("failed");
+        assert!(publish(&e, &bad).is_err());
+        assert!(!e.exists());
+        assert_eq!(leftovers(), n);
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&sibling);
+    }
+
+    #[test]
+    fn the_python_tools_dumps_import_as_a_set() {
+        let d = scratch("import");
+        let src = scratch("import-src");
+        fs::create_dir_all(&src).unwrap();
+        let s = sample();
+        fs::write(src.join("k.json"), json(&KeymapFile::new(&s.keymap, "t")).unwrap()).unwrap();
+        fs::write(src.join("l.json"), json(&LightingFile::from(s.lighting)).unwrap()).unwrap();
+        fs::write(src.join("p.json"), json(&ProfilesFile::new(s.profiles.as_ref().unwrap(), "t")).unwrap()).unwrap();
+        let got = import(&d, "now", &src.join("k.json"), &src.join("l.json"), Some(&src.join("p.json"))).unwrap();
+        assert_eq!(read(&d).unwrap(), got);
+        assert_eq!((got.keymap, got.lighting, got.profiles), (s.keymap, s.lighting, s.profiles));
+        assert!(got.set.source_token.contains("imported"));
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&src);
     }
 
     #[test]
@@ -343,12 +472,13 @@ mod tests {
 
         // ak820profiles.py's, with its decoded, which this side ignores.
         let live = to_hex(&sample().profiles.unwrap().live);
+        let block = to_hex(&four_slots_v4());
         let py_prof = format!(
-            r#"{{"_comment": "x", "saved": "s", "format": 4, "switch": "mac", "block": "a4ff", "live": "{live}", "decoded": {{"block": {{}}, "live": {{}}}}}}"#
+            r#"{{"_comment": "x", "saved": "s", "format": 4, "switch": "mac", "block": "{block}", "live": "{live}", "decoded": {{"block": {{}}, "live": {{}}}}}}"#
         );
         let p: ProfilesFile = serde_json::from_str(&py_prof).unwrap();
         let pr = p.profiles().unwrap();
-        assert_eq!((pr.format, pr.switch, pr.block.clone()), (4, Some(Side::Mac), vec![0xA4, 0xFF]));
+        assert_eq!((pr.format, pr.switch, pr.block.clone()), (4, Some(Side::Mac), four_slots_v4()));
         let none: ProfilesFile = serde_json::from_str(&py_prof.replace("\"mac\"", "null")).unwrap();
         assert_eq!(none.profiles().unwrap().switch, None);
 
