@@ -3,6 +3,39 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
+## Firmware updates from AK820 Agent (2026-12-08) -- wanted, after v0.6.0; not built
+
+**Why:** the app's update guard tells an owner "this update needs keyboard
+firmware v0.6.0", and then the only way to get it is `flash.sh` from a
+clone. The app should do it: a firmware button when the board runs an older
+release, the same safety `flash.sh` has.
+
+**The flow:**
+1. The app knows the running build (health page 6's token, over USB) and its
+   panel flavour from `firmware-releases.json`; an unknown token (a dev build)
+   asks which panel.
+2. It downloads the release's `.bin` and checks it against the release's
+   `firmware-sha256sums.txt` (and, better, a signature with the update key).
+3. **Backups first, over raw HID, refusing on any failure:** the VIA keymap
+   with the encoders and macros, the lighting, the profiles and the live
+   settings (`ak820keymap.py`, `ak820lighting.py`, `ak820profiles.py`, ported
+   to Rust in the agent, which already speaks the board's raw HID). It
+   refuses on battery once the RGB cut has fired, as `flash.sh` does.
+4. **The bootloader:** a release build has no raw-HID jump, so the app asks:
+   "Put the keyboard in update mode: press Fn+Esc, or press Fn and click
+   the knob, then choose Diagnostics, Bootloader." It waits for the
+   bootloader (USB `0C45:7140`; it looks like a dead board, so the window
+   says so). A dev build's `HC_BOOTLOADER` jump can skip the step.
+5. Flash and verify, then restore the backups in `flash.sh`'s order, sync the
+   clock, and read the new token back. The agent is paused through it (it
+   holds the raw HID).
+
+**Decisions owed:** SonixFlasherC is GPLv3: bundling its binary or porting
+its code brings that licence along; a clean implementation of the bootloader
+protocol in the agent avoids it. Assets (`flash_assets.bin`, unchanged since
+v0.2.0) stay out unless a release changes them. **Size:** a few days for the
+Rust core and the Mac window; Windows' window after, on the same core.
+
 ## A settings window in AK820 Agent (2026-12-08) -- an idea, after v0.6.0; not built
 
 **The point:** a window on the computer that shows and explains each of the
