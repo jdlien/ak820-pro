@@ -133,3 +133,57 @@ Install:
   enabled, the update task Ready; the proof `0.5.1-dev.7.json/.sig` kept.
 - On the dongle: qualified 3 s after the start, the paused track pushed, the
   clock's first frame at 13:35:01 (-148 ms after a stretch held idle).
+
+## W1's completion boundary, measured (12-08, 13:05-13:20)
+
+`ak820-agent/examples/w1_boundary.rs`: a child process makes one Task
+Scheduler request on a scratch task (register, disable, delete), the parent
+kills it at a random moment after its `go`, waits for it to be gone, makes the
+opposite request and watches the task for two seconds for the child's to land
+on top of it.
+
+| Run | Operation | Rounds | Child finished | Killed first | Committed anyway | Landed after the parent's |
+|---|---|---|---|---|---|---|
+| 0-40 ms | register | 60 | 53 | 7 | 7 | 0 |
+| | disable | 60 | 53 | 7 | 6 | 0 |
+| | delete | 60 | 55 | 5 | 4 | 0 |
+| 0-6 ms | register | 100 | 12 | 88 | 71 | 0 |
+| | disable | 100 | 35 | 65 | 34 | 0 |
+| | delete | 100 | 55 | 45 | 28 | 0 |
+
+480 rounds, 217 callers killed before they finished, 143 of those requests
+committed anyway, **none landed after a later request**. A killed caller's
+request is settled by the time the caller is gone: done or never. Codex's
+caveats (the fourth verify): "committed anyway" doesn't time the commit, some
+kills land in the connection's setup rather than the request, and this is
+bounded evidence of three operations, not a proof; Run, Stop and dispatched
+starts aren't measured.
+
+## W2's update attacks (12-08, 14:00)
+
+`scripts/w2-update-attacks.ps1` against the installed `0.5.1-dev.7` (signed),
+with `0.5.1-dev.8` (signed, never installed) as the feed's newest: each case
+a copy of the dev feed altered one way, run through the installed app's
+`--update-probe` (its real `check()` and `download()`), required to be refused
+at its intended stage for its intended reason with nothing left behind.
+
+**All 20 as expected:**
+
+- check: a manifest byte and every signature line altered ("doesn't verify");
+  the signature file missing; empty, and by another key ("isn't signed by a
+  key this build trusts"); the index's version not in the manifest, its size
+  wrong, a delta listed; another package id and another channel, validly
+  signed (`examples/w2_sign_raw.rs`, past the release tool's own refusal:
+  "the update manifest is for SomeoneElse/win").
+- download: a package byte altered and another release's package under the
+  name ("isn't the one the manifest lists"); an older package relabelled newer
+  with a consistent signed entry ("the package says it is AK820Agent
+  0.5.1-dev.7"); a member added, renamed, doubled by case, and mixed from the
+  older release; `ak820-agent.exe` unsigned and signed by another publisher
+  ("is signed by \"Johannes Schindelin\", not \"FullSpec Systems\"").
+- the control, untouched: accepted, its package and proof then removed.
+
+Not covered (codex, the fourth verify): redirects and cut downloads over
+HTTPS, Velopack's own checks, the apply and the last rehash, expired or
+rotated certificates, a client skipping a key's introduction. The apply and
+restart path itself ran once, for real, at 13:34 above.
