@@ -246,9 +246,12 @@ for l in sys.stdin:
         pa, fs = int(f[3], 16), int(f[4], 16)
         if fs and pa < 0x20000000 and pa != 0x3FFFC:
             m = max(m, pa + fs)
-print(m)')
-if [[ -z "$img_end" || "$img_end" == 0 ]]; then
-  echo "FAIL: no loadable flash segment found in the ELF (readelf)" >&2; fail=1
+print(m, end="")')
+# A native Windows python (MSYS2's mingw64) ends its lines in CRLF, and zsh's arithmetic stops the script on the \r
+# (found on gremlin, 12-07): no newline, any \r dropped, and a number checked before the arithmetic.
+img_end=${img_end//$'\r'/}
+if [[ "$img_end" != <-> || "$img_end" == 0 ]]; then
+  echo "FAIL: the image's end wasn't read from the ELF (readelf, then python3: \"$img_end\")" >&2; fail=1
 else
   printf 'flash: the image ends at 0x%05X, %d B below the settings store at 0x%05X\n' "$img_end" $(( store - img_end )) "$store"
   (( img_end <= store )) || { echo "FAIL: the image reaches the settings store (0x3F400): a settings write would erase code" >&2; fail=1; }

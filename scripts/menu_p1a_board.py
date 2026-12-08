@@ -9,7 +9,9 @@ gate (plans/CONFIG-MENU-P1-DESIGN.md, "Tests (P1a)").
    counters' two pages, and a cancel.
 2. One measured interval (sub 10 armed): open; moves down and up with wraps;
    Power and Clock committed to another value and back (the board keeps its
-   own settings at the end); Help's Shortcuts and More info paged; Diagnostics' System
+   own settings at the end); Music's page, its four values and Back, a
+   dwell on Music+clock's preview, then a cancel (12-07: nothing saved);
+   Help's Shortcuts and More info paged; Diagnostics' System
    info, and Health handed off and back (Camera too, until the camera page
    was removed on 10-28); a choice cancelled; the hint; the close.
 3. Every step: the expected screen id (16 + the node) and cursor, pixels_done
@@ -25,6 +27,7 @@ Never enumerates HID on Windows."""
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -39,6 +42,7 @@ from menu_s1_gate import decode_meas  # noqa: E402
 # menu.c's nodes: sub 5 byte 14 is 16 + the node showing.
 TOP, POWER, CLOCK, DIAG, HELP, ABOUT, EXIT = 1, 2, 3, 4, 5, 6, 7
 MORE, RESET = 9, 10
+MUSIC = 11       # 12-07: the Music page (N_MUSIC)
 SHORTCUTS = 13   # 12-07: Help's one topic, its node kept (11 and 12 are Music's since)
 LIGHT, SCREEN, EFFECT, BRIGHT, HUE = 24, 25, 26, 27, 28   # P1b's nodes
 IND, CONN, LOCKS, CHGL = 35, 36, 37, 38                   # P2a's
@@ -160,6 +164,18 @@ def hold(h, what, *a, **k):
     return step(h, 3, b"", what, *a, **k)
 
 
+def board_tier(name, default):
+    """One of the knob's tiers as the board's build sets it (config.h: 11-04's
+    1, 2, 3 percent), not menu.h's defaults, which only the host test keeps."""
+    p = os.path.join(os.path.dirname(__file__), "..", "qmk_firmware-ak820pro", "keyboards", "a_jazz", "ak820pro",
+                     "config.h")
+    try:
+        m = re.search(rf"^#define\s+{name}\s+(\d+)", open(p).read(), re.M)
+    except OSError:
+        return default
+    return int(m.group(1)) if m else default
+
+
 def ind_editors(h, ind_state):
     """P2a: Indicators' two editors, each cancelled: sub 14 says the edit
     closed, the level restored and the preview's force gone."""
@@ -167,9 +183,11 @@ def ind_editors(h, ind_state):
     _, locks0, chg0, _ = ind_state()
     click(h, "Lock lights", SCR(LOCKS))
     check(ind_state()[3] == 1, f"Lock lights: the force bits {ind_state()[3]}, not 1")
-    turn(h, 1, "lock lights up", SCR(LOCKS))
-    turn(h, 3, "lock lights up, fast", SCR(LOCKS))
-    check(ind_state()[1] == min(100, locks0 + 25), f"Lock lights: {ind_state()[1]}, not {locks0} + 25")
+    turn(h, 1, "lock lights up", SCR(LOCKS))          # a slow detent: one
+    turn(h, 3, "lock lights up, fast", SCR(LOCKS))    # three in one input: fast, MENU_FAST_PCT each
+    fast = board_tier("MENU_FAST_PCT", 8)             # 12-07: was 8 a detent (25 in all) until 11-04's tiers
+    want = min(100, locks0 + 1 + 3 * fast)
+    check(ind_state()[1] == want, f"Lock lights: {ind_state()[1]}, not {locks0} + 1 + 3 x {fast}")
     hold(h, "Lock lights cancelled", SCR(IND), 1)
     check(ind_state() == (0, locks0, chg0, 0), f"Lock lights: after the cancel {ind_state()}")
     turn(h, 1, "to Charging light", SCR(IND), 2)
@@ -327,8 +345,21 @@ def main():
             turn(h, 1, f"Profiles row {(c0 + k) % rows}", SCR(PROFILES), (c0 + k) % rows)
         hold(h, "Profiles back", SCR(TOP), R_PROF)
 
+        # Music (12-07): its page; the cursor to Back, then over the four values, a dwell on
+        # Music+clock's preview while its clock ticks; then a hold: cancelled, nothing saved.
+        turn(h, R_MUSIC - R_PROF, "to Music", SCR(TOP), R_MUSIC)
+        s = click(h, "Music", SCR(MUSIC))
+        orig_m = s["cursor"]
+        check(1 <= orig_m <= 4, f"Music: the cursor on entry {orig_m}, not the saved value's row (1-4)")
+        turn(h, -orig_m, "Music to Back", SCR(MUSIC), 0)
+        for row, name in ((1, "Elapsed"), (2, "Remaining"), (3, "Music+clock"), (4, "Off")):
+            turn(h, 1, f"Music to {name}", SCR(MUSIC), row)
+            if row == 3:
+                dwell(h, "Music+clock's preview ticking, 3 s", 3.0)
+        hold(h, "Music cancelled", SCR(TOP), R_MUSIC)
+
         # Help (12-07): Shortcuts and More info, each paged to its end and back.
-        turn(h, R_HELP - R_PROF, "to Help", SCR(TOP), R_HELP)
+        turn(h, R_HELP - R_MUSIC, "to Help", SCR(TOP), R_HELP)
         click(h, "Help", SCR(HELP), 1)
         # The second page's first line in the board's face (8px: 8 rows; the 10px faces: 7): Shortcuts' 12 or 14
         # lines end there; More info's two screens are a page of rows each (codex: a page step that did nothing,
