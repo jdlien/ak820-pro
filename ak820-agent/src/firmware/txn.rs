@@ -162,9 +162,32 @@ pub enum JournalState {
     Unreadable(String),
 }
 
+/// A file's text, only if it's a regular file: a link, a directory or a FIFO
+/// in its place is refused without being followed or waited on.
+fn read_regular(p: &Path) -> std::io::Result<String> {
+    let not_regular = || std::io::Error::new(ErrorKind::InvalidData, "not a regular file");
+    if !fs::symlink_metadata(p)?.file_type().is_file() {
+        return Err(not_regular());
+    }
+    let mut o = OpenOptions::new();
+    o.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(0x0004 | 0x0100); // O_NONBLOCK | O_NOFOLLOW (Darwin's values)
+    }
+    let mut f = o.open(p)?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(not_regular());
+    }
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut f, &mut s)?;
+    Ok(s)
+}
+
 pub fn journal_state(dir: &Path) -> Result<JournalState, String> {
     let p = dir.join("journal.json");
-    match fs::read_to_string(&p) {
+    match read_regular(&p) {
         Ok(text) => Ok(match serde_json::from_str(&text) {
             Ok(j) => JournalState::Read(Box::new(j)),
             Err(e) => JournalState::Unreadable(format!("{}: {e}", p.display())),
@@ -176,7 +199,7 @@ pub fn journal_state(dir: &Path) -> Result<JournalState, String> {
 
 pub fn read_journal(dir: &Path) -> Result<Journal, String> {
     let p = dir.join("journal.json");
-    let text = fs::read_to_string(&p).map_err(|e| io(&p, e))?;
+    let text = read_regular(&p).map_err(|e| io(&p, e))?;
     serde_json::from_str(&text).map_err(|e| io(&p, std::io::Error::new(ErrorKind::InvalidData, e)))
 }
 
@@ -265,7 +288,7 @@ pub fn decision(dir: &Path) -> Result<Option<Decision>, String> {
         Ok(_) => {}
     }
     // Seen above, so gone now is no less evidence than unreadable.
-    match fs::read_to_string(&p) {
+    match read_regular(&p) {
         Ok(s) => match s.as_str() {
             "cancel" => Ok(Some(Decision::Cancel)),
             "authorize" => Ok(Some(Decision::Authorize)),
@@ -445,9 +468,15 @@ fn judge(dir: &Path) -> Result<State, String> {
             // temporary file: only those, the marker, a decider's own
             // unpublished file, and a Cancel or a stop (each may come from
             // the claim's first instant) can be beside a missing journal.
+            // The agent journals before it can stop or authorize, so only
+            // the app's Cancel can stand beside a missing journal, and only
+            // the app's own unpublished file beside that.
+            let private_cancel = |n: &str| {
+                n.starts_with(".decision-cancel-") && fs::symlink_metadata(dir.join(n)).is_ok_and(|m| m.file_type().is_file())
+            };
             let others: Vec<&String> = entries
                 .iter()
-                .filter(|n| *n != RECOVERED && *n != "journal.json.tmp" && *n != "decision" && !n.starts_with(".decision-"))
+                .filter(|n| *n != RECOVERED && *n != "journal.json.tmp" && *n != "decision" && !private_cancel(n))
                 .collect();
             if !others.is_empty() {
                 return Ok(State::Blocked(format!(
@@ -455,8 +484,11 @@ fn judge(dir: &Path) -> Result<State, String> {
                     others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
                 )));
             }
-            if decision(dir)? == Some(Decision::Authorize) {
-                return Ok(State::Blocked("no journal, and the erase decided".into()));
+            let listed = entries.iter().any(|n| n == "decision");
+            match (listed, decision(dir)?) {
+                (_, Some(Decision::Cancel)) | (false, None) => {}
+                (true, None) => return Ok(State::Blocked("no journal, and a decision listed and then gone".into())),
+                (_, Some(d)) => return Ok(State::Blocked(format!("no journal, and the agent's {d:?} beside it"))),
             }
             if entries.iter().any(|n| n == RECOVERED) && !marked(dir) {
                 return Ok(State::Blocked(format!("no journal, and a {RECOVERED} that isn't the marker")));
@@ -526,8 +558,11 @@ fn judge(dir: &Path) -> Result<State, String> {
         Phase::Failed { ref at, .. } => {
             let ok = match at.as_str() {
                 // The pipeline's own stops, all before the decision.
+                // The pipeline's own stops, all before the decision, each
+                // published as `stopped` first (a Cancel that won is
+                // recorded Cancelled instead).
                 "claimed" | "verified" | "backed-up" | "awaiting-bootloader" => {
-                    decided != Some(Decision::Authorize) && n == 0 && none_on_disk
+                    decided == Some(Decision::Stopped) && n == 0 && none_on_disk
                 }
                 // Recovery's: the erase decided, the flasher never started.
                 "authorized" => authorize && n == 0 && attempts_match(dir, &entries, 0, true)?,
@@ -766,11 +801,12 @@ pub mod tests {
             t.dir
         };
         mk("k1", Phase::Verified);
+        // A failure beside a Cancel: the arbitration never writes it.
         mk("k2", Phase::Failed { at: "awaiting-bootloader".into(), why: "stale power".into() });
         let found = recover(&root, &held(&root)).unwrap();
-        assert!(found.blocked.is_empty(), "{:?}", found.blocked);
+        assert_eq!(found.blocked.iter().map(|b| b.0.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["k2"]);
         assert_eq!(read_journal(&root.join("k1")).unwrap().phase, Phase::Cancelled);
-        assert!(blockers(&root).unwrap().is_empty());
+        assert_eq!(blockers(&root).unwrap().len(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -828,10 +864,13 @@ pub mod tests {
         }
         // A directory named like the marker isn't the marker.
         fs::create_dir_all(root.join("p4/recovered")).unwrap();
+        // A junk "private" file beside a missing journal.
+        fs::create_dir_all(root.join("p5/.decision-junk")).unwrap();
         let found = recover(&root, &held(&root)).unwrap();
-        let blocked: Vec<_> = found.blocked.iter().map(|b| b.0.file_name().unwrap().to_str().unwrap().to_string()).collect();
-        assert_eq!(blocked, ["p3", "p4"]);
-        assert!(marked(&root.join("p1")) && marked(&root.join("p2")));
+        let mut blocked: Vec<_> = found.blocked.iter().map(|b| b.0.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        blocked.sort();
+        assert_eq!(blocked, ["p2", "p3", "p4", "p5"], "only the app's Cancel can stand beside a missing journal");
+        assert!(marked(&root.join("p1")));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -916,6 +955,23 @@ pub mod tests {
         assert!(!root.join("e1/recovered").exists() && !root.join("e2/recovered").exists(), "never marked as a bare claim");
         assert!(!root.join("requests/recovered").exists());
         assert_eq!(blockers(&root).unwrap().len(), 6, "and each still blocks");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_for_a_journal_is_refused_without_waiting() {
+        let root = scratch("fifo");
+        let d = root.join("f1");
+        fs::create_dir_all(&d).unwrap();
+        let c = std::ffi::CString::new(d.join("journal.json").as_os_str().as_encoded_bytes()).unwrap();
+        extern "C" {
+            fn mkfifo(path: *const std::ffi::c_char, mode: u16) -> i32;
+        }
+        assert_eq!(unsafe { mkfifo(c.as_ptr(), 0o644) }, 0);
+        let t = std::time::Instant::now();
+        assert!(matches!(classify(&d).unwrap(), State::Blocked(_)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
         let _ = fs::remove_dir_all(&root);
     }
 

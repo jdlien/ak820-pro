@@ -361,10 +361,16 @@ pub fn open_board() -> Result<Device, Error> {
                 source: OsError::new(0, "an update, backup or restore holds the keyboard (the board lock)"),
             })
         }
-        // Not USB evidence: the board wasn't looked for, so the daemon's
-        // radio and lock lights aren't held back by a broken lock.
+        // Off the board either way. Absent when the registry lists no board
+        // (it opens nothing), so the daemon's radio and lock lights carry on
+        // with the cable out; otherwise a discovery failure, which is no USB
+        // evidence either way.
         Share::Untried(why) => {
-            return Err(Error::Discovery(format!("the board lock can't be tried, so staying off the keyboard: {why}")))
+            let listed = discovery::list().map(|all| all.into_iter().map(|(c, _)| c).collect::<Vec<_>>());
+            if matches!(listed.as_deref().map(discovery::choose), Ok(discovery::Choice::Absent)) {
+                return Err(Error::Absent);
+            }
+            return Err(Error::Discovery(format!("the board lock can't be tried, so staying off the keyboard: {why}")));
         }
     };
     let all = discovery::list().map_err(Error::Discovery)?;
