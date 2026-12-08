@@ -146,7 +146,15 @@ pub fn sync_dir(dir: &Path) -> Result<(), String> {
 pub fn write_journal(dir: &Path, j: &Journal) -> Result<(), String> {
     let tmp = dir.join("journal.json.tmp");
     let text = serde_json::to_string_pretty(j).map_err(|e| e.to_string())? + "\n";
-    let mut f = File::create(&tmp).map_err(|e| io(&tmp, e))?;
+    // A leftover (a partial write, or anything put in its place: a link, a
+    // FIFO) is removed, never written through: the new one is created
+    // exclusively, which follows no link and waits on nothing.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(io(&tmp, e)),
+    }
+    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| io(&tmp, e))?;
     f.write_all(text.as_bytes()).map_err(|e| io(&tmp, e))?;
     f.sync_all().map_err(|e| io(&tmp, e))?;
     fs::rename(&tmp, dir.join("journal.json")).map_err(|e| io(dir, e))?;
@@ -337,6 +345,15 @@ fn phase_name(p: &Phase) -> &'static str {
     }
 }
 
+/// The name [`decide`] gives its own unpublished file:
+/// `.decision-<word>-<pid>-ThreadId(<n>)`.
+fn private_name(n: &str, d: Decision) -> bool {
+    let Some(rest) = n.strip_prefix(&format!(".decision-{}-", d.word())) else { return false };
+    let Some((pid, thread)) = rest.split_once('-') else { return false };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(pid) && thread.strip_prefix("ThreadId(").and_then(|t| t.strip_suffix(')')).is_some_and(digits)
+}
+
 /// The never-journaled marker, a regular file.
 fn marked(dir: &Path) -> bool {
     fs::symlink_metadata(dir.join(RECOVERED)).is_ok_and(|m| m.file_type().is_file())
@@ -454,13 +471,24 @@ fn attempts_match(dir: &Path, entries: &[String], journaled: u32, extra_empty_al
 /// before `flashing` is journaled with N; `done` only after a flash). Every
 /// other combination, and anything that can't be read, blocks.
 pub fn classify(dir: &Path) -> Result<State, String> {
-    match judge(dir) {
-        Ok(s) => Ok(s),
-        Err(why) => Ok(State::Blocked(why)),
+    let once = || match judge(dir) {
+        Ok(s) => s,
+        Err(why) => State::Blocked(why),
+    };
+    // The app may publish its Cancel while this lists the directory (its
+    // private file gone between the listing and the look): a block is
+    // judged once more before it stands.
+    match once() {
+        State::Blocked(_) => Ok(once()),
+        s => Ok(s),
     }
 }
 
 fn judge(dir: &Path) -> Result<State, String> {
+    // The transaction itself: a directory, not a link to one.
+    if !fs::symlink_metadata(dir).map_err(|e| io(dir, e))?.file_type().is_dir() {
+        return Ok(State::Blocked("not a directory".into()));
+    }
     let entries = names(dir)?;
     let j = match journal_state(dir)? {
         JournalState::Missing => {
@@ -471,12 +499,13 @@ fn judge(dir: &Path) -> Result<State, String> {
             // The agent journals before it can stop or authorize, so only
             // the app's Cancel can stand beside a missing journal, and only
             // the app's own unpublished file beside that.
-            let private_cancel = |n: &str| {
-                n.starts_with(".decision-cancel-") && fs::symlink_metadata(dir.join(n)).is_ok_and(|m| m.file_type().is_file())
-            };
+            let regular = |n: &str| fs::symlink_metadata(dir.join(n)).is_ok_and(|m| m.file_type().is_file());
+            let private_cancel = |n: &str| private_name(n, Decision::Cancel) && regular(n);
             let others: Vec<&String> = entries
                 .iter()
-                .filter(|n| *n != RECOVERED && *n != "journal.json.tmp" && *n != "decision" && !private_cancel(n))
+                .filter(|n| {
+                    *n != RECOVERED && !(*n == "journal.json.tmp" && regular(n)) && *n != "decision" && !private_cancel(n)
+                })
                 .collect();
             if !others.is_empty() {
                 return Ok(State::Blocked(format!(
@@ -499,6 +528,12 @@ fn judge(dir: &Path) -> Result<State, String> {
         JournalState::Read(j) => *j,
     };
     let decided = decision(dir)?;
+    if decided.is_none() && entries.iter().any(|e| e == "decision") {
+        return Ok(State::Blocked("a decision listed and then gone".into()));
+    }
+    if entries.iter().any(|e| e == RECOVERED) {
+        return Ok(State::Blocked(format!("a journal, and the never-journaled {RECOVERED} beside it")));
+    }
     let n = j.attempts;
     let none_on_disk = !entries.iter().any(|e| e.starts_with("attempt-"));
     let block = |what: &str| Ok(State::Blocked(format!("{what} (the journal says {:?}, {n} attempt(s))", j.phase)));
@@ -512,6 +547,11 @@ fn judge(dir: &Path) -> Result<State, String> {
         Phase::Claimed | Phase::Verified | Phase::BackedUp => {
             if decided == Some(Decision::Authorize) || !none_on_disk || n != 0 {
                 block("the erase decided, or an attempt, before the backup's end")
+            } else if decided == Some(Decision::Stopped) && j.phase == Phase::BackedUp {
+                // The pipeline's last stop before `backed-up` is journaled is
+                // the backup's own; after it, the next stop comes only once
+                // the wait is.
+                block("a stop published after the backup's end and before the wait")
             } else if decided == Some(Decision::Stopped) {
                 Ok(State::StoppedUnrecorded(txn(j)))
             } else {
@@ -588,10 +628,10 @@ fn transaction_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let mut out = Vec::new();
     for e in entries {
         let dir = e.map_err(|e| io(root, e))?.path();
+        // Every entry named like an ID: classify refuses what isn't a real
+        // directory, so a link or an unreadable entry holds, never vanishes.
         if let Some(id) = dir.file_name().and_then(|n| n.to_str()).filter(|n| valid_id(n)).map(String::from) {
-            if dir.is_dir() {
-                out.push((id, dir));
-            }
+            out.push((id, dir));
         }
     }
     out.sort();
@@ -972,6 +1012,57 @@ pub mod tests {
         let t = std::time::Instant::now();
         assert!(matches!(classify(&d).unwrap(), State::Blocked(_)));
         assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn evidence_beside_a_readable_journal_and_odd_entries_hold() {
+        let root = scratch("odd");
+        // A stop published after backed-up: the pipeline never does.
+        let Claim::New(mut t) = claim(&root, request("o1"), 1_000).unwrap() else { panic!() };
+        t.set(Phase::BackedUp).unwrap();
+        decide(&t.dir, Decision::Stopped).unwrap();
+        // A journal beside the never-journaled marker.
+        let Claim::New(t) = claim(&root, request("o2"), 1_000).unwrap() else { panic!() };
+        fs::write(t.dir.join(RECOVERED), "x").unwrap();
+        // A temporary journal that isn't a file, beside no journal.
+        fs::create_dir_all(root.join("o3/journal.json.tmp")).unwrap();
+        // A private Cancel name of the wrong shape.
+        fs::create_dir_all(root.join("o4")).unwrap();
+        fs::write(root.join("o4/.decision-cancel-"), "cancel").unwrap();
+        // An ID that's a file, and one that's a link to a directory.
+        fs::write(root.join("o5"), "x").unwrap();
+        let elsewhere = PathBuf::from(format!("{}-elsewhere", root.display()));
+        fs::create_dir_all(&elsewhere).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, root.join("o6")).unwrap();
+        let found = recover(&root, &held(&root)).unwrap();
+        let mut blocked: Vec<_> = found.blocked.iter().map(|b| b.0.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        blocked.sort();
+        #[cfg(unix)]
+        assert_eq!(blocked, ["o1", "o2", "o3", "o4", "o5", "o6"]);
+        assert!(!elsewhere.join("recovered").exists(), "never written through a link");
+        let _ = fs::remove_dir_all(&elsewhere);
+        // A genuine private Cancel and a partial temporary journal are a bare claim.
+        let d = root.join("o7");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(".decision-cancel-4242-ThreadId(3)"), "cancel").unwrap();
+        fs::write(d.join("journal.json.tmp"), "{ part").unwrap();
+        assert!(matches!(classify(&d).unwrap(), State::Unjournaled { marked: false }));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_write_never_goes_through_a_replaced_temporary_file() {
+        let root = scratch("tmplink");
+        let Claim::New(mut t) = claim(&root, request("w1"), 1_000).unwrap() else { panic!() };
+        let victim = root.join("victim");
+        fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, t.dir.join("journal.json.tmp")).unwrap();
+        t.set(Phase::Verified).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(read_journal(&t.dir).unwrap().phase, Phase::Verified);
         let _ = fs::remove_dir_all(&root);
     }
 
