@@ -14,7 +14,12 @@ walk, Bootloader from Diagnostics, the flash round trip, the cable-out cases
 and JD's eye; not run there, the same-pass stress with a track over an hour.
 White has run it since 23:14 12-07 in `clock-tracking` (`db2499171c`); the
 daemon's health read at 12:10 12-08: no stall >= 25 ms, the loop's widest
-gap 10 ms. Revision 3
+gap 10 ms. **The same-pass stress passed on white at ~12:20 12-08**: a DJ mix
+over an hour with a two-line title, Elapsed in the small face from the start
+(`0:mm:ss/1:mm:ss`, 15 characters against the big face's 12); `Fn`+`M` then
+Caps Lock at the play time's second edges, twice around the four values (each
+owner change and Elapsed to Remaining past an hour among them); `Fn`+`D`'s
+`stall>25` 0 before and after (`stall>10` 4 before). Revision 3
 answers
 codex's review of revision 2, and its review of the code after
 ([`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md),

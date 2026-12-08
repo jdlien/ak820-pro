@@ -10,9 +10,10 @@ Elapsed, Remaining, Music+clock or Off, on a Music row in Bootloader's place
 [`MUSIC-DISPLAY-PLAN.md`](MUSIC-DISPLAY-PLAN.md) (revision 4; the reviews and
 their dispositions in
 [`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md)).
-Owed: the same-pass stress with a track over an hour, by hand on white (its
-health read at 12:10 12-08 shows no stall >= 25 ms in 13 h); v0.6.0's release
-notes are drafted in the plan's "Docs". `Fn`+`M` is bound on both boards and in the VIA keymap, and
+Nothing owed: the same-pass stress passed on white at ~12:20 12-08 (a DJ mix
+over an hour, two-line title, `Fn`+`M` and Caps Lock at the second's edge
+twice around the values, `stall>25` 0 before and after; the plan's status);
+v0.6.0's release notes are drafted in the plan's "Docs". `Fn`+`M` is bound on both boards and in the VIA keymap, and
 the 10px icon is approved.
 
 ## The deep sleep's wake can release over a failed band clear (2026-12-07) -- noted by codex, from before the Music setting; not fixed
