@@ -1,0 +1,497 @@
+//! The VIA keymap's backup and restore: `hostagent/ak820keymap.py`, ported.
+//!
+//! The raw dynamic-keymap buffer, the encoders (outside that buffer: skipping
+//! them silently drops the knob's per-layer mapping) and the macro buffer, as
+//! the board holds them. No keycode table to keep in sync: whatever the board
+//! holds is what comes back. The file format (`to_json`, to come with the
+//! backup set) is the Python's, so a backup either side makes restores on the
+//! other.
+//!
+//! The rules the Python learned, kept:
+//! - an all-zero keymap is refused as a backup (KC_NO everywhere is no keymap
+//!   worth keeping);
+//! - the restore is read back, keys and encoders: a write that didn't land
+//!   mustn't pass for one;
+//! - macros that don't fit the board's buffer are skipped, with the keymap
+//!   and the knob restored all the same ([`Restored::MacrosSkipped`]):
+//!   `flash.sh` restores after the erase, and refusing whole left everything
+//!   at its defaults (codex, 10-31);
+//! - the macro buffer is written in QMK's order: its last byte non-zero
+//!   first, so a cut transfer leaves the macros disabled, then the contents,
+//!   then the last byte zero.
+
+use std::fmt;
+
+use crate::hid::exchange::Wire;
+use crate::hid::Error as HidError;
+
+use super::via_rw::{self, BUDGET, CHUNK};
+
+/// VIA's command ids (`quantum/via.h`); protocol `0x000C` on this firmware.
+pub const GET_PROTOCOL: u8 = 0x01;
+pub const GET_MACRO_SIZE: u8 = 0x0D;
+pub const GET_MACRO_BUFFER: u8 = 0x0E;
+pub const SET_MACRO_BUFFER: u8 = 0x0F;
+pub const GET_LAYER_COUNT: u8 = 0x11;
+pub const GET_BUFFER: u8 = 0x12;
+pub const SET_BUFFER: u8 = 0x13;
+pub const GET_ENCODER: u8 = 0x14;
+pub const SET_ENCODER: u8 = 0x15;
+
+/// `keyboard.json`'s matrix.
+pub const ROWS: u8 = 6;
+pub const COLS: u8 = 15;
+pub const ENCODERS: u8 = 1;
+/// QMK's `DYNAMIC_KEYMAP_MACRO_COUNT`, left at its default.
+pub const MACRO_COUNT: usize = 16;
+
+/// What a backup holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keymap {
+    pub protocol: u16,
+    pub layers: u8,
+    pub rows: u8,
+    pub cols: u8,
+    /// The dynamic keymap, `layers * rows * cols` big-endian keycodes.
+    pub keymap: Vec<u8>,
+    /// Per layer, per encoder, `[counter-clockwise, clockwise]`.
+    pub encoders: Vec<Vec<[u16; 2]>>,
+    /// The whole macro buffer; `None` in a backup from before P5a.
+    pub macros: Option<Vec<u8>>,
+}
+
+/// How a restore ended, short of an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Restored {
+    /// Everything, read back.
+    All { macro_bytes: usize },
+    /// The keymap and the encoders, read back; the macros didn't fit this
+    /// firmware's buffer and were left as the board had them (the Python's
+    /// exit 3).
+    MacrosSkipped { used: usize, room: usize },
+}
+
+#[derive(Debug)]
+pub enum KeymapError {
+    Hid(HidError),
+    /// A backup refused: KC_NO everywhere.
+    AllZero,
+    /// The backup doesn't describe this board.
+    Shape(String),
+    /// A restore that didn't land, found by the read-back.
+    ReadBack(String),
+}
+
+impl fmt::Display for KeymapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KeymapError::Hid(e) => write!(f, "{e}"),
+            KeymapError::AllZero => write!(f, "the board returned an all-zero keymap (KC_NO everywhere), not a keymap worth keeping"),
+            KeymapError::Shape(s) | KeymapError::ReadBack(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+impl std::error::Error for KeymapError {}
+
+impl From<HidError> for KeymapError {
+    fn from(e: HidError) -> Self {
+        KeymapError::Hid(e)
+    }
+}
+
+fn xfer(wire: &impl Wire, payload: &[u8]) -> Result<[u8; 32], KeymapError> {
+    Ok(via_rw::xfer(wire, payload, BUDGET)?)
+}
+
+fn be16(hi: u8, lo: u8) -> u16 {
+    u16::from(hi) << 8 | u16::from(lo)
+}
+
+fn keymap_len(layers: u8, rows: u8, cols: u8) -> usize {
+    usize::from(layers) * usize::from(rows) * usize::from(cols) * 2
+}
+
+/// Read `size` bytes of a buffer `CHUNK` at a time with `get`.
+fn read_buffer(wire: &impl Wire, get: u8, size: usize) -> Result<Vec<u8>, KeymapError> {
+    let mut buf = Vec::with_capacity(size);
+    while buf.len() < size {
+        let off = buf.len();
+        let n = CHUNK.min(size - off);
+        let r = xfer(wire, &[get, (off >> 8) as u8, off as u8, n as u8])?;
+        buf.extend_from_slice(&r[4..4 + n]);
+    }
+    Ok(buf)
+}
+
+/// Write `data` at `base` with `set`, `CHUNK` at a time.
+fn write_buffer(wire: &impl Wire, set: u8, base: usize, data: &[u8]) -> Result<(), KeymapError> {
+    let mut off = 0;
+    while off < data.len() {
+        let n = CHUNK.min(data.len() - off);
+        let at = base + off;
+        let mut req = vec![set, (at >> 8) as u8, at as u8, n as u8];
+        req.extend_from_slice(&data[off..off + n]);
+        xfer(wire, &req)?;
+        off += n;
+    }
+    Ok(())
+}
+
+pub fn layer_count(wire: &impl Wire) -> Result<u8, KeymapError> {
+    Ok(xfer(wire, &[GET_LAYER_COUNT])?[1])
+}
+
+fn read_encoders(wire: &impl Wire, layers: u8) -> Result<Vec<Vec<[u16; 2]>>, KeymapError> {
+    let mut out = Vec::new();
+    for layer in 0..layers {
+        let mut row = Vec::new();
+        for idx in 0..ENCODERS {
+            let mut pair = [0u16; 2];
+            for (cw, slot) in pair.iter_mut().enumerate() {
+                let r = xfer(wire, &[GET_ENCODER, layer, idx, cw as u8])?;
+                *slot = be16(r[4], r[5]);
+            }
+            row.push(pair);
+        }
+        out.push(row);
+    }
+    Ok(out)
+}
+
+fn write_encoders(wire: &impl Wire, enc: &[Vec<[u16; 2]>]) -> Result<(), KeymapError> {
+    for (layer, row) in enc.iter().enumerate() {
+        for (idx, pair) in row.iter().enumerate() {
+            for (cw, &kc) in pair.iter().enumerate() {
+                xfer(wire, &[SET_ENCODER, layer as u8, idx as u8, cw as u8, (kc >> 8) as u8, kc as u8])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn macro_size(wire: &impl Wire) -> Result<usize, KeymapError> {
+    let r = xfer(wire, &[GET_MACRO_SIZE])?;
+    Ok(usize::from(be16(r[1], r[2])))
+}
+
+/// The bytes the macros use: up to the last non-zero byte before the
+/// sixteenth NUL, and its NUL. The buffer's last byte is QMK's validity flag,
+/// not a macro, and nothing past the last macro's NUL is a macro's (a dev
+/// build's Write test toggled one there on 10-27).
+pub fn macros_used(buf: &[u8]) -> &[u8] {
+    let Some((_, body)) = buf.split_last() else { return &[] };
+    let mut end = body.len();
+    let mut nuls = 0;
+    for (i, &b) in body.iter().enumerate() {
+        if b == 0 {
+            nuls += 1;
+            if nuls == MACRO_COUNT {
+                end = i + 1;
+                break;
+            }
+        }
+    }
+    let n = body[..end].iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    if n == 0 {
+        &[]
+    } else {
+        &buf[..n + 1]
+    }
+}
+
+fn write_macros(wire: &impl Wire, used: &[u8], size: usize) -> Result<(), KeymapError> {
+    let last = size - 1;
+    xfer(wire, &[SET_MACRO_BUFFER, (last >> 8) as u8, last as u8, 1, 0xFF])?;
+    let mut data = used.to_vec();
+    data.resize(last, 0);
+    write_buffer(wire, SET_MACRO_BUFFER, 0, &data)?;
+    xfer(wire, &[SET_MACRO_BUFFER, (last >> 8) as u8, last as u8, 1, 0x00])?;
+    Ok(())
+}
+
+/// Read everything a backup holds.
+pub fn dump(wire: &impl Wire) -> Result<Keymap, KeymapError> {
+    let proto = xfer(wire, &[GET_PROTOCOL])?;
+    let layers = layer_count(wire)?;
+    let keymap = read_buffer(wire, GET_BUFFER, keymap_len(layers, ROWS, COLS))?;
+    let encoders = read_encoders(wire, layers)?;
+    let size = macro_size(wire)?;
+    let macros = read_buffer(wire, GET_MACRO_BUFFER, size)?;
+    if keymap.iter().all(|&b| b == 0) {
+        return Err(KeymapError::AllZero);
+    }
+    Ok(Keymap {
+        protocol: be16(proto[1], proto[2]),
+        layers,
+        rows: ROWS,
+        cols: COLS,
+        keymap,
+        encoders,
+        macros: Some(macros),
+    })
+}
+
+/// Write a backup back, and read it back. Its shape is checked against this
+/// board before anything is written.
+pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
+    if km.keymap.len() != keymap_len(km.layers, km.rows, km.cols) {
+        return Err(KeymapError::Shape(format!(
+            "the backup's keymap is {} bytes, expected {}",
+            km.keymap.len(),
+            keymap_len(km.layers, km.rows, km.cols)
+        )));
+    }
+    if (km.rows, km.cols) != (ROWS, COLS) {
+        return Err(KeymapError::Shape(format!(
+            "the backup is for a {}x{} matrix, this board is {ROWS}x{COLS}",
+            km.rows, km.cols
+        )));
+    }
+    let layers = layer_count(wire)?;
+    if layers != km.layers {
+        return Err(KeymapError::Shape(format!("the board has {layers} layers, the backup {}", km.layers)));
+    }
+    // The macros, checked before anything is written.
+    let mut used: &[u8] = km.macros.as_deref().map(macros_used).unwrap_or(&[]);
+    let size = if used.is_empty() { 0 } else { macro_size(wire)? };
+    let mut skipped = None;
+    if !used.is_empty() && used.len() > size.saturating_sub(1) {
+        skipped = Some(Restored::MacrosSkipped { used: used.len(), room: size.saturating_sub(1) });
+        used = &[];
+    }
+
+    write_buffer(wire, SET_BUFFER, 0, &km.keymap)?;
+    if !km.encoders.is_empty() {
+        write_encoders(wire, &km.encoders)?;
+    }
+    let back = read_buffer(wire, GET_BUFFER, km.keymap.len())?;
+    if let Some(i) = back.iter().zip(&km.keymap).position(|(a, b)| a != b) {
+        return Err(KeymapError::ReadBack(format!("the keymap read back differs at keycode {}", i / 2)));
+    }
+    if !km.encoders.is_empty() && read_encoders(wire, layers)? != km.encoders {
+        return Err(KeymapError::ReadBack("the encoders read back differ".into()));
+    }
+    if !used.is_empty() {
+        write_macros(wire, used, size)?;
+        let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
+        if &back[..used.len()] != used || back[size - 1] != 0 {
+            return Err(KeymapError::ReadBack("the macros read back differ".into()));
+        }
+    }
+    Ok(skipped.unwrap_or(Restored::All { macro_bytes: used.len() }))
+}
+
+#[cfg(test)]
+pub mod fake {
+    //! A board that answers VIA's keymap commands from its own state, with
+    //! foreign reports interleaved on request.
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::hid::exchange::Sent;
+
+    pub struct Board {
+        pub layers: u8,
+        pub keymap: RefCell<Vec<u8>>,
+        pub encoders: RefCell<Vec<[u16; 2]>>,
+        pub macros: RefCell<Vec<u8>>,
+        pub queue: RefCell<VecDeque<Vec<u8>>>,
+        /// A foreign report delivered before each reply, while set.
+        pub chatty: std::cell::Cell<bool>,
+        /// Writes the board ignores (a write that didn't land), by command.
+        pub drop_writes_of: std::cell::Cell<Option<u8>>,
+        pub writes: RefCell<Vec<Vec<u8>>>,
+    }
+
+    impl Board {
+        pub fn new(layers: u8, macro_size: usize) -> Board {
+            let n = keymap_len(layers, ROWS, COLS);
+            Board {
+                layers,
+                keymap: RefCell::new((0..n).map(|i| (i % 251) as u8).collect()),
+                encoders: RefCell::new(vec![[0x00E9, 0x00EA]; usize::from(layers)]),
+                macros: RefCell::new(vec![0; macro_size]),
+                queue: RefCell::new(VecDeque::new()),
+                chatty: std::cell::Cell::new(false),
+                drop_writes_of: std::cell::Cell::new(None),
+                writes: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn reply(&self, req: &[u8]) -> Vec<u8> {
+            let mut r = req[..32].to_vec();
+            let off = usize::from(req[1]) << 8 | usize::from(req[2]);
+            let n = usize::from(req[3]);
+            let dropped = self.drop_writes_of.get() == Some(req[0]);
+            match req[0] {
+                GET_PROTOCOL => {
+                    r[1] = 0;
+                    r[2] = 0x0C;
+                }
+                GET_LAYER_COUNT => r[1] = self.layers,
+                GET_BUFFER => r[4..4 + n].copy_from_slice(&self.keymap.borrow()[off..off + n]),
+                SET_BUFFER if !dropped => self.keymap.borrow_mut()[off..off + n].copy_from_slice(&req[4..4 + n]),
+                GET_ENCODER => {
+                    let kc = self.encoders.borrow()[usize::from(req[1])][usize::from(req[3])];
+                    r[4] = (kc >> 8) as u8;
+                    r[5] = kc as u8;
+                }
+                SET_ENCODER if !dropped => {
+                    self.encoders.borrow_mut()[usize::from(req[1])][usize::from(req[3])] = be16(req[4], req[5])
+                }
+                GET_MACRO_SIZE => {
+                    let s = self.macros.borrow().len();
+                    r[1] = (s >> 8) as u8;
+                    r[2] = s as u8;
+                }
+                GET_MACRO_BUFFER => r[4..4 + n].copy_from_slice(&self.macros.borrow()[off..off + n]),
+                SET_MACRO_BUFFER if !dropped => self.macros.borrow_mut()[off..off + n].copy_from_slice(&req[4..4 + n]),
+                _ => {}
+            }
+            r
+        }
+    }
+
+    impl Wire for Board {
+        fn write_report(&self, data: &[u8], _: Duration) -> Result<Sent, HidError> {
+            let req = &data[1..];
+            if [SET_BUFFER, SET_ENCODER, SET_MACRO_BUFFER].contains(&req[0]) {
+                self.writes.borrow_mut().push(req.to_vec());
+            }
+            if self.chatty.get() {
+                // Another process's GET_BUFFER reply at another offset, and the
+                // daemon's text echo.
+                let mut other = vec![0u8; 33];
+                other[1] = GET_BUFFER;
+                other[3] = 0xEE;
+                self.queue.borrow_mut().push_back(other);
+                let mut text = vec![0u8; 33];
+                text[1..4].copy_from_slice(&[0x07, 0x12, 0x04]);
+                self.queue.borrow_mut().push_back(text);
+            }
+            let mut out = vec![0u8];
+            out.extend(self.reply(req));
+            self.queue.borrow_mut().push_back(out);
+            Ok(Sent::Yes)
+        }
+
+        fn read_report(&self, _: Duration) -> Result<Option<Vec<u8>>, HidError> {
+            Ok(self.queue.borrow_mut().pop_front())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Board;
+    use super::*;
+
+    fn macro_text(texts: &[&str], size: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        for t in texts {
+            b.extend_from_slice(t.as_bytes());
+            b.push(0);
+        }
+        b.resize(size, 0);
+        b
+    }
+
+    #[test]
+    fn a_dump_reads_the_keymap_the_knob_and_the_macros() {
+        let b = Board::new(4, 18);
+        *b.macros.borrow_mut() = macro_text(&["hi"], 18);
+        b.chatty.set(true);
+        let km = dump(&b).unwrap();
+        assert_eq!((km.protocol, km.layers, km.rows, km.cols), (0x000C, 4, 6, 15));
+        assert_eq!(km.keymap, *b.keymap.borrow(), "foreign reports discarded, not decoded");
+        assert_eq!(km.encoders, vec![vec![[0x00E9, 0x00EA]]; 4]);
+        assert_eq!(macros_used(km.macros.as_ref().unwrap()), b"hi\0");
+    }
+
+    #[test]
+    fn an_all_zero_keymap_is_no_backup() {
+        let b = Board::new(4, 18);
+        b.keymap.borrow_mut().fill(0);
+        assert!(matches!(dump(&b), Err(KeymapError::AllZero)));
+    }
+
+    #[test]
+    fn a_restore_writes_back_and_reads_back() {
+        let src = Board::new(4, 18);
+        *src.macros.borrow_mut() = macro_text(&["ab", "c"], 18);
+        src.encoders.borrow_mut()[3] = [0x7E00, 0x7E01];
+        let km = dump(&src).unwrap();
+
+        let dst = Board::new(4, 18);
+        dst.keymap.borrow_mut().fill(0x01);
+        dst.chatty.set(true);
+        assert_eq!(restore(&dst, &km).unwrap(), Restored::All { macro_bytes: 5 });
+        assert_eq!(*dst.keymap.borrow(), km.keymap);
+        assert_eq!(dst.encoders.borrow()[3], [0x7E00, 0x7E01]);
+        assert_eq!(&dst.macros.borrow()[..5], b"ab\0c\0");
+        assert_eq!(dst.macros.borrow()[17], 0, "the validity byte cleared last");
+    }
+
+    #[test]
+    fn the_macro_buffer_is_written_in_qmks_order() {
+        let src = Board::new(4, 18);
+        *src.macros.borrow_mut() = macro_text(&["x"], 18);
+        let km = dump(&src).unwrap();
+        let dst = Board::new(4, 18);
+        restore(&dst, &km).unwrap();
+        let macro_writes: Vec<Vec<u8>> =
+            dst.writes.borrow().iter().filter(|w| w[0] == SET_MACRO_BUFFER).cloned().collect();
+        assert_eq!(&macro_writes[0][..5], &[SET_MACRO_BUFFER, 0, 17, 1, 0xFF], "the last byte non-zero first");
+        assert_eq!(&macro_writes.last().unwrap()[..5], &[SET_MACRO_BUFFER, 0, 17, 1, 0x00], "then zero, last");
+    }
+
+    #[test]
+    fn macros_too_big_are_skipped_and_the_rest_restored() {
+        let src = Board::new(4, 64);
+        *src.macros.borrow_mut() = macro_text(&["a much longer macro than fits"], 64);
+        let km = dump(&src).unwrap();
+        let dst = Board::new(4, 18);
+        dst.keymap.borrow_mut().fill(0x01);
+        assert_eq!(restore(&dst, &km).unwrap(), Restored::MacrosSkipped { used: 30, room: 17 });
+        assert_eq!(*dst.keymap.borrow(), km.keymap, "the keymap restored all the same");
+        assert!(dst.macros.borrow().iter().all(|&b| b == 0), "the board's own macros left as they were");
+    }
+
+    #[test]
+    fn a_write_that_didnt_land_fails_the_read_back() {
+        let km = dump(&Board::new(4, 18)).unwrap();
+        let dst = Board::new(4, 18);
+        dst.keymap.borrow_mut().fill(0x01);
+        dst.drop_writes_of.set(Some(SET_BUFFER));
+        assert!(matches!(restore(&dst, &km), Err(KeymapError::ReadBack(_))));
+        let dst = Board::new(4, 18);
+        dst.encoders.borrow_mut().fill([0, 0]);
+        dst.drop_writes_of.set(Some(SET_ENCODER));
+        assert!(matches!(restore(&dst, &km), Err(KeymapError::ReadBack(_))));
+    }
+
+    #[test]
+    fn a_backup_for_another_shape_is_refused_before_any_write() {
+        let mut km = dump(&Board::new(4, 18)).unwrap();
+        let dst = Board::new(6, 18);
+        assert!(matches!(restore(&dst, &km), Err(KeymapError::Shape(_))));
+        km.rows = 5;
+        assert!(matches!(restore(&dst, &km), Err(KeymapError::Shape(_))));
+        assert!(dst.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn macros_used_stops_at_the_sixteenth_nul_and_ignores_the_flag() {
+        assert_eq!(macros_used(&[0u8; 18]), b"");
+        let mut b = macro_text(&["ab"], 18);
+        b[17] = 0xFF; // the validity flag
+        assert_eq!(macros_used(&b), b"ab\0");
+        // Sixteen empty macros, then a stray byte (a dev build's Write test).
+        let mut b = vec![0u8; 40];
+        b[30] = 0x5A;
+        assert_eq!(macros_used(&b), b"", "a byte past the last macro's NUL is no macro's");
+    }
+}

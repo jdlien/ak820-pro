@@ -1,0 +1,14 @@
+//! Firmware updates from the agent (`plans/FIRMWARE-UPDATE-PLAN.md`).
+//!
+//! F1, the core: the backups and restores `flash.sh` makes with the Python
+//! tools, ported with their formats unchanged, and (to come) the feed, the
+//! journal, the writer lock and the handoff to the flasher. Nothing here
+//! flashes yet.
+//!
+//! ⚠️ **This module writes to the board.** [`crate::via`] is read-only by
+//! design (it can't express a set), and stays so: VIA's keymap, encoder and
+//! macro writes live here, behind [`via_rw`], so a reader of `via.rs` can
+//! still trust what it says about itself.
+
+pub mod keymap;
+pub mod via_rw;

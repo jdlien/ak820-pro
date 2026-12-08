@@ -7,6 +7,7 @@
 //! C utility remain the clock's reference implementations on both.
 pub mod agent;
 pub mod clock;
+pub mod firmware;
 pub mod flash;
 pub mod health;
 pub mod hid;
