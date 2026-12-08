@@ -694,9 +694,10 @@ deliberately not used.
 
 ## The Music setting: who draws the song (12-07)
 
-⚠️ **On the branch `music-setting` (`5dd9731a99`), not yet in a release or on
-a board.** The menu's Music page and `Fn`+`M` (`MUSIC_MODE`) pick how the dashboard
-shows a song ([`plans/MUSIC-DISPLAY-PLAN.md`](../plans/MUSIC-DISPLAY-PLAN.md)):
+⚠️ **On the mainline (`ak820pro-jdlien`, `45ffe4f400`) since 12-07, not yet in
+a release** (`deps.lock` still pins v0.5.0); on black since 12-07. The
+menu's Music page and `Fn`+`M` (`MUSIC_MODE`) pick how the dashboard shows a
+song ([`plans/MUSIC-DISPLAY-PLAN.md`](../plans/MUSIC-DISPLAY-PLAN.md)):
 
 | Value | The song's lines | The clock's band while playing |
 |---|---|---|

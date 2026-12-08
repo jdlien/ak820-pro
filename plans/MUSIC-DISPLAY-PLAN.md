@@ -1,15 +1,20 @@
 # How the dashboard shows what's playing: a Music setting (plan, revision 4, 2026-12-07)
 
-**Status: built and host-tested; revision 3's build on black through Warren
-since 12-07, revision 4 not yet on a board.** Revision 3 answers
+**Status: on the mainline since 12-07** (`ak820pro-jdlien` fast-forwarded
+from `0d8da8b797` to `45ffe4f400`, revision 4, with the dongle clock's
+`radio-clock` under it; no `deps.lock` pin or tag yet), **for v0.6.0.**
+Revision 4 passed on black (`history/music-black-20261207/`): the board
+walk, Bootloader from Diagnostics, the flash round trip, the cable-out cases
+and JD's eye; not run there, the same-pass stress with a track over an hour.
+White takes it with the dongle clock's tracking fix (`clock-tracking`, on
+top of it), whose dev image ends 488 B below the settings store. Revision 3
+answers
 codex's review of revision 2, and its review of the code after
 ([`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md),
 every finding of both dispositioned). It's built on `music-setting`
 (qmk_firmware-ak820pro, from `radio-clock` `066ba5e215`) while the dongle
 clock's accuracy gate runs
-(`plans/RADIO-CLOCK-PLAN.md`, G2). Nothing is flashed to white until G2 has
-passed and JD says so. Black (Warren's, on gremlin) can take it sooner, on
-Warren's word. It goes in a release after the dongle clock.
+(`plans/RADIO-CLOCK-PLAN.md`, G2), which it then joined on the mainline.
 
 **Revision 4** (after the page was seen on a board): the Music page shows
 a preview under its options, the dashboard's song and band as the value
@@ -482,9 +487,31 @@ Diagnostics, Help's two rows and Shortcuts) and
 [docs/display.md](../docs/display.md) ("The Music setting: who draws the
 song", marked as the branch's).
 
-**At the merge, not before** (they describe what boards run): the README
-(the menu's list gains Music and Diagnostics' bootloader, Help loses its
-controls; Profiles names the Music setting; the shortcut table gains
-`Fn`+`M`), `CLAUDE.md`'s "Stock Fn shortcuts" (`Fn`+`M`; Bootloader in
-Diagnostics; Help's two rows), and the release notes (the `Fn`+`M` binding
-for existing boards, the downgrade).
+**At the merge** (12-07): the README (the menu's list gains Music and
+Diagnostics' bootloader, Help loses its controls; Profiles names the Music
+setting; the shortcut table gains `Fn`+`M` and how to bind it), done;
+`CLAUDE.md`'s "Stock Fn shortcuts" (`Fn`+`M`; Bootloader in Diagnostics;
+Help's two rows), drafted, on JD's word.
+
+**For v0.6.0's release notes**, ready to paste under the firmware's heading:
+
+> - **Music: how the dashboard shows a song.** A new **Music** row in the
+>   menu, in Bootloader's old place (Bootloader moves into Diagnostics),
+>   picks what the dashboard shows while a track plays: **Elapsed**, the time
+>   into the song as before; **Remaining**, the time left; **Music+clock**,
+>   the artist and title with the clock kept in its place; or **Off**, no
+>   song at all, just the clock. A preview under the choices shows each one,
+>   with the clock live in your format. `Fn`+`M` cycles them and names the
+>   new one on screen. The choice is saved, kept through a flash, and kept in
+>   profiles.
+> - **Help** has two rows now, Shortcuts (with `Fn`+`M`) and More info.
+>
+> **Upgrading from v0.5.0:** `flash.sh` restores your own VIA keymap, which
+> has nothing on `Fn`+`M` yet. Bind VIA's **Music** key on both Fn layers:
+> load this release's `via.json` (Settings, Show Design tab, Load Draft
+> Definition), then pick **Music** among the custom keycodes for `M` on
+> layers 1 and 3. **Going back to v0.5.0:** an older firmware doesn't know
+> the Music setting; `flash.sh` restores your settings and profiles onto it
+> with Music back at Elapsed, and keeps your clock format.
+
+(`via.json` changes in v0.6.0: the Music key. The screen's assets don't.)
