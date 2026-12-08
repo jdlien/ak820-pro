@@ -265,13 +265,20 @@ pub fn download(offer: &Offer, progress: impl FnMut(i16)) -> Result<PathBuf, Str
     }
     let _ = std::fs::remove_file(&file);
     std::fs::rename(&partial, &file).map_err(|e| format!("{}: {e}", file.display()))?;
-    manifest::check_package(&offer.package, &file)?;
-    let scratch = app_root()?.join("verify");
-    let _ = std::fs::remove_dir_all(&scratch);
-    let exes = manifest::extract_exes(&offer.package, &file, &scratch)?;
-    let checked = exes.iter().try_for_each(|e| trust::require_like_me(e));
-    let _ = std::fs::remove_dir_all(&scratch);
-    checked?;
+    // A package that fails any later check doesn't stay in Velopack's folder.
+    let authenticated = (|| -> Result<(), String> {
+        manifest::check_package(&offer.package, &file)?;
+        let scratch = app_root()?.join("verify");
+        let _ = std::fs::remove_dir_all(&scratch);
+        let checked = manifest::extract_exes(&offer.package, &file, &scratch)
+            .and_then(|exes| exes.iter().try_for_each(|e| trust::require_like_me(e)));
+        let _ = std::fs::remove_dir_all(&scratch);
+        checked
+    })();
+    if let Err(e) = authenticated {
+        let _ = std::fs::remove_file(&file);
+        return Err(e);
+    }
     keep_proof(&offer.version, &offer.manifest_bytes, &offer.sig)?;
     Ok(file)
 }

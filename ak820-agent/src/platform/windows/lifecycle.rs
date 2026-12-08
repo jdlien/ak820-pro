@@ -515,8 +515,15 @@ fn writer_of(pairs: &[(String, String)]) -> Option<(u32, u64)> {
 
 /// The managed daemons running now, as identities (pid, creation time): a
 /// generation the proof must not take for the new one.
-fn generations(roots: &Roots) -> Result<Vec<(u32, Option<u64>)>, String> {
-    Ok(managed_daemons(roots)?.iter().map(|p| (p.pid, p.created())).collect())
+/// Taken before the task can start anything (before it is registered or
+/// re-enabled), so a start by its logon trigger in between is still the new
+/// generation, never excluded; a creation time that can't be read fails
+/// the snapshot rather than leave a hole in it (codex, the third verify, 2).
+fn generations(roots: &Roots) -> Result<Vec<(u32, u64)>, String> {
+    managed_daemons(roots)?
+        .iter()
+        .map(|p| p.created().map(|c| (p.pid, c)).ok_or_else(|| format!("the agent's start time (pid {})", p.pid)))
+        .collect()
 }
 
 fn status_path() -> PathBuf {
@@ -702,6 +709,8 @@ pub fn switch_on(
         if before.xml.is_some() {
             task::wait_stopped(task::ROOT, &names.app_task, Duration::from_secs(5))?;
         }
+        // What runs now, before the task can start anything again.
+        let prior = generations(&roots)?;
         // 4. Keep the old.
         if before.copy_sha.is_some() {
             std::fs::rename(&copy, &old).map_err(|e| format!("keeping the old agent: {e}"))?;
@@ -713,7 +722,6 @@ pub fn switch_on(
         task::register_in(task::ROOT, &names.app_task, &app_task_xml(&names, &copy))?;
         say("registered the agent's task");
         // 6. Start and prove.
-        let prior = generations(&roots)?;
         task::start(task::ROOT, &names.app_task)?;
         prove(&roots, &names, &copy, &staged_sha, &prior, Duration::from_secs(20))
     })();
@@ -739,7 +747,7 @@ pub fn switch_on(
 /// compared); a process of ours that wasn't running before the start
 /// (`prior`), running `copy`, whose bytes are still the ones staged and
 /// checked; with the task still ours and enabled.
-fn prove(roots: &Roots, names: &Names, copy: &Path, sha: &[u8; 32], prior: &[(u32, Option<u64>)], within: Duration) -> Result<u32, String> {
+fn prove(roots: &Roots, names: &Names, copy: &Path, sha: &[u8; 32], prior: &[(u32, u64)], within: Duration) -> Result<u32, String> {
     let until = Instant::now() + within;
     let copy_final = identity::final_path(copy)?;
     let status = status_path();
@@ -747,7 +755,7 @@ fn prove(roots: &Roots, names: &Names, copy: &Path, sha: &[u8; 32], prior: &[(u3
         if let Some((pid, created)) = crate::status::read(&status).as_deref().and_then(writer_of) {
             if let Verdict::Ours(p, image) = identity::classify(pid, roots) {
                 let wrote_it = p.created() == Some(created);
-                let new_generation = !prior.contains(&(pid, Some(created)));
+                let new_generation = !prior.contains(&(pid, created));
                 if wrote_it && new_generation && identity::same_path(&image, &copy_final) && !p.exited() {
                     if sha_of(copy)?.as_ref() != Some(sha) {
                         return Err("the agent's executable changed while it started".into());
@@ -798,6 +806,8 @@ fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Befor
         if registered {
             task::wait_stopped(task::ROOT, &names.app_task, Duration::from_secs(5))?;
         }
+        // what runs now, before the task is put back and can start anything
+        let prior = generations(roots)?;
         // the executable: this operation's backup, and only that
         if done.backed_up {
             if sha_of(old)? != before.copy_sha {
@@ -836,7 +846,6 @@ fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Befor
         // what ran, running again; what didn't, not running
         if before.running {
             let sha = before.copy_sha.ok_or("an agent ran without its copy")?;
-            let prior = generations(roots)?;
             task::start(task::ROOT, &names.app_task)?;
             prove(roots, names, copy, &sha, &prior, Duration::from_secs(20)).map_err(|e| format!("the old agent: {e}"))?;
         } else if !managed_daemons(roots)?.is_empty() {
@@ -1006,6 +1015,10 @@ pub fn installed() -> Result<bool, String> {
 /// --app-leftovers`.
 pub fn leftovers(names: &Names) -> Result<Vec<String>, String> {
     let roots = Roots::get()?;
+    // judged by where a missing program was: meaningless through a root
+    // that resolves elsewhere (codex, the third verify, 3)
+    Roots::check(&roots.app)?;
+    Roots::check(&roots.velopack)?;
     let gone_from = |root: &Path| {
         let root = root.to_path_buf();
         move |pl: &Place| matches!(pl, Place::Missing(p) if identity::is_under(p, &root))

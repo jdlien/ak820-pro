@@ -36,6 +36,25 @@ fn main() {
             hook_uninstall();
             std::process::exit(0)
         }
+        // W2's probe, in a development build only (a release has no test
+        // key, so this arm never matches there): the real check and download
+        // against AK820_UPDATE_FEED, with no window and no handoff, the
+        // outcome as one line in the file named after it.
+        Some("--update-probe") if option_env!("AK820_UPDATE_TEST_KEY").is_some() => {
+            let line = match update::check() {
+                Ok(None) => "up-to-date".to_string(),
+                Ok(Some(offer)) => match update::download(&offer, |_| {}) {
+                    Ok(file) => format!("accepted {} {}", offer.version, file.display()),
+                    Err(e) => format!("refused at download: {e}"),
+                },
+                Err(e) => format!("refused at check: {e}"),
+            };
+            log::line(&format!("update probe: {line}"));
+            if let Some(out) = args.get(2) {
+                let _ = std::fs::write(out, &line);
+            }
+            std::process::exit(0)
+        }
         _ => {}
     }
     velopack::VelopackApp::build().run();

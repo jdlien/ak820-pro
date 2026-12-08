@@ -995,10 +995,24 @@ fn is_python_task(f: &super::task::Facts, me: &str, script: &str) -> bool {
                 .map(|n| n.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
             let python = matches!(exe.as_str(), "python.exe" | "pythonw.exe" | "py.exe" | "pyw.exe");
-            user_ok && python && arguments.to_ascii_lowercase().contains(script)
+            user_ok && python && runs_script(arguments, script)
         }
         _ => false,
     }
+}
+
+/// Does a Python argument line run `script` itself? Only the form the
+/// retired installer wrote: the script's absolute path as the first
+/// argument, then its own options. A line that merely mentions the name
+/// (another script's option, `-c`, `-m`) is not it (codex, the third
+/// verify, 4).
+fn runs_script(arguments: &str, script: &str) -> bool {
+    let words = super::clock_lock::args_after_program(&format!("python {arguments}"));
+    let Some(first) = words.first() else { return false };
+    let p = std::path::Path::new(first);
+    !first.starts_with('-')
+        && p.is_absolute()
+        && p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(script))
 }
 
 /// Do two paths name one existing file? `false` when either does not exist.
@@ -1521,6 +1535,15 @@ mod retire_tests {
         assert!(!is_python_task(&facts(me, vec![exec(r"C:\x\other.exe", tk)]), me, tk));
         // the other agent's script
         assert!(!is_python_task(&facts(me, vec![real]), me, "nowplaying-windows.py"));
+        // the name only mentioned: another script's option, -c, -m, a relative path
+        let mention = |args: &str| facts(me, vec![exec(r"C:\Python312\pythonw.exe", args)]);
+        assert!(!is_python_task(&mention(r#""C:\scripts\backup.py" --output "C:\logs\ak820-timekeeper.py.log""#), me, tk));
+        assert!(!is_python_task(&mention(r#"-c "print('ak820-timekeeper.py')""#), me, tk));
+        assert!(!is_python_task(&mention("-m ak820-timekeeper.py"), me, tk));
+        assert!(!is_python_task(&mention("ak820-timekeeper.py"), me, tk));
+        assert!(!is_python_task(&mention(r#""C:\x\not-ak820-timekeeper.py""#), me, tk));
+        // the retired installer's exact form, unquoted too
+        assert!(is_python_task(&mention(r"C:\code\ak820-pro\hostagent\ak820-timekeeper.py"), me, tk));
         assert!(!is_python_task(&Facts { user_sid: None, actions: vec![], enabled: true }, me, tk));
     }
 }

@@ -84,6 +84,16 @@ function Build-Tool {
     return (Join-Path $AppDir "target\release\ak820-release-tool.exe")
 }
 
+# One run of this script at a time on this PC, in every mode (-NewUpdateKey and -Dev too), from
+# before anything shared is touched (the staging folder, the helper, target\release) through the
+# last rename (codex, the code's verify, 6, and its second and third verifies, 6): a dev build
+# between a release's build and its staging would put an executable trusting the development
+# key into the release. Held until this process exits; run the script as its own process
+# (pwsh scripts\release-windows.ps1), never dot-sourced into a session that outlives it.
+$Publisher = [Threading.Mutex]::new($false, 'Global\ak820pro-publisher')
+try { $held = $Publisher.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+if (-not $held) { throw "another run of release-windows.ps1 is going on this PC" }
+
 # ── -NewUpdateKey ───────────────────────────────────────────────────────────
 if ($NewUpdateKey) {
     $envFile = Join-Path $Root ".env.release"
@@ -110,14 +120,6 @@ if ($NewUpdateKey) {
 # ── 0. Mode, credentials, the key ──────────────────────────────────────────
 $Mode = if ($Dev) { "dev" } else { "release" }
 if ($Dev -and $Upload) { throw "-Dev never uploads" }
-# One run of this script at a time on this PC, dev builds too, from before anything shared is
-# touched (the staging folder, the helper, target\release) through the last rename (codex, the
-# code's verify, 6, and its second verify, 6): a dev build between a release's build and its
-# staging would put an executable trusting the development key into the release. Held until
-# this process exits; run the script as its own process (pwsh scripts\release-windows.ps1).
-$Publisher = [Threading.Mutex]::new($false, 'Global\ak820pro-publisher')
-try { $held = $Publisher.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
-if (-not $held) { throw "another run of release-windows.ps1 is going on this PC" }
 $Dist = Join-Path $AppDir "dist\$Mode"
 $Stage = Join-Path $Dist "stage"
 $Out = Join-Path $Dist "feed"
