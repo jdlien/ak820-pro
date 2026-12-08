@@ -29,6 +29,9 @@
 param(
     [switch]$Dev,
     [string]$DevVersion,
+    # -Dev -Sign: sign the test package with Azure Trusted Signing (the credentials in .env.release)
+    # and run the signing inventory, still with the local test key; it proves signing before a release.
+    [switch]$Sign,
     [switch]$NewUpdateKey,
     [switch]$Upload,
     [string]$Endpoint = "https://wus.codesigning.azure.net/",
@@ -110,7 +113,8 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 $tool = Build-Tool
 
 if ($Dev) {
-    # A local key, for this PC's tests only.
+    if ($Sign -and -not (Read-EnvRelease)) { throw "-Sign needs the Azure values in .env.release" }
+    # A local key, for this PC's tests only (after .env.release, which it overrides).
     $devKey = Join-Path (Join-Path $AppDir "dist") "dev-update-key.env"
     if (-not (Test-Path $devKey)) {
         $k = & $tool keygen
@@ -188,7 +192,7 @@ Note "staged: $(( $exes | ForEach-Object { $_.Name }) -join ', ')"
 
 # ── 4. Signing and vpk ─────────────────────────────────────────────────────
 $SignArgs = @()
-if (-not $Dev) {
+if (-not $Dev -or $Sign) {
     $haveEnv = -not [string]::IsNullOrEmpty($env:AZURE_CLIENT_SECRET)
     $haveAz = $false
     if (-not $haveEnv -and (Get-Command az -ErrorAction SilentlyContinue)) { az account show *> $null; $haveAz = ($LASTEXITCODE -eq 0) }
@@ -217,8 +221,8 @@ $Package = Join-Path $Out "$PackId-$Version-full.nupkg"
 $Setup = Join-Path $Out "$PackId-win-Setup.exe"
 foreach ($f in $Package, $Setup, (Join-Path $Out "releases.win.json")) { if (-not (Test-Path $f)) { throw "vpk made no $f" } }
 
-# ── 5. The signing inventory (a release) ───────────────────────────────────
-if (-not $Dev) {
+# ── 5. The signing inventory (a release, or -Dev -Sign) ───────────────────────
+if (-not $Dev -or $Sign) {
     $scratch = Join-Path $Dist "inventory"
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -281,7 +285,7 @@ Step "packed"
 Note "installer: $Setup"
 Note "feed:      $Out"
 if ($Dev) {
-    Note "unsigned. To test an update offline, install this, pack a newer -DevVersion, then start the"
+    Note "$(if ($Sign) { "signed" } else { "unsigned" }). To test an update offline, install this, pack a newer -DevVersion, then start the"
     Note "installed app with AK820_UPDATE_FEED=$Out"
 }
 
