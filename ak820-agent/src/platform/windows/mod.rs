@@ -97,6 +97,10 @@ impl crate::platform::Platform for Native {
         MANAGED.get().map(|m| m.to_string())
     }
 
+    fn process_created() -> Option<u64> {
+        identity::own_created()
+    }
+
     fn spawn_lockchan() -> Option<Result<crate::lockchan::sender::Handle, String>> {
         Some(crate::lockchan::sender::spawn(lock_lights::WinPlat::default()))
     }

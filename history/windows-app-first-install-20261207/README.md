@@ -57,10 +57,37 @@ uninstall entry and the shortcut. Afterwards nothing was left: no root, no
 `ak820pro\app`, no tasks, no uninstall entry, no settings key, no app
 process, no shortcut. The CLI agent was still Running.
 
+## W2's SmartScreen half (12-08, 12:27)
+
+A signed `-Dev -Sign` build of the merge of main (`0.5.1-dev.6`, HEAD
+`805b794`): every executable and `Setup.exe` signed by FullSpec Systems
+(Azure Trusted Signing) and timestamped, six of six. Copied into JD's
+Downloads with the mark a browser adds (`Zone.Identifier`: `ZoneId=3`,
+`HostUrl` the feed's Setup URL), then started by JD with a double-click in
+Explorer.
+
+- **No SmartScreen warning and no UAC prompt** (JD: "it opened no sweat,
+  no warnings, just with a double click"). The publisher's reputation from
+  Blaze Viewer carries over to a new file.
+- The interactive install's own launch: the install splash, then the window,
+  showing the preflight's refusal beside the CLI agent ("An agent installed
+  with ak820 install is registered (\ak820pro\AK820Pro-agent). Remove it
+  first"). The keyboard untouched: `AK820Pro-agent` still Running.
+- Afterwards: `%LOCALAPPDATA%\AK820Agent\current` holds the three
+  executables and `sq.version` (`0.5.1-dev.6`, channel `win`); the uninstall
+  entry (DisplayVersion `0.5.1`, Publisher `JD Lien`, from vpk's authors);
+  the Start menu shortcut; the update task `\AK820Agent-update-<SID>`
+  Ready; the app's process running; the log's "installed: the weekly update
+  check is registered".
+
+What this doesn't cover: a machine without gremlin's developer tools. The
+release script's inventory already checks every PE's signature and that
+nothing needs the VC++ runtime.
+
+JD's update key is in his password manager (12-08).
+
 ## Not yet
 
 - The new daemon on a keyboard: gremlin's migration (`ak820 uninstall`,
   then the app's On), after codex.
-- The interactive install's own launch.
-- W1's remaining cases and W2 (it needs the signing credentials, O2, and
-  JD's update key).
+- W1's remaining cases, and W2's update attacks on the real apply path.

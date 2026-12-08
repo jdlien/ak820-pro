@@ -298,6 +298,7 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
     let mut st = Status {
         version,
         pid: std::process::id(),
+        pid_created: P::process_created(),
         managed: P::managed(),
         started: logfile::stamp(&P::host()),
         ..Status::default()

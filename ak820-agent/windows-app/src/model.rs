@@ -254,10 +254,18 @@ pub fn texts(s: &AgentStatus, o: &Observed) -> Texts {
     };
     let bluetooth = match s.get("lockchan") {
         _ if !fresh => "—".to_string(),
-        Some("sending") => format!("Sending ({} frames)", s.get("lockchan_frames_sent").unwrap_or("0")),
+        // one line while the channel is up: "waiting" is only the gap between
+        // two frames, which is most of the time (JD, 12-08: it "seems to
+        // perpetually say waiting")
+        Some("sending" | "waiting" | "idle") => {
+            format!("In use · {} frames sent", s.get("lockchan_frames_sent").unwrap_or("0"))
+        }
         Some("held") => "Paused while you're away".into(),
-        Some("idle") => "Ready".into(),
         Some("absent") => "Not connected".into(),
+        // the cable or the dongle carries everything, whatever the slider says
+        // (JD, 12-08: "Not in use" with the cable in read as broken)
+        Some("off") | None if s.on_usb() => "Not needed: USB connected".into(),
+        Some("off") | None if s.get("transport") == Some("radio") => "Not needed: on the 2.4G dongle".into(),
         Some("off") | None => "Not in use".into(),
         Some(other) => other.to_string(),
     };
@@ -340,7 +348,7 @@ mod tests {
         assert_eq!(t.keyboard, "USB");
         assert_eq!(t.clock, "In sync (18 ms)");
         assert!(t.firmware.ends_with("· healthy"), "{}", t.firmware);
-        assert_eq!(t.bluetooth, "Not in use");
+        assert_eq!(t.bluetooth, "Not needed: USB connected");
         let dead = texts(&s, &Observed { task: Some(true), foreign: false, daemons: vec![], copy: true });
         assert_eq!(dead.keyboard, "—");
         assert_eq!(dead.clock, "Not syncing");

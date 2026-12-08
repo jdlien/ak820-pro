@@ -110,6 +110,14 @@ if ($NewUpdateKey) {
 # ── 0. Mode, credentials, the key ──────────────────────────────────────────
 $Mode = if ($Dev) { "dev" } else { "release" }
 if ($Dev -and $Upload) { throw "-Dev never uploads" }
+# One run of this script at a time on this PC, dev builds too, from before anything shared is
+# touched (the staging folder, the helper, target\release) through the last rename (codex, the
+# code's verify, 6, and its second verify, 6): a dev build between a release's build and its
+# staging would put an executable trusting the development key into the release. Held until
+# this process exits; run the script as its own process (pwsh scripts\release-windows.ps1).
+$Publisher = [Threading.Mutex]::new($false, 'Global\ak820pro-publisher')
+try { $held = $Publisher.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+if (-not $held) { throw "another run of release-windows.ps1 is going on this PC" }
 $Dist = Join-Path $AppDir "dist\$Mode"
 $Stage = Join-Path $Dist "stage"
 $Out = Join-Path $Dist "feed"
@@ -121,12 +129,6 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 if (-not $Dev) { Remove-Item env:AK820_UPDATE_TEST_KEY -ErrorAction SilentlyContinue }
 if ($Dev -and $Resume) { throw "-Resume is for a release's upload" }
 $tool = Build-Tool
-# One publisher at a time on this PC, from the published history's read through the last
-# rename (codex, the code's verify, 6). Held until this process exits.
-if (-not $Dev) {
-    $Publisher = [Threading.Mutex]::new($false, 'Global\ak820pro-publisher')
-    if (-not $Publisher.WaitOne(0)) { throw "another release of AK820 Agent is running on this PC" }
-}
 # A file of the feed fetched raw to a path, or $null for a confirmed absence (404); any other
 # failure, a redirect included, throws.
 function Get-Remote([string]$name, [string]$dest) {
@@ -197,14 +199,50 @@ $Manifest = Join-Path $Out "releases.win.manifest.json"
 $Sig = Join-Path $Out "releases.win.manifest.sig"
 $Index = Join-Path $Out "releases.win.json"
 $Sums = Join-Path $Out "sha256sums-windows-installer.txt"
+$Base = Join-Path $Out "base.manifest.sha256"
 if ($Resume) {
-    # The set an interrupted run prepared, checked as it was then: every file there, the
-    # manifest signed by the committed keys and listing this package, the sums matching.
-    foreach ($f in $Package, $Setup, $Manifest, $Sig, $Index, $Sums) { if (-not (Test-Path $f)) { throw "-Resume: no prepared $f" } }
+    # The set an interrupted run prepared, checked as it was then, and against the feed as it
+    # is now (codex, the code's second verify, 5): every file there; the manifest signed by the
+    # committed keys, listing this package by its bytes; the index listing it; the sums naming
+    # exactly the five files and matching them; and the published manifest still the one this
+    # set extended (or already this set's own), never a later history it would overwrite.
+    foreach ($f in $Package, $Setup, $Manifest, $Sig, $Index, $Sums, $Base) { if (-not (Test-Path $f)) { throw "-Resume: no prepared $f" } }
     Invoke-Checked "verifying the prepared manifest" { & $tool verify $Manifest $Sig }
-    foreach ($line in Get-Content $Sums) {
+    $pkgName = Split-Path -Leaf $Package
+    $pkgHash = (Get-FileHash $Package -Algorithm SHA256).Hash
+    $m = Get-Content $Manifest -Raw | ConvertFrom-Json
+    $entry = @($m.packages | Where-Object { $_.fileName -eq $pkgName -and $_.version -eq $Version })
+    if ($entry.Count -ne 1 -or $entry[0].sha256 -ne $pkgHash -or $entry[0].size -ne (Get-Item $Package).Length) {
+        throw "-Resume: the prepared manifest doesn't list $pkgName as these bytes"
+    }
+    $ix = Get-Content $Index -Raw | ConvertFrom-Json
+    if (@($ix.Assets | Where-Object { $_.FileName -eq $pkgName -and $_.Version -eq $Version -and $_.SHA256 -eq $pkgHash }).Count -ne 1) {
+        throw "-Resume: the prepared index doesn't list $pkgName as these bytes"
+    }
+    $want = @($Package, $Setup, $Manifest, $Sig, $Index | ForEach-Object { Split-Path -Leaf $_ }) | Sort-Object
+    $lines = @(Get-Content $Sums | Where-Object { $_ })
+    $named = @($lines | ForEach-Object { ($_ -split '\s+', 2)[1] }) | Sort-Object
+    if (($named -join '|') -cne ($want -join '|')) { throw "-Resume: the sums don't name exactly the prepared files" }
+    foreach ($line in $lines) {
         $hash, $name = $line -split '\s+', 2
         if ((Get-FileHash (Join-Path $Out $name) -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw "-Resume: $name isn't what was prepared" }
+    }
+    $base = (Get-Content $Base -Raw).Trim()
+    $now = Join-Path $Dist "current.manifest.json"
+    $nowSig = Join-Path $Dist "current.manifest.sig"
+    Remove-Item $now, $nowSig -ErrorAction SilentlyContinue
+    if (Get-Remote (Split-Path -Leaf $Manifest) $now) {
+        $nowHash = (Get-FileHash $now -Algorithm SHA256).Hash
+        if ($nowHash -eq (Get-FileHash $Manifest -Algorithm SHA256).Hash) {
+            Note "the published manifest is already this set's"
+        } elseif ($nowHash -eq $base) {
+            if (-not (Get-Remote (Split-Path -Leaf $Sig) $nowSig)) { throw "-Resume: the published manifest has no signature: stopping" }
+            Invoke-Checked "verifying the published manifest" { & $tool verify $now $nowSig }
+        } else {
+            throw "-Resume: the published manifest is neither the one this set extended nor this set's own: another release came first. Build again"
+        }
+    } elseif ($base -ne "none") {
+        throw "-Resume: no manifest is published, but this set extended one"
     }
     $published = @($Package, $Setup, $Manifest, $Sig, $Index, $Sums)
     Step "resuming the upload of $Version"
@@ -331,6 +369,10 @@ if ($Dev) {
 }
 $manifestArgs = @("manifest", $Manifest)
 if (Test-Path $Previous) { $manifestArgs += $Previous }
+# Which history this set extends, for -Resume: the published manifest's hash, or "none".
+if (-not $Dev) {
+    $(if (Test-Path $Previous) { (Get-FileHash $Previous -Algorithm SHA256).Hash } else { "none" }) | Set-Content $Base -Encoding ascii
+}
 $manifestArgs += $Package
 Invoke-Checked "the manifest" { & $tool @manifestArgs }
 # The new signature file carries the published manifest's own lines (see the upload's order).

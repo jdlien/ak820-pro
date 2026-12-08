@@ -237,8 +237,8 @@ instead of failing through — do not probe it by trying one first).
 see the README and `plans/AK820-AGENT-PLAN.md`). It needs neither venv nor
 `ak820ctl`. The Python agents it replaced are **retired on Windows (JD,
 12-08)**: their PowerShell installer and `nowplaying-windows.py` are deleted,
-and `ak820-timekeeper.py` refuses to start there (it stays as macOS's
-fallback and the clock's oracle). AK820 Agent, the Windows app, installs the
+and `ak820-timekeeper.py` refuses to start (everywhere since 12-08; it stays
+as the clock's oracle). AK820 Agent, the Windows app, installs the
 daemon from here (`plans/WINDOWS-INSTALLER-PLAN.md`).
 
 What they taught still bites anything a Scheduled Task runs (the details are

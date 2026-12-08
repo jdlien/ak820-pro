@@ -450,13 +450,20 @@ pub fn facts(folder: &str, name: &str) -> Result<Option<Facts>, String> {
     })
 }
 
+/// A principal's user written as a SID. By bytes: slicing the text could
+/// split a character of an account name such as 李明 and panic (codex, the
+/// Windows app's second verify, 7).
+fn is_sid_text(user: &str) -> bool {
+    user.len() > 4 && user.as_bytes()[..4].eq_ignore_ascii_case(b"S-1-")
+}
+
 /// A principal's user as a SID string: itself when it is one, else the
 /// account name looked up.
 fn sid_of_account(user: &str) -> Option<String> {
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{LookupAccountNameW, PSID, SID_NAME_USE};
     let user = user.trim();
-    if user.len() > 4 && user[..4].eq_ignore_ascii_case("S-1-") {
+    if is_sid_text(user) {
         return Some(user.to_string());
     }
     let w: Vec<u16> = user.encode_utf16().chain(Some(0)).collect();
@@ -721,6 +728,17 @@ mod tests {
         assert_eq!(arguments(FOLDER, "AK820Pro-no-such-task-4f2a").unwrap(), None);
         assert_eq!(instances(FOLDER, "AK820Pro-no-such-task-4f2a").unwrap(), 0);
         wait_stopped(FOLDER, "AK820Pro-no-such-task-4f2a", std::time::Duration::from_millis(10)).unwrap();
+    }
+
+    #[test]
+    fn a_sid_is_told_from_a_name_without_splitting_characters() {
+        assert!(is_sid_text("S-1-5-21-1-2-3-1001"));
+        assert!(is_sid_text("s-1-5-18"));
+        assert!(!is_sid_text("jdlien"));
+        assert!(!is_sid_text("S-1-"));
+        // the first character is three bytes: a slice at 4 would panic
+        assert!(!is_sid_text("李明"));
+        assert!(!is_sid_text("GREMLIN\\李明"));
     }
 
     #[test]

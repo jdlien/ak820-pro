@@ -17,6 +17,10 @@ pub struct Status {
     /// This process: with `updated`, what tells a live daemon from a stale
     /// file a dead one left (the Windows installer plan's review).
     pub pid: u32,
+    /// This process's creation time as the OS keeps it (Windows: a FILETIME):
+    /// with `pid`, the process that wrote this file and no later one given
+    /// the same pid (codex, the Windows app's second verify, 2).
+    pub pid_created: Option<u64>,
     pub started: String,
     pub updated: String,
     /// When `board` last changed (USB presence came or went), so a reader can
@@ -211,6 +215,9 @@ pub fn render(s: &Status) -> String {
     };
     put("version", &s.version);
     put("pid", &s.pid.to_string());
+    if let Some(v) = s.pid_created {
+        put("pid_created", &v.to_string());
+    }
     if let Some(v) = &s.managed {
         put("managed", v);
     }
@@ -388,6 +395,7 @@ mod tests {
         Status {
             version: "ak820-agent 0.1.0 (v0.1.0)".into(),
             pid: 4242,
+            pid_created: None,
             board_changed_at: None,
             managed: None,
             started: "2026-09-06 08:00:00".into(),

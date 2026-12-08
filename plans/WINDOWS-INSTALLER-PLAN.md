@@ -22,8 +22,10 @@ keyboard.**
   ever use them". Their PowerShell installer and `nowplaying-windows.py` are
   deleted, and `ak820-timekeeper.py` refuses to start on Windows. So this
   plan's revised timekeeper and its PowerShell installer under the lifecycle
-  mutex are moot. The daemon, `ak820 install` and the app still detect and
-  refuse beside a leftover task of theirs, and `ak820 install` removes one.
+  mutex are moot. The app refuses On beside a leftover task of either, the
+  daemon refuses to take the clock beside a leftover timekeeper task, and
+  `ak820 install` removes one after checking it is the Python agent's own
+  (this user's, one action, a Python running the script), disabled first.
 - **Next:**
   1. codex's review;
   2. gremlin's migration;

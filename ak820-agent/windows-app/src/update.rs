@@ -190,16 +190,22 @@ pub fn check() -> Result<Option<Offer>, String> {
 }
 
 /// The proof kept for a version: `%LOCALAPPDATA%\ak820pro\app\manifests\`.
-pub fn proof_dir() -> PathBuf {
-    // from the checked root, not the environment (codex, the code's verify, 4)
-    match ak820_agent::platform::windows::identity::Roots::get() {
-        Ok(r) => r.app.join("manifests"),
-        Err(_) => ak820_agent::platform::windows::default_dir().join("app").join("manifests"),
-    }
+pub fn proof_dir() -> Result<PathBuf, String> {
+    Ok(app_root()?.join("manifests"))
+}
+
+/// The app's root, `%LOCALAPPDATA%\ak820pro\app`, from the known folder and
+/// checked: no fallback to the environment, and no reparse point anywhere in
+/// it (codex, the code's verify, 4, and its second verify, 3).
+fn app_root() -> Result<PathBuf, String> {
+    use ak820_agent::platform::windows::identity::Roots;
+    let r = Roots::get()?;
+    Roots::check(&r.app)?;
+    Ok(r.app)
 }
 
 fn keep_proof(version: &str, bytes: &[u8], sig: &str) -> Result<(), String> {
-    let dir = proof_dir();
+    let dir = proof_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (name, data) in [(format!("{version}.json"), bytes.to_vec()), (format!("{version}.sig"), sig.as_bytes().to_vec())] {
         let tmp = dir.join(format!("{name}.tmp"));
@@ -211,7 +217,10 @@ fn keep_proof(version: &str, bytes: &[u8], sig: &str) -> Result<(), String> {
 
 /// The kept proof for a version, re-verified: its package entry.
 pub fn kept_package(version: &str) -> Option<Result<Package, String>> {
-    let dir = proof_dir();
+    let dir = match proof_dir() {
+        Ok(d) => d,
+        Err(e) => return Some(Err(e)),
+    };
     let bytes = std::fs::read(dir.join(format!("{version}.json"))).ok()?;
     let sig = std::fs::read_to_string(dir.join(format!("{version}.sig"))).ok()?;
     Some((|| {
@@ -257,7 +266,7 @@ pub fn download(offer: &Offer, progress: impl FnMut(i16)) -> Result<PathBuf, Str
     let _ = std::fs::remove_file(&file);
     std::fs::rename(&partial, &file).map_err(|e| format!("{}: {e}", file.display()))?;
     manifest::check_package(&offer.package, &file)?;
-    let scratch = ak820_agent::platform::windows::default_dir().join("app").join("verify");
+    let scratch = app_root()?.join("verify");
     let _ = std::fs::remove_dir_all(&scratch);
     let exes = manifest::extract_exes(&offer.package, &file, &scratch)?;
     let checked = exes.iter().try_for_each(|e| trust::require_like_me(e));

@@ -294,14 +294,19 @@ fn check_task(
     Ok(TaskCheck::Ours { xml, facts, enabled })
 }
 
-/// The app task, checked.
+/// The app task, checked. A root that resolves elsewhere is an error before
+/// anything is judged: through a junction, a task running a program outside
+/// the root would compare equal to the "copy" (codex, the second verify, 3),
+/// so every caller that would change the task refuses instead.
 pub fn check_app_task(names: &Names, roots: &Roots) -> Result<TaskCheck, String> {
+    Roots::check(&roots.app)?;
     check_task(&names.app_task, names, &is_copy(roots), DAEMON_ARGS, "AK820 Agent's own copy of the agent")
 }
 
 /// The update task, checked: this user's, `--update-check` of an
-/// `AK820 Agent.exe` under Velopack's root.
+/// `AK820 Agent.exe` under Velopack's root (checked as above).
 pub fn check_update_task(names: &Names, roots: &Roots) -> Result<TaskCheck, String> {
+    Roots::check(&roots.velopack)?;
     check_task(&names.update_task, names, &is_update_check(roots), "--update-check", "AK820 Agent's update check")
 }
 
@@ -501,12 +506,17 @@ impl std::fmt::Display for Failure {
     }
 }
 
-/// The status file's `started`, `pid` and age.
-fn status_now(path: &Path) -> Option<(String, Option<u32>, Duration)> {
-    let pairs = crate::status::read(path)?;
-    let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
-    let age = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
-    Some((get("started")?, get("pid").and_then(|p| p.parse().ok()), age))
+/// Who wrote a status file: its `pid` and that process's `pid_created`.
+/// A file without both proves nothing.
+fn writer_of(pairs: &[(String, String)]) -> Option<(u32, u64)> {
+    let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+    Some((get("pid")?.parse().ok()?, get("pid_created")?.parse().ok()?))
+}
+
+/// The managed daemons running now, as identities (pid, creation time): a
+/// generation the proof must not take for the new one.
+fn generations(roots: &Roots) -> Result<Vec<(u32, Option<u64>)>, String> {
+    Ok(managed_daemons(roots)?.iter().map(|p| (p.pid, p.created())).collect())
 }
 
 fn status_path() -> PathBuf {
@@ -520,7 +530,7 @@ struct Before {
     xml: Option<String>,
     facts: Option<task::Facts>,
     running: bool,
-    /// The copy's bytes, by hash, when there was one.
+    /// The copy's bytes, by hash; `None` only when it was confirmed absent.
     copy_sha: Option<[u8; 32]>,
 }
 
@@ -533,12 +543,15 @@ struct Done {
     task_touched: bool,
 }
 
-fn sha_of(p: &Path) -> Option<[u8; 32]> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(p).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    Some(sha256(&buf))
+/// A file's hash. `Ok(None)` only when the file is confirmed not there: one
+/// that can't be read is an error, never taken for absence, or a restore
+/// would delete an original it couldn't read (codex, the second verify, 1).
+fn sha_of(p: &Path) -> Result<Option<[u8; 32]>, String> {
+    match std::fs::read(p) {
+        Ok(b) => Ok(Some(sha256(&b))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("reading {}: {e}", p.display())),
+    }
 }
 
 /// SHA-256, for telling copies apart (FIPS 180-4; the agent has no hash
@@ -656,10 +669,23 @@ pub fn switch_on(
         let _ = std::fs::remove_file(&staged);
         return Err(refuse(format!("the agent's executable failed its check: {e}")));
     }
-    let staged_sha = sha_of(&staged).ok_or_else(|| refuse("reading the staged agent".into()))?;
+    // Both hashes before anything is fenced: an original that can't be read
+    // couldn't be put back, so nothing starts.
+    let hashes = match (sha_of(&staged), sha_of(&copy)) {
+        (Ok(Some(s)), Ok(c)) => Ok((s, c)),
+        (Ok(None), _) => Err("the staged agent is gone".to_string()),
+        (Err(e), _) => Err(e),
+        (_, Err(e)) => Err(format!("the agent there now can't be read, so it couldn't be put back: {e}")),
+    };
+    let (staged_sha, copy_sha) = match hashes {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = std::fs::remove_file(&staged);
+            return Err(refuse(e));
+        }
+    };
     say("the new agent copied and checked");
-    let before = Before { xml: before_xml, facts: before_facts, running, copy_sha: sha_of(&copy) };
-    let started_at = OpStart::now();
+    let before = Before { xml: before_xml, facts: before_facts, running, copy_sha };
     let mut done = Done::default();
 
     // 2-6, any failure restored and proven, or Repair needed.
@@ -669,8 +695,13 @@ pub fn switch_on(
             done.task_touched = true;
             task::set_enabled(task::ROOT, &names.app_task, false)?;
         }
-        // 3. Stop ours.
+        // 3. Stop ours, and the scheduler's instance with them: one still
+        // running would make the Run below a no-op under IgnoreNew (codex,
+        // the second verify).
         stop_managed(&roots, &names, say)?;
+        if before.xml.is_some() {
+            task::wait_stopped(task::ROOT, &names.app_task, Duration::from_secs(5))?;
+        }
         // 4. Keep the old.
         if before.copy_sha.is_some() {
             std::fs::rename(&copy, &old).map_err(|e| format!("keeping the old agent: {e}"))?;
@@ -682,8 +713,9 @@ pub fn switch_on(
         task::register_in(task::ROOT, &names.app_task, &app_task_xml(&names, &copy))?;
         say("registered the agent's task");
         // 6. Start and prove.
+        let prior = generations(&roots)?;
         task::start(task::ROOT, &names.app_task)?;
-        prove(&roots, &names, &copy, &staged_sha, &started_at, Duration::from_secs(20))
+        prove(&roots, &names, &copy, &staged_sha, &prior, Duration::from_secs(20))
     })();
 
     match attempt {
@@ -700,57 +732,29 @@ pub fn switch_on(
     }
 }
 
-/// When an operation began: the system time (for process creation, with
-/// two seconds' grace for a clock that steps back) and the local stamp the
-/// status file's `started` is written in.
-struct OpStart {
-    filetime: u64,
-    stamp: i64,
-}
-
-impl OpStart {
-    fn now() -> OpStart {
-        OpStart {
-            filetime: identity::now_filetime().saturating_sub(2 * 10_000_000),
-            stamp: local_secs(&crate::logfile::stamp(&super::SystemHost)).unwrap_or(0) - 2,
-        }
-    }
-}
-
-/// "YYYY-MM-DD HH:MM:SS" as seconds since an arbitrary epoch.
-fn local_secs(t: &str) -> Option<i64> {
-    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
-    let (y, mo, d, h, mi, s) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    let y2 = if mo <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some((era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + s)
-}
-
-/// Wait for the new generation (codex, the code's verify, 5): a status file
-/// whose `started` is after the operation began, naming a pid that is a
-/// process of ours created after it began, running `copy`, whose bytes are
-/// still the ones staged and checked; with the task still ours and enabled.
-fn prove(roots: &Roots, names: &Names, copy: &Path, sha: &[u8; 32], since: &OpStart, within: Duration) -> Result<u32, String> {
+/// Wait for the new generation (codex, the code's verify, 5, and its second
+/// verify, 2): a status file written by exactly the process it names, its
+/// `pid_created` equal to that process's own creation time (so neither a
+/// dead generation's file nor a reused pid passes, and no clock is
+/// compared); a process of ours that wasn't running before the start
+/// (`prior`), running `copy`, whose bytes are still the ones staged and
+/// checked; with the task still ours and enabled.
+fn prove(roots: &Roots, names: &Names, copy: &Path, sha: &[u8; 32], prior: &[(u32, Option<u64>)], within: Duration) -> Result<u32, String> {
     let until = Instant::now() + within;
     let copy_final = identity::final_path(copy)?;
     let status = status_path();
     loop {
-        if let Some((started, Some(pid), _)) = status_now(&status) {
-            let this_start = local_secs(&started).is_some_and(|s| s >= since.stamp);
-            if this_start {
-                if let Verdict::Ours(p, image) = identity::classify(pid, roots) {
-                    let new_generation = p.created().is_some_and(|c| c >= since.filetime);
-                    if identity::same_path(&image, &copy_final) && new_generation && !p.exited() {
-                        if sha_of(copy).as_ref() != Some(sha) {
-                            return Err("the agent's executable changed while it started".into());
-                        }
-                        match check_app_task(names, roots)? {
-                            TaskCheck::Ours { enabled: true, .. } => return Ok(pid),
-                            _ => return Err("the agent's task changed while it started".into()),
-                        }
+        if let Some((pid, created)) = crate::status::read(&status).as_deref().and_then(writer_of) {
+            if let Verdict::Ours(p, image) = identity::classify(pid, roots) {
+                let wrote_it = p.created() == Some(created);
+                let new_generation = !prior.contains(&(pid, Some(created)));
+                if wrote_it && new_generation && identity::same_path(&image, &copy_final) && !p.exited() {
+                    if sha_of(copy)?.as_ref() != Some(sha) {
+                        return Err("the agent's executable changed while it started".into());
+                    }
+                    match check_app_task(names, roots)? {
+                        TaskCheck::Ours { enabled: true, .. } => return Ok(pid),
+                        _ => return Err("the agent's task changed while it started".into()),
                     }
                 }
             }
@@ -781,25 +785,32 @@ pub fn last_log_line() -> Option<String> {
 /// code's verify, 2).
 #[allow(clippy::too_many_arguments)]
 fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Before, done: &Done, why: String, say: &dyn Fn(&str)) -> Failure {
-    let since = OpStart::now();
     let result = (|| -> Result<(), String> {
-        match check_app_task(names, roots)? {
-            TaskCheck::Ours { .. } => task::set_enabled(task::ROOT, &names.app_task, false)?,
+        let registered = match check_app_task(names, roots)? {
+            TaskCheck::Ours { .. } => {
+                task::set_enabled(task::ROOT, &names.app_task, false)?;
+                true
+            }
             TaskCheck::Foreign(w) => return Err(w),
-            TaskCheck::Absent => {}
-        }
+            TaskCheck::Absent => false,
+        };
         stop_managed(roots, names, say)?;
+        if registered {
+            task::wait_stopped(task::ROOT, &names.app_task, Duration::from_secs(5))?;
+        }
         // the executable: this operation's backup, and only that
         if done.backed_up {
-            if sha_of(old) != before.copy_sha {
+            if sha_of(old)? != before.copy_sha {
                 return Err("the old agent's backup isn't the agent that was there".into());
             }
             let _ = std::fs::remove_file(copy);
             std::fs::rename(old, copy).map_err(|e| format!("putting the old agent back: {e}"))?;
         } else if before.copy_sha.is_none() {
+            // confirmed absent before (sha_of): this operation's copy goes
             let _ = std::fs::remove_file(copy);
         }
-        if sha_of(copy) != before.copy_sha {
+        // an unreadable copy is an error here, never "absent"
+        if sha_of(copy)? != before.copy_sha {
             return Err("the agent's executable isn't the one that was there".into());
         }
         // the registration, complete
@@ -825,8 +836,9 @@ fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Befor
         // what ran, running again; what didn't, not running
         if before.running {
             let sha = before.copy_sha.ok_or("an agent ran without its copy")?;
+            let prior = generations(roots)?;
             task::start(task::ROOT, &names.app_task)?;
-            prove(roots, names, copy, &sha, &since, Duration::from_secs(20)).map_err(|e| format!("the old agent: {e}"))?;
+            prove(roots, names, copy, &sha, &prior, Duration::from_secs(20)).map_err(|e| format!("the old agent: {e}"))?;
         } else if !managed_daemons(roots)?.is_empty() {
             return Err("an agent is running that wasn't before".into());
         }
@@ -848,6 +860,9 @@ fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Befor
 pub fn switch_off(say: &dyn Fn(&str)) -> Result<(), Failure> {
     let refuse = |why: String| Failure::Refused(vec![why]);
     let roots = Roots::get().map_err(refuse)?;
+    // before any task is touched (codex, the second verify, 3)
+    Roots::check(&roots.app).map_err(refuse)?;
+    Roots::check(&roots.velopack).map_err(refuse)?;
     let names = Names::get().map_err(refuse)?;
     let _lock = LifecycleLock::take(&names, Duration::from_secs(2)).map_err(refuse)?;
     let ours = match check_app_task(&names, &roots).map_err(refuse)? {
@@ -906,13 +921,13 @@ pub fn uninstall_cleanup(_held: &LifecycleLock, say: &dyn Fn(&str)) {
             return;
         }
     };
-    let roots_ok = match Roots::check(&roots.app).and(Roots::check(&roots.velopack)) {
-        Ok(()) => true,
-        Err(e) => {
-            say(&format!("cleanup: not deleting any files: {e}"));
-            false
-        }
-    };
+    // A root that resolves elsewhere stops the cleanup before any task is
+    // touched too: through it, a task running another program could be
+    // judged ours (codex, the second verify, 3).
+    if let Err(e) = Roots::check(&roots.app).and(Roots::check(&roots.velopack)) {
+        say(&format!("cleanup: not touching any task or file: {e}"));
+        return;
+    }
     match check_update_task(&names, &roots) {
         Ok(TaskCheck::Ours { .. }) => match task::delete(task::ROOT, &names.update_task) {
             Ok(()) => say("removed the update task"),
@@ -939,9 +954,6 @@ pub fn uninstall_cleanup(_held: &LifecycleLock, say: &dyn Fn(&str)) {
         Err(e) => say(&format!("the agent's task: {e}")),
     }
     end_bundled_cli(&roots, say);
-    if !roots_ok {
-        return;
-    }
     for p in [copy_path(&roots), sibling(&roots, ".old"), sibling(&roots, ".new")] {
         if p.exists() {
             match std::fs::remove_file(&p) {
@@ -1073,9 +1085,27 @@ mod tests {
     }
 
     #[test]
-    fn local_stamps_order() {
-        assert_eq!(local_secs("2026-12-08 00:00:00").unwrap() - local_secs("2026-12-07 23:59:58").unwrap(), 2);
-        assert!(local_secs("garbage").is_none());
+    fn a_status_names_its_writer() {
+        let f = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        assert_eq!(writer_of(&f(&[("pid", "42"), ("pid_created", "1234")])), Some((42, 1234)));
+        // an older daemon's file names no creation time: never taken as proof
+        assert_eq!(writer_of(&f(&[("pid", "42")])), None);
+        assert_eq!(writer_of(&f(&[("pid", "x"), ("pid_created", "1234")])), None);
+    }
+
+    #[test]
+    fn a_hash_is_absence_only_when_confirmed() {
+        let dir = std::env::temp_dir().join(format!("ak820-sha-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        assert_eq!(sha_of(&dir.join("missing")), Ok(None));
+        let file = dir.join("present");
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(sha_of(&file), Ok(Some(sha256(b"abc"))));
+        // a directory can't be read as a file: an error, not "absent"
+        assert!(sha_of(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

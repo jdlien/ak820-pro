@@ -208,7 +208,7 @@ fn verify(staged: &std::path::Path) -> Result<(), String> {
         false => {
             log::line("no kept manifest for this version: the agent's signature alone");
             // after an update a proof is expected: say so in the window
-            let others = std::fs::read_dir(update::proof_dir()).map(|d| d.count() > 0).unwrap_or(false);
+            let others = update::proof_dir().ok().and_then(|p| std::fs::read_dir(p).ok()).is_some_and(|d| d.count() > 0);
             if others {
                 shared().lock().unwrap().proof_note = Some(
                     "This version's signed manifest wasn't kept, so the agent was checked by its signature alone.".into(),

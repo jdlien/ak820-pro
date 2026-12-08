@@ -764,9 +764,11 @@ Windows host agents are Scheduled Tasks under `\ak820pro\`. **As of
 `%LOCALAPPDATA%\ak820pro\`), and **since 14:40 on 2026-09-06 the clock too** (`ak820 install --clock`).
 **The Python agents are retired on Windows (JD, 12-08):** their PowerShell
 installer and `nowplaying-windows.py` are deleted, and `ak820-timekeeper.py`
-refuses to start on Windows (it stays as macOS's fallback and the clock's
-oracle). `ak820 install` removes a leftover task of either, and the daemon
-and AK820 Agent refuse beside one. AK820 Agent, the Windows app
+refuses to start (everywhere since 12-08; it stays as the clock's oracle).
+`ak820 install` removes a leftover task of either once it has checked the task
+is the Python agent's own; AK820 Agent refuses On beside either, and the
+daemon refuses to take the clock beside a leftover timekeeper task. AK820
+Agent, the Windows app
 (`ak820-agent/windows-app/`, plans/WINDOWS-INSTALLER-PLAN.md), is the
 agent's installer from here. `venv-win` (native python) stays for the
 development scripts.

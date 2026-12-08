@@ -132,6 +132,14 @@ pub trait Platform {
         None
     }
 
+    /// This process's creation time as the OS keeps it, for the status
+    /// file: with the pid, it names this process and no later one given the
+    /// same pid (Windows: a FILETIME; codex, the Windows app's second
+    /// verify, 2). `None` where the platform doesn't say.
+    fn process_created() -> Option<u64> {
+        None
+    }
+
     /// The app's weekly update check, when this daemon runs inside the app
     /// (macOS: `update_nudge`). Called about hourly; the line to log, if any.
     fn nudge_updater(_state_dir: &std::path::Path) -> Option<String> {

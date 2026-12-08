@@ -457,6 +457,12 @@ fn created(h: HANDLE) -> Option<u64> {
     Some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
 }
 
+/// This process's creation time, in the units of [`Proc::created`]; the
+/// pseudo-handle needs no closing.
+pub fn own_created() -> Option<u64> {
+    created(unsafe { windows::Win32::System::Threading::GetCurrentProcess() })
+}
+
 /// The system time now, in the units of [`Proc::created`].
 pub fn now_filetime() -> u64 {
     let ft = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };

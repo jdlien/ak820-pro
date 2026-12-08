@@ -909,10 +909,15 @@ fn retire_python(clock: bool, dir: &std::path::Path) -> Result<(), String> {
     use super::{instance, process, task};
     use std::time::Duration;
 
-    if task::info(task::FOLDER, task::NOWPLAYING)?.is_some() {
+    // Each leftover is judged from the scheduler's own objects first (this
+    // user's, one action, a Python running the script), then disabled so no
+    // trigger starts it again, stopped, confirmed gone, and only then
+    // deleted (codex, the Windows app's second verify, 4). Anything else
+    // under the name is left alone.
+    if fence_python_task(task::NOWPLAYING, "nowplaying-windows.py")? {
         task::stop(task::FOLDER, task::NOWPLAYING)?;
         task::wait_stopped(task::FOLDER, task::NOWPLAYING, Duration::from_secs(10))
-            .map_err(|e| format!("{e}; it is still registered"))?;
+            .map_err(|e| format!("{e}; it is still registered, disabled"))?;
         wait_released(instance::NOWPLAYING, Duration::from_secs(10))?;
         task::delete(task::FOLDER, task::NOWPLAYING)?;
         println!(
@@ -930,12 +935,22 @@ fn retire_python(clock: bool, dir: &std::path::Path) -> Result<(), String> {
     // retired on Windows (JD, 12-08; it now refuses to start there), so a
     // leftover task of it is removed whatever the flags, once its process and
     // its `ak820ctl` child are gone.
-    if task::info(task::FOLDER, task::TIMEKEEPER)?.is_some() {
+    if fence_python_task(task::TIMEKEEPER, "ak820-timekeeper.py")? {
         task::stop(task::FOLDER, task::TIMEKEEPER)?;
         task::wait_stopped(task::FOLDER, task::TIMEKEEPER, Duration::from_secs(10))
-            .map_err(|e| format!("{e}; it is still registered"))?;
+            .map_err(|e| format!("{e}; it is still registered, disabled"))?;
         process::wait_gone("ak820ctl.exe", Duration::from_secs(15))
-            .map_err(|e| format!("{e}; the {} task is stopped but still registered", task::TIMEKEEPER))?;
+            .map_err(|e| format!("{e}; the {} task is stopped but still registered, disabled", task::TIMEKEEPER))?;
+        // the timekeeper's process and its ak820ctl child, confirmed gone:
+        // a late child would still be talking to the clock
+        let left = super::clock_lock::entry_checks();
+        if !left.is_empty() {
+            return Err(format!(
+                "the {} task is stopped and disabled, but something still talks to the clock: {}",
+                task::TIMEKEEPER,
+                left.join("; ")
+            ));
+        }
         task::delete(task::FOLDER, task::TIMEKEEPER)?;
         println!("stopped and removed the retired Python task {}", task::TIMEKEEPER);
     } else if clock && process::running("ak820ctl.exe")? > 0 {
@@ -947,6 +962,43 @@ fn retire_python(clock: bool, dir: &std::path::Path) -> Result<(), String> {
         println!("⚠️  --clock was not given: nothing will sync the keyboard's clock. Pass --clock.");
     }
     Ok(())
+}
+
+/// A retired Python agent's leftover task under `name`, judged and fenced:
+/// `Ok(false)` when nothing is registered; `Ok(true)` once a task that is
+/// this user's, with exactly one action running a Python on `script`, has
+/// been disabled; an error (and nothing touched) for anything else there.
+fn fence_python_task(name: &str, script: &str) -> Result<bool, String> {
+    use super::{identity, task};
+    let Some(facts) = task::facts(task::FOLDER, name)? else { return Ok(false) };
+    let me = identity::user_sid()?;
+    if !is_python_task(&facts, &me, script) {
+        return Err(format!(
+            "the task {}\\{name} isn't the retired Python agent's (another program, or another account's); \
+             it is left alone. If it is yours, remove it in Task Scheduler, then run install again",
+            task::FOLDER
+        ));
+    }
+    task::set_enabled(task::FOLDER, name, false)?;
+    Ok(true)
+}
+
+/// Is this the retired Python agent's task: this user's, one action, a
+/// Python interpreter running `script`?
+fn is_python_task(f: &super::task::Facts, me: &str, script: &str) -> bool {
+    use super::task::Action;
+    let user_ok = f.user_sid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(me));
+    match f.actions.as_slice() {
+        [Action::Exec { path, arguments }] => {
+            let exe = std::path::Path::new(path.trim().trim_matches('"'))
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let python = matches!(exe.as_str(), "python.exe" | "pythonw.exe" | "py.exe" | "pyw.exe");
+            user_ok && python && arguments.to_ascii_lowercase().contains(script)
+        }
+        _ => false,
+    }
 }
 
 /// Do two paths name one existing file? `false` when either does not exist.
@@ -1440,6 +1492,37 @@ fn task_arguments(log: &str, clock: bool, radio: bool, lockchan: bool) -> String
         if radio { " --radio" } else { "" },
         if lockchan { " --lockchan" } else { "" }
     )
+}
+
+#[cfg(test)]
+mod retire_tests {
+    use super::super::task::{Action, Facts};
+    use super::is_python_task;
+
+    fn facts(user: &str, actions: Vec<Action>) -> Facts {
+        Facts { user_sid: Some(user.into()), actions, enabled: true }
+    }
+    fn exec(path: &str, arguments: &str) -> Action {
+        Action::Exec { path: path.into(), arguments: arguments.into() }
+    }
+
+    #[test]
+    fn only_the_python_agents_own_task_is_retired() {
+        let me = "S-1-5-21-1-2-3-1001";
+        let tk = "ak820-timekeeper.py";
+        let real = exec(r"C:\Python312\pythonw.exe", r#""C:\code\ak820-pro\hostagent\ak820-timekeeper.py" --log x"#);
+        assert!(is_python_task(&facts(me, vec![real.clone()]), me, tk));
+        // another account's
+        assert!(!is_python_task(&facts("S-1-5-18", vec![real.clone()]), me, tk));
+        // a second action
+        assert!(!is_python_task(&facts(me, vec![real.clone(), exec(r"C:\x\other.exe", "")]), me, tk));
+        assert!(!is_python_task(&facts(me, vec![real.clone(), Action::Other]), me, tk));
+        // another program under the name
+        assert!(!is_python_task(&facts(me, vec![exec(r"C:\x\other.exe", tk)]), me, tk));
+        // the other agent's script
+        assert!(!is_python_task(&facts(me, vec![real]), me, "nowplaying-windows.py"));
+        assert!(!is_python_task(&Facts { user_sid: None, actions: vec![], enabled: true }, me, tk));
+    }
 }
 
 #[cfg(test)]
