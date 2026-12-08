@@ -91,3 +91,45 @@ JD's update key is in his password manager (12-08).
 - The new daemon on a keyboard: gremlin's migration (`ak820 uninstall`,
   then the app's On), after codex.
 - W1's remaining cases, and W2's update attacks on the real apply path.
+
+## Gremlin's migration (12-08, 12:43) and the keyboard on the app
+
+Codex's second verify: the migration READY. The CLI agent's `ak820 uninstall`
+(the installed 0.5.0 build: "stopped and removed \ak820pro\AK820Pro-agent";
+its binaries stay in `%LOCALAPPDATA%\ak820pro\bin`), then JD started the
+installed app and it switched On at its first launch:
+
+- 12:43:09 the copy checked (no kept manifest for a Setup.exe install: the
+  signature alone), the task registered; 12:43:12 "the agent is running"
+  (pid 200152, `managed=app`).
+- **USB:** the clock synced at 12:43:12 (before -14.3 ms, rtt 2.9 ms); the
+  track on the screen within a second of playing.
+- **Bluetooth** (cable out, slider BT, 12:44:46): the lock-light channel
+  granted; the title sent at 12:45:05, the transport at 12:45:08; on the
+  screen (JD: "it shows Testarossa and the play time"), a track change a few
+  seconds late, as the channel is.
+- **The 2.4G dongle** (cable out, slider 2.4G, 12:49:42): qualified at
+  12:49:45, the title at 12:49:56; the clock's first frame at 13:00:29, 735 s
+  after the last USB set as the owner floor then required, finding the board
+  -1211 ms off after the unplug's reset (to Hutch, who removed the floor
+  for the dongle: main `78c7576`).
+- JD on the window: "Not in use" with the cable in read as broken, and
+  "waiting" as stuck; both reworded in `b18f786`.
+
+## The in-app update with the agent on (12-08, 13:34)
+
+Codex's third and fourth verifies: READY for a supervised update. `0.5.1-dev.7`
+(`8e0df06` plus W1's parameter; signed, six of six) in the local dev feed,
+the installed `0.5.1-dev.6` started with `AK820_UPDATE_FEED`, JD clicked
+Install:
+
+- 13:34:56 "update: 0.5.1-dev.7 authenticated; handing it to Update.exe".
+- Velopack applied it and restarted the app (13:34:57). The new app found its
+  agent differing from the running copy and refreshed it in under a second:
+  copied and checked against the kept manifest (no "signature alone" line),
+  the old agent stopped (200152 gone), the task registered, the new agent
+  proven: pid 203396, its `pid_created` (13:34:57.765) the process's own
+  creation time; the copy's hash the bundled one; the app task Running and
+  enabled, the update task Ready; the proof `0.5.1-dev.7.json/.sig` kept.
+- On the dongle: qualified 3 s after the start, the paused track pushed, the
+  clock's first frame at 13:35:01 (-148 ms after a stretch held idle).
