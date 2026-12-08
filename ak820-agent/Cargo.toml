@@ -22,7 +22,18 @@ path = "src/bin/ak820.rs"
 name = "ak820-agent"
 path = "src/bin/ak820-agent.rs"
 
-# ONE direct dependency (15 packages resolved). `windows`, not the `windows-sys`
+# Firmware updates (plans/FIRMWARE-UPDATE-PLAN.md, JD's yes 12-08): the
+# firmware's signature checked by the agent itself, and the backup files, which
+# are nested JSON the hand-rolled reader in platform/macos/media/json.rs
+# doesn't keep. The Windows app's own crates and versions, so its build shares
+# them. The agent's first dependencies on macOS.
+[dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "fast"] }
+sha2 = "=0.10.9"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.157"
+
+# ONE Windows dependency (15 packages resolved). `windows`, not the `windows-sys`
 # the sibling projects use: SMTC is WinRT and windows-sys carries no WinRT
 # projection. Pinned -- the blocking async spelling is version-dependent, and in
 # 0.62 it is `.join()`; `.get()` does not exist. Measured 2026-09-05: 117 KB

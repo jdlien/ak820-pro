@@ -1006,10 +1006,12 @@ turns it swallowed), `quantum/action_tapping.c` + `.h`
 nothing is held or queued) — all weak-hooked, no-op or additive for other
 boards.
 
-**Host daemon** — `ak820-agent/`, Rust, for Windows and macOS. One direct
-dependency, Windows-only (`windows` pinned `=0.62.2`; the blocking async
-spelling is `.join()`, not `.get()`); none on macOS, where the IOKit and JSON
-code is hand-rolled. Two binaries because a PE has one subsystem:
+**Host daemon** — `ak820-agent/`, Rust, for Windows and macOS. Windows adds
+`windows` (pinned `=0.62.2`; the blocking async spelling is `.join()`, not
+`.get()`); the IOKit code and the media helper's line-JSON are hand-rolled.
+Since 12-08 (JD's yes, for firmware updates) four on both, pinned to the
+Windows app's versions: `ed25519-dalek` and `sha2` (the firmware's signature),
+`serde` and `serde_json` (the nested backup files). Two binaries because a PE has one subsystem:
 `ak820-agent.exe` is windows-subsystem so it can never flash a console,
 `ak820.exe` is a console CLI.
 Built test-first; `cargo test` from that directory (305 tests + 9 integration).
