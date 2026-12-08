@@ -81,7 +81,8 @@ $Packages = Join-Path $env:LOCALAPPDATA "AK820Agent\packages"
 # What a case may leave behind; none of it may exist before the run (nothing of ours is deleted).
 $Traces = @(
     (Join-Path $Packages $newest.FileName), (Join-Path $Packages "$($newest.FileName).partial"),
-    (Join-Path $Proofs "$($newest.Version).json"), (Join-Path $Proofs "$($newest.Version).sig"), $Scratch
+    (Join-Path $Proofs "$($newest.Version).json"), (Join-Path $Proofs "$($newest.Version).sig"),
+    (Join-Path $Proofs "$($newest.Version).json.tmp"), (Join-Path $Proofs "$($newest.Version).sig.tmp"), $Scratch
 )
 $pre = @($Traces | Where-Object { Test-Path $_ })
 if ($pre) { throw "already there before the run (not ours to delete): $($pre -join ', ')" }
@@ -186,6 +187,20 @@ $cases = [ordered]@{
         Make = { param($d) $ix = Read-Json (Join-Path $d $IndexName)
             $x = $ix.Assets[0].PSObject.Copy(); $x.Type = "Delta"; $x.FileName = "AK820Agent-9.9.9-delta.nupkg"
             $ix.Assets = @($ix.Assets) + $x; Save-Json $ix (Join-Path $d $IndexName) } }
+    # Replay: the feed as it was before the newest (a genuine older manifest, signed, and its
+    # index) served again: nothing newer than the install, so nothing offered, never a downgrade.
+    "replay-older-feed" = @{ Expect = "up-to-date"
+        Make = { param($d) $m = Read-Json (Join-Path $d $ManName)
+            $m.packages = @($m.packages | Where-Object { [Management.Automation.SemanticVersion]$_.version -le [Management.Automation.SemanticVersion]$installed })
+            Save-Json $m (Join-Path $d $ManName); Set-Signed $d
+            $ix = Read-Json (Join-Path $d $IndexName)
+            $ix.Assets = @($ix.Assets | Where-Object { [Management.Automation.SemanticVersion]$_.Version -le [Management.Automation.SemanticVersion]$installed })
+            Save-Json $ix (Join-Path $d $IndexName) } }
+    # The current signed manifest, but an index stopped at an older version: nothing offered.
+    "replay-older-index" = @{ Expect = "up-to-date"
+        Make = { param($d) $ix = Read-Json (Join-Path $d $IndexName)
+            $ix.Assets = @($ix.Assets | Where-Object { [Management.Automation.SemanticVersion]$_.Version -le [Management.Automation.SemanticVersion]$installed })
+            Save-Json $ix (Join-Path $d $IndexName) } }
     "package-byte" = @{ Expect = "refused at download: the downloaded package isn't the one the manifest lists"
         Make = { param($d) $p = Join-Path $d $newest.FileName; Edit-Bytes $p ((Get-Item $p).Length - 100) } }
     "package-relabel" = @{ Expect = "refused at download: the downloaded package isn't the one the manifest lists"
@@ -219,7 +234,7 @@ $cases = [ordered]@{
                 $t = New-TemporaryFile; [IO.Compression.ZipFileExtensions]::ExtractToFile($z.GetEntry("lib/app/ak820.exe"), $t, $true)
                 $z.GetEntry("lib/app/ak820.exe").Delete(); Set-Entry $z "lib/app/ak820-cli.exe" $t; Remove-Item $t }
             Set-Outer $d $p } }
-    "member-twice" = @{ Expect = "twice (ignoring case)"
+    "member-twice" = @{ Expect = "refused at download: the package holds lib/app/ak820.exe twice (ignoring case)"
         Make = { param($d) $p = Edit-Package $d { param($z)
                 $t = New-TemporaryFile; [IO.Compression.ZipFileExtensions]::ExtractToFile($z.GetEntry("lib/app/ak820.exe"), $t, $true)
                 Set-Entry $z "lib/app/AK820.exe" $t; Remove-Item $t }
@@ -230,9 +245,9 @@ $cases = [ordered]@{
             try { [IO.Compression.ZipFileExtensions]::ExtractToFile($zo.GetEntry("lib/app/ak820-agent.exe"), $t, $true) } finally { $zo.Dispose() }
             $p = Edit-Package $d { param($z) Set-Entry $z "lib/app/ak820-agent.exe" $t }
             Remove-Item $t; Set-Outer $d $p } }
-    "exe-unsigned" = @{ Expect = "ak820-agent.exe isn't signed"
+    "exe-unsigned" = @{ Expect = "refused at download: "; Also = "ak820-agent.exe isn't signed"
         Make = { param($d) $p = Edit-Package $d { param($z) Set-Entry $z "lib/app/ak820-agent.exe" $Unsigned }; Set-ManifestFrom $d $p } }
-    "exe-other-signer" = @{ Expect = "ak820-agent.exe is signed by"
+    "exe-other-signer" = @{ Expect = "refused at download: "; Also = "ak820-agent.exe is signed by `"Johannes Schindelin`", not `"FullSpec Systems`""
         Make = { param($d) $p = Edit-Package $d { param($z) Set-Entry $z "lib/app/ak820-agent.exe" $Foreign }; Set-ManifestFrom $d $p } }
 }
 
@@ -245,11 +260,12 @@ foreach ($name in $cases.Keys) {
     & $c.Make $d
     $r = Invoke-Probe $d
     $left = @($Traces | Where-Object { Test-Path $_ })
-    $ok = ($r -like "refused*") -and $r.Contains($c.Expect) -and -not $left
+    # the stage and reason at the start (Expect), and a reason after a path where there is one (Also)
+    $ok = $(if ($c.Expect -eq "up-to-date") { $r -eq "up-to-date" } else { $r.StartsWith($c.Expect) -and (-not $c.Also -or $r.Contains($c.Also)) }) -and -not $left
     $note = if ($left) { " (left behind: $($left -join ', '))" } else { "" }
     $left | ForEach-Object { Remove-Item -Recurse -Force $_ }
     $results += [pscustomobject]@{ Case = $name; Pass = $ok; Expect = $c.Expect; Outcome = $r + $note }
-    Write-Host ("{0,-18} {1}  {2}{3}" -f $name, $(if ($ok) { "refused as intended" } else { "FAILED" }), $r, $note)
+    Write-Host ("{0,-18} {1}  {2}{3}" -f $name, $(if ($ok) { "as intended" } else { "FAILED" }), $r, $note)
 }
 # the control last: the untouched feed accepted, then its traces removed (none existed before)
 $d = New-Case "control"

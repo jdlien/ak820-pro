@@ -188,3 +188,42 @@ Not covered (codex, the fourth verify): redirects and cut downloads over
 HTTPS, Velopack's own checks, the apply and the last rehash, expired or
 rotated certificates, a client skipping a key's introduction. The apply and
 restart path itself ran once, for real, at 13:34 above.
+
+## The focused set before v0.6.0 (12-08, 14:15-14:27)
+
+JD's scope after codex's fifth verify: "Focused set, then ship". Each on
+gremlin with the agent running JD's keyboard, one click of JD's each:
+
+1. **A failed switch rolled back** (14:19). `0.5.1-dev.9` built, then broken
+   on purpose: its `lib/app/ak820-agent.exe` replaced by the package's own
+   signed `ak820.exe` (which exits at once on the agent's arguments), its
+   manifest entry made from those bytes and signed with the dev key, so every
+   check before the start passes. JD installed it from the window. The new
+   app refreshed its agent: copied and checked, the old agent stopped, the
+   copy replaced, the task registered and run; 20 s with no report, then
+   "switching on failed ... putting back what was there" and "the agent is
+   back as it was": the copy byte for byte dev.7's agent, no `.old` or
+   `.new` left, the task's definition back (Running, enabled, the same
+   program and arguments), the old agent restarted as a new process (172092)
+   and proven by its `pid_created`.
+2. **Off stays Off through an update** (14:24). JD switched Off: the agent
+   stopped, its task removed. The weekly check (`AK820 Agent.exe
+   --update-check`, as the update task runs it, on the test feed) offered
+   `0.5.1-dev.10`; JD clicked "Install and restart": installed, and no agent
+   task, no agent process afterwards; the update task Ready.
+3. **A deleted proof** (14:26). `manifests\0.5.1-dev.10.*` removed; JD
+   switched On: "no kept manifest for this version: the agent's signature
+   alone", then the agent running (194188, `pid_created` its own creation
+   time, the copy dev.10's bundled agent, signed by FullSpec Systems).
+4. **Replays** (`scripts/w2-update-attacks.ps1`, now 22 cases, all as
+   expected): the feed as it was before the newest, signed, and the current
+   manifest with an index stopped at the installed version: both
+   "up-to-date", never a downgrade.
+
+An aside: iCloud's desktop app started as JD switched On. iCloudDrive's
+process began at 14:26:49.065, AK820 Agent's window at 14:26:49.579, so not
+the app's doing.
+
+Deferred past v0.6.0 (JD): the rest of W1's and W2's tables (other accounts,
+interrupted hooks, HTTPS redirects and cut downloads, certificate expiry and
+key rotation, Run/Stop timing), and a clean-Windows install.
