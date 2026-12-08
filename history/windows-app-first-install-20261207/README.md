@@ -152,8 +152,9 @@ on top of it.
 | | delete | 100 | 55 | 45 | 28 | 0 |
 
 480 rounds, 217 callers killed before they finished, 143 of those requests
-committed anyway, **none landed after a later request**. A killed caller's
-request is settled by the time the caller is gone: done or never. Codex's
+committed anyway, **none landed after a later request**. Bounded evidence
+that a killed caller's request is settled once the caller is gone, not a
+proof of it (codex, the fifth verify). Codex's
 caveats (the fourth verify): "committed anyway" doesn't time the commit, some
 kills land in the connection's setup rather than the request, and this is
 bounded evidence of three operations, not a proof; Run, Stop and dispatched
