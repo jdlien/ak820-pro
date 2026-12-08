@@ -5947,8 +5947,9 @@ static void music_face(uint8_t font, uint8_t face) {
     CHECK(music_rows_bad(1, 0, "15:54") == 0);
     /* The preview: the value under the cursor's. Music+clock's band the
      * clock as its format shows it, every second; Off's without the song;
-     * unset, dashes; a set whose seconds alias in 7 bits (128 s on) repaints
-     * it whole (menu_tick()'s jump); Back's, the saved value's. */
+     * unset, the dashboard's midnight (the date's dashes); a set whose
+     * seconds alias in 7 bits (128 s on) repaints it whole (menu_tick()'s
+     * jump); Back's, the saved value's. */
     ct_reads = 1;
     m_turn(1);
     CHECK(sub5_cursor() == 2 && music_preview_bad(PLAYBACK_MUSIC_REMAINING, "-1:11") == 0);
