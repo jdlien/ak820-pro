@@ -226,8 +226,10 @@ gremlin's late frames):
       worst warm-up is about 40);
     - the first after a hold or a wake corrected within one frame;
     - a cable read within 50 ms at a known time near the end of an interval
-      (the agent paused before the cable goes in, `ak820 clock --raw`: the full
-      date and a bounded RTT checked as well as the offset).
+      (the agent paused before the cable goes in, `ak820 clock --raw --anyway`:
+      `ak820 clock` refuses beside the app's agent, even a paused one, and the
+      pause is what makes the read safe; the full date and a bounded RTT
+      checked as well as the offset).
   - **Before and after the run:** the PCF's verified runs, restarts, bracket
     failures, UART overruns, the stall counters, and the trim count.
 

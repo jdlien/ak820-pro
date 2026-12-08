@@ -107,8 +107,10 @@ AK820 Agent.app/Contents/
   and links there.
 - **Older agents:** if `~/Library/LaunchAgents/com.jdlien.ak820pro.agent.plist`,
   the bash now-playing agent or the Python timekeeper is installed, the
-  switch stays off and the window shows `ak820 uninstall` (and
-  `hostagent/install-agents.sh --uninstall` for the old two).
+  switch stays off and the window shows `ak820 uninstall`. The old two are
+  retired (12-08): their installer is deleted, and the bundled CLI's
+  `uninstall` (the app's `Contents/MacOS/ak820`) removes a leftover of
+  either. An older installed CLI's `uninstall` would start them again.
 - **Fences** (review P0 2): the bundled CLI's `install` refuses while the
   app's job is registered; the daemon takes a machine-wide clock lock, so a
   second user's agent, or the Python timekeeper started by

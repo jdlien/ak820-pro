@@ -5,7 +5,7 @@
 //! Windows CLI's (and so the Python's and `ak820ctl`'s) byte for byte:
 //! `ak820 info` against `ak820ctl info` is the phase gate.
 //!
-//! ⚠️ On macOS hidapi clients (`ak820ctl`, the Python tools and the older
+//! ⚠️ On macOS hidapi clients (`ak820ctl`, the Python tools, and the retired
 //! Python/bash agents) **seize** the interface; while one of them holds it
 //! these commands see `kIOReturnExclusiveAccess`, reported as busy. Retry, or
 //! stop that client.
@@ -22,11 +22,11 @@
 //! ak820 probe [--seconds N] [--applescript] [--dylib PATH]
 //!                            what MediaRemote reports; touches no keyboard at all
 //! ak820 install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH]
-//!                            the daemon as a LaunchAgent; --clock retires the Python timekeeper (4b);
-//!                            --radio carries now-playing over the 2.4G dongle off USB
-//! ak820 uninstall [--keep-bash-off] [--keep-timekeeper-off]
-//!                            remove it, and start the bash agent (and timekeeper) again
-//! ak820 status               the three agents, the daemon's status file, its log
+//!                            the daemon as a LaunchAgent; --clock has it sync the clock;
+//!                            --radio carries now-playing over the 2.4G dongle off USB;
+//!                            a leftover of the retired bash or Python agents goes, whatever the flags
+//! ak820 uninstall            remove it, and any leftover of the retired agents
+//! ak820 status               the daemon, the daemon's status file, its log
 //! ```
 //!
 //! `install`, `uninstall` and `status` are the exception to "reads the board and
@@ -73,7 +73,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall [--keep-bash-off] [--keep-timekeeper-off] | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -354,8 +354,8 @@ fn clock_ownership(anyway: bool) -> Result<(), String> {
     match launchd::print_checked(TIMEKEEPER) {
         // KeepAlive: loaded means syncing every 5 minutes, running or asleep between.
         Ok(Some(_)) => owners.push(format!(
-            "{TIMEKEEPER} is loaded; its ak820ctl could take this read's reply as a measurement sample. \
-             Pause it first with `launchctl bootout gui/$UID/{TIMEKEEPER}`; `hostagent/install-agents.sh --only timekeeper` restores it"
+            "{TIMEKEEPER}, a leftover of the retired Python timekeeper, is loaded; its ak820ctl could take \
+             this read's reply as a measurement sample. `ak820 install` or `ak820 uninstall` removes it"
         )),
         Ok(None) => {}
         Err(e) => unknown.push(format!("whether {TIMEKEEPER} is loaded ({e})")),
@@ -370,6 +370,18 @@ fn clock_ownership(anyway: bool) -> Result<(), String> {
         },
         Ok(None) => {}
         Err(e) => unknown.push(format!("whether {AGENT} is loaded ({e})")),
+    }
+    // AK820 Agent.app's job always runs with --clock (its packaged plist).
+    // Loaded counts, paused or not: a paused agent is the one case where
+    // --anyway is the right answer.
+    match launchd::print_checked(launchd::APP_AGENT) {
+        Ok(Some(_)) => owners.push(format!(
+            "AK820 Agent.app's agent ({}) owns the clock, so this read's reply could become one of its samples; \
+             switch it off in the app first",
+            launchd::APP_AGENT
+        )),
+        Ok(None) => {}
+        Err(e) => unknown.push(format!("whether AK820 Agent.app's agent is loaded ({e})")),
     }
     match super::process::running_named("ak820ctl") {
         Ok(0) => {}

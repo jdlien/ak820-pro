@@ -613,12 +613,10 @@ hosted by `/usr/bin/perl` (`ak820-agent/helper/`), so browsers appear there
 too; it falls back to AppleScript for Music and Spotify when MediaRemote
 reports nothing for a running player. Its text packets are
 byte-identical to `hostagent/ak820text.py`'s (`scripts/gen_ascii_fold.py`
-checks the folding). The older producers stay in `hostagent/` as the fallback:
-`ak820text.py` (dumb pipe) driven by `nowplaying-macos.sh` (AppleScript
-against Spotify/Music only, LaunchAgent `com.jdlien.ak820pro.nowplaying`, log
-`~/Library/Logs/ak820pro-nowplaying.log`; under launchd the Automation consent
-prompt may not surface and queries silently return empty) or by
-`nowplaying-windows.py` (SMTC).
+checks the folding). The older producers, `nowplaying-macos.sh` (AppleScript
+against Spotify and Music only) and `nowplaying-windows.py` (SMTC), drove
+`ak820text.py` as a dumb pipe; both were retired on 12-08. `ak820text.py`
+stays, for tools.
 
 ## Clock band format: 24h / 12h / off / date (`Fn`+`C`, persisted)
 

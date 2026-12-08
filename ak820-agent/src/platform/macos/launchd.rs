@@ -5,17 +5,18 @@
 //! | label | what |
 //! |---|---|
 //! | [`AGENT`] | this daemon |
-//! | [`NOWPLAYING`] | `nowplaying-macos.sh`, which the daemon replaces |
-//! | [`TIMEKEEPER`] | `ak820-timekeeper.py`, which `install --clock` retires (Phase 4b) |
+//! | [`NOWPLAYING`] | the bash agent `nowplaying-macos.sh`, retired 12-08: a leftover is removed |
+//! | [`TIMEKEEPER`] | the Python `ak820-timekeeper.py`'s agent, retired 12-08: a leftover is removed |
 //!
-//! ⚠️ **Retiring the bash agent is `bootout` plus `disable`** (plan, Phase 4a,
+//! ⚠️ **Stopping a leftover is `bootout` plus `disable`** (plan, Phase 4a,
 //! review finding 5). `bootout` alone leaves the plist, and `RunAtLoad` brings
-//! the bash back at the next login beside the daemon. `disable` persists across
-//! logins, and rollback is `enable` plus `bootstrap` of that one label.
+//! it back at the next login beside the daemon. `disable` persists across
+//! logins; `install.rs` removes the plist once the daemon runs.
 //!
 //! ⚠️ `bootout` returns before teardown finishes, and bootstrapping a service
 //! that is still being SIGTERMed fails with "Bootstrap failed: 5: Input/output
-//! error" (`install-agents.sh`, `wait_gone`). Wait for it to go.
+//! error" (as the retired `install-agents.sh`'s `wait_gone` found). Wait for it
+//! to go.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -221,28 +222,37 @@ pub fn bootstrap(plist: &Path) -> Result<(), String> {
     launchctl(&["bootstrap", &domain(), &plist.display().to_string()]).map(|_| ())
 }
 
-/// Unload, and wait until launchd no longer knows the label.
+/// Unload, and wait until launchd no longer knows the label. Fails closed:
+/// "could not ask" is an error, never "gone".
 pub fn bootout(label: &str, timeout: Duration) -> Result<(), String> {
-    if print(label).is_none() {
+    if print_checked(label)?.is_none() {
         return Ok(());
     }
-    let _ = launchctl(&["bootout", &format!("{}/{label}", domain())]);
+    // Its own error is not the verdict (a job that ended meanwhile gives one);
+    // whether launchd still knows the label is. Kept for the timeout's message.
+    let said = launchctl(&["bootout", &format!("{}/{label}", domain())]).err();
     let until = Instant::now() + timeout;
-    while print(label).is_some() {
+    // A query that fails during teardown is asked again until the timeout;
+    // only a confirmed absence ends the wait.
+    loop {
+        let unknown = match print_checked(label) {
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) => None,
+            Err(e) => Some(e),
+        };
         if Instant::now() >= until {
-            return Err(format!("{label} was still loaded {} s after bootout", timeout.as_secs()));
+            let why = said.map(|e| format!(" ({e})")).unwrap_or_default();
+            return Err(match unknown {
+                Some(e) => format!("whether {label} unloaded is unknown {} s after bootout ({e}){why}", timeout.as_secs()),
+                None => format!("{label} was still loaded {} s after bootout{why}", timeout.as_secs()),
+            });
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Ok(())
 }
 
 pub fn disable(label: &str) -> Result<(), String> {
     launchctl(&["disable", &format!("{}/{label}", domain())]).map(|_| ())
-}
-
-pub fn enable(label: &str) -> Result<(), String> {
-    launchctl(&["enable", &format!("{}/{label}", domain())]).map(|_| ())
 }
 
 #[cfg(test)]

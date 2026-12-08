@@ -1,7 +1,8 @@
-//! One now-playing agent at a time, shared with `nowplaying-macos.sh`.
+//! One now-playing agent at a time, shared with the retired bash agent
+//! `nowplaying-macos.sh` (deleted 12-08; a leftover install may still run it).
 //!
 //! The bash agent's lock is a directory, `$TMPDIR/ak820pro-nowplaying.lock`,
-//! holding the owner's pid (`nowplaying-macos.sh:19-33`). Taking the **same**
+//! holding the owner's pid (its lines 19-33, in git history). Taking the **same**
 //! lock, with our own pid, is what the plan's Phase 4a asks for: a stray bash
 //! started by an old LaunchAgent sees a live pid and exits, as the Windows
 //! daemon holds the Python agent's mutex name (`windows/instance.rs`).

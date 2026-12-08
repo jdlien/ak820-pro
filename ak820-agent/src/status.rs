@@ -328,7 +328,7 @@ pub fn render(s: &Status) -> String {
         }
     }
     match &s.clock {
-        None => put("clock", "python timekeeper (not this daemon)"),
+        None => put("clock", "not this daemon (it runs without --clock)"),
         Some(c) => {
             put("clock", "this daemon");
             put("clock_syncs", &c.syncs.to_string());
@@ -510,7 +510,7 @@ mod tests {
         let text = render(&sample());
         assert_eq!(
             text,
-            "version=ak820-agent 0.1.0 (v0.1.0)\npid=4242\nstarted=2026-09-06 08:00:00\nupdated=2026-09-06 08:00:03\nboard=present\nmedia_last_push=2026-09-06 08:00:03\nmedia_last_text=play  Artist - Title\nsmtc_polls=2\nsmtc_failures=0\nforeign_reports=0\nclock=python timekeeper (not this daemon)\n"
+            "version=ak820-agent 0.1.0 (v0.1.0)\npid=4242\nstarted=2026-09-06 08:00:00\nupdated=2026-09-06 08:00:03\nboard=present\nmedia_last_push=2026-09-06 08:00:03\nmedia_last_text=play  Artist - Title\nsmtc_polls=2\nsmtc_failures=0\nforeign_reports=0\nclock=not this daemon (it runs without --clock)\n"
         );
     }
 
