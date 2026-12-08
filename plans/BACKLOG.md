@@ -29,6 +29,14 @@ can apply as it moves. The profiles are a block on subs 0-3 and 7.
   `plans/MENU-TEXT.md` and Help's text), which both windows draw from, so a
   new setting is a firmware change and a row, not two UIs.
 
+**Mostly moot on this board:** most of its settings are about the screen,
+and the screen is where their effect shows, so the on-board menu with its
+previews is the right place for them. The window's real case is a board
+with no screen (a port of this firmware to the non-Pro AK820, if its
+hardware allows), where it is the only UI: the lighting, the power mode
+and what it does, the indicators, and the battery's level and time left in
+the menu bar or tray.
+
 **Scope for a few days' hard work:** the Mac first, over the USB cable,
 the live settings only (no profile editing), the table-driven window. Then
 Windows on the same table and channel. The 2.4G dongle later would need
