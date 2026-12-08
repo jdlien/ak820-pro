@@ -97,9 +97,17 @@ the window that closed at that set measured, less any trim that set made.
 
 **R3-4. The cadence (agent).** The radio's `ClockSched` runs a `Cadence` of
 60 s (`every`) and 60 s (`min_gap`) in `sent()`, `maybe_sent()`,
-`reacquired()` and `woke()`. BT's default keeps 600 and 300. The owner floor
-(735 s), the 180 s hold and RETRY (30 s, for a definite rejection or
-lateness) are unchanged.
+`reacquired()` and `woke()`. BT's default keeps 600 and 300. The 180 s hold
+and RETRY (30 s, for a definite rejection or lateness) are unchanged.
+- **No owner floor on the dongle (12-08,** `Cadence::owner_floor`**).** BT's
+  first frame after an acquisition still waits 735 s after the last USB set,
+  since a refusal costs it ten minutes. The dongle's goes at qualification: a
+  refusal (the board's own window after a USB set or read) costs a minute,
+  logged once and counted into the frame that is taken ("after N refused").
+  A board that reset as the cable came out has no window to wait out: on
+  black (Warren, 12-08) a slider flip and an unplug each reset it, the clock
+  came back from the clock chip's whole seconds at -1211 ms, and the floor
+  held the correcting frame for 11 minutes.
 - **One STEPPED frame per discontinuity** (`Cadence::one_step`). A host
   clock step, an offset change or the agent's first observation ends at the
   first STEPPED frame the board confirms, not after BT's 3,900 s quarantine.
@@ -193,12 +201,14 @@ gremlin's late frames):
 - **The dev image** must fit below the settings store at 0x3F400 with the
   128 B heap-gap floor (Music revision 4 left 1,516 B).
 - **G2 run 2 on white:** one flash of `clock-tracking` (Music revision 4 plus
-  this). The running agent has had acknowledged USB sets since its first
-  observation, so its frames aren't STEPPED: the log's marks show it. The
+  this). A USB set doesn't end a STEPPED for the dongle (`one_step`): within
+  3,900 s of the agent's start, a session's first frame carries STEPPED until
+  the board confirms one, and the next is plain; the log's marks show it. The
   daemon's USB syncs refresh the board's owner window while the cable is in,
-  so no wait with it in helps. The first frame comes 735 s after the last USB
-  set the daemon may have delivered, which may be up to 300 s before the
-  unplug, and then after the radio's own qualification (the verifies).
+  so no wait with it in helps. The first frame goes at the radio's
+  qualification; a board that kept its owner window refuses it, and frames
+  follow a minute apart until the window ends (up to 600 s after the last USB
+  set; the log names the first refusal and the count).
   - **The run:** Always on, the cable out, an hour or more of normal use,
     including a break of 10 min or more away from the Mac. Then Balanced,
     through a deep sleep and its wake.
@@ -332,9 +342,10 @@ The module comment says text, the probe and this one command, and why.
 process's life: the step and offset observations, the quarantine, the USB
 history and the last possibly applied attempt survive acquisitions. An
 acquisition grants eligibility only (`reacquired()`): its first frame waits
-for the later of the qualification, `OWNER_FLOOR` after the last possibly
-delivered USB set, and `MIN_GAP` after the last possibly applied radio
-attempt. Then every `EVERY` (600 s); an offset change or a wall-clock step
+for the later of the qualification and `MIN_GAP` after the last possibly
+applied radio attempt (and, for a cadence that keeps it, `OWNER_FLOOR` after
+the last possibly delivered USB set: Bluetooth's; the dongle's dropped it on
+12-08, R3-4). Then every `EVERY` (600 s); an offset change or a wall-clock step
 at once (with STEPPED for `QUARANTINE`); release revokes eligibility.
 - **In the tick:** a due clock is its own reason to continue a tick that got
   past the hold, the silence rule, the wait for input and the backoffs. It

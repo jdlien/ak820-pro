@@ -53,11 +53,20 @@ pub struct Cadence {
     /// could be another keyboard's (its third and fourth verifies).
     /// Bluetooth's windows reach an hour: it keeps the quarantine.
     pub one_step: bool,
+    /// The first frame after an acquisition waits out the board's refusal
+    /// window after this process's last USB set ([`OWNER_FLOOR`]).
+    /// Bluetooth's does: a refused frame there costs [`EVERY`], ten minutes.
+    /// The dongle's doesn't: a refusal costs it a minute, and a board that
+    /// reset as the cable came out (a slider's brown-out, say) has no window
+    /// to wait out. Black's clock sat on its clock chip's whole seconds,
+    /// -1211 ms, for the 11 minutes the floor held the first frame (Warren,
+    /// 12-08).
+    pub owner_floor: bool,
 }
 
 impl Default for Cadence {
     fn default() -> Self {
-        Cadence { every: EVERY, min_gap: MIN_GAP, one_step: false }
+        Cadence { every: EVERY, min_gap: MIN_GAP, one_step: false, owner_floor: true }
     }
 }
 /// After a failed write.
@@ -273,9 +282,10 @@ impl ClockSched {
     }
 
     /// A new acquisition: the first frame after the handover (`not_before`)
-    /// and the board's refusal window after `usb_clock_last`.
+    /// and, where the cadence keeps it ([`Cadence::owner_floor`]), the
+    /// board's refusal window after `usb_clock_last`.
     pub fn acquired(&mut self, not_before: Instant, usb_clock_last: Option<Instant>) {
-        let owner_end = usb_clock_last.map(|t| t + OWNER_FLOOR);
+        let owner_end = usb_clock_last.filter(|_| self.cadence.owner_floor).map(|t| t + OWNER_FLOOR);
         let floor = owner_end.map_or(not_before, |e| e.max(not_before));
         self.floor = Some(floor);
         self.due = Some(floor);
@@ -513,6 +523,20 @@ mod tests {
     }
 
     #[test]
+    fn the_dongles_first_frame_does_not_wait_out_the_boards_window() {
+        let t0 = Instant::now();
+        let mut c = ClockSched::with_cadence(Cadence { every: s(60), min_gap: s(60), one_step: true, owner_floor: false });
+        // A USB sync 100 s before: the handover alone. A board that kept the
+        // window refuses, and the next try is a minute on.
+        c.acquired(t0 + s(12), Some(t0 - s(100)));
+        assert_eq!(c.due(), Some(t0 + s(12)));
+        c.sent(t0 + s(12));
+        assert_eq!(c.due(), Some(t0 + s(72)));
+        c.reacquired(t0 + s(80), Some(t0 - s(100)));
+        assert_eq!(c.due(), Some(t0 + s(80)), "the handover after the gap, not the window");
+    }
+
+    #[test]
     fn no_reason_brings_a_frame_inside_the_boards_window() {
         let t0 = Instant::now();
         let w0 = 1_792_540_799_000;
@@ -536,7 +560,7 @@ mod tests {
     fn a_cadence_sets_the_period_and_the_gap() {
         let t0 = Instant::now();
         let s = |n: u64| Duration::from_secs(n);
-        let minute = Cadence { every: s(60), min_gap: s(60), one_step: true };
+        let minute = Cadence { every: s(60), min_gap: s(60), one_step: true, owner_floor: false };
         let mut c = ClockSched::with_cadence(minute);
         c.acquired(t0, None);
         c.sent(t0);
@@ -556,7 +580,7 @@ mod tests {
         b.acquired(t0, None);
         b.sent(t0);
         assert_eq!(b.due(), Some(t0 + EVERY));
-        assert_eq!(Cadence::default(), Cadence { every: EVERY, min_gap: MIN_GAP, one_step: false });
+        assert_eq!(Cadence::default(), Cadence { every: EVERY, min_gap: MIN_GAP, one_step: false, owner_floor: true });
     }
 
     #[test]
@@ -564,7 +588,7 @@ mod tests {
         let t0 = Instant::now();
         let s = |n: u64| Duration::from_secs(n);
         for one_step in [true, false] {
-            let mut c = ClockSched::with_cadence(Cadence { every: s(60), min_gap: s(60), one_step });
+            let mut c = ClockSched::with_cadence(Cadence { every: s(60), min_gap: s(60), one_step, owner_floor: false });
             c.acquired(t0, None);
             c.observe(t0, 1_000_000, 0); // the first observation: a discontinuity
             assert!(c.host_stepped(t0 + s(1)));

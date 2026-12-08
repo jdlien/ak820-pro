@@ -109,7 +109,7 @@ pub const WRITE_LATE: Duration = Duration::from_millis(10);
 /// minute while qualified, so the board's fine trim tracks the ILRC, whose
 /// rate moved up to ~2,300 ppm between 10-minute windows in G2's first run.
 pub const CADENCE: clk::Cadence =
-    clk::Cadence { every: Duration::from_secs(60), min_gap: Duration::from_secs(60), one_step: true };
+    clk::Cadence { every: Duration::from_secs(60), min_gap: Duration::from_secs(60), one_step: true, owner_floor: false };
 
 /// The clock over the radio (`plans/RADIO-CLOCK-PLAN.md`, A2-A5): type 4's
 /// body on raw81's one clock command, with the dongle path's measured
@@ -137,6 +137,11 @@ pub struct RadioClock {
     applied_at: Option<Instant>,
     /// Acquisitions so far: with the link's sessions, the scheduler's target.
     acquisitions: u64,
+    /// Frames refused in a row (another owner's window): logged once, then
+    /// counted into the frame that is taken. With no owner floor
+    /// ([`CADENCE`]), a cable pulled from a board that kept its window gives
+    /// up to ten of these, a minute apart.
+    refused: u32,
     pub status: RadioClockStatus,
 }
 
@@ -158,12 +163,15 @@ impl RadioClock {
             off: None,
             applied_at: None,
             acquisitions: 0,
+            refused: 0,
             status: RadioClockStatus { latency_ms, ..RadioClockStatus::default() },
         }
     }
 
-    /// A USB clock sync, or an attempt that may have set the board: its
-    /// window holds the first radio frame (`OWNER_FLOOR`).
+    /// A USB clock sync, or an attempt that may have set the board. Its
+    /// window would hold the first radio frame (`OWNER_FLOOR`) for a cadence
+    /// that keeps the floor; the dongle's [`CADENCE`] doesn't (a refusal
+    /// costs it a minute).
     pub fn usb_synced(&mut self, at: Instant) {
         self.usb_last = Some(at);
     }
@@ -190,6 +198,7 @@ impl RadioClock {
         self.eligible = true;
         self.off = None;
         self.acquisitions += 1;
+        self.refused = 0;
         self.status.off = None;
         self.sched.reacquired(now, self.usb_last);
     }
@@ -786,9 +795,13 @@ impl Radio {
             format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", l.year, l.month, l.day, l.hour, l.minute, l.second, b.ms)
         });
         // After a submitted frame, whatever came back: a write that took too
-        // long, or a host clock that didn't run on from the frame's time.
-        let after_submit = |c: &mut RadioClock, log: &mut dyn FnMut(&str)| {
-            if let (Some(b), Some(w)) = (attempt.built, attempt.written) {
+        // long, or a host clock that didn't run on from the frame's time. The
+        // late write taints the next frame only where the board may have run
+        // this one (`ran`): a refusal, a rejection or a late refusal says it
+        // didn't, and a refused frame's taint could replace another
+        // keyboard's (codex, the owner floor's review).
+        let after_submit = |c: &mut RadioClock, ran: bool, log: &mut dyn FnMut(&str)| {
+            if let (true, Some(b), Some(w)) = (ran, attempt.built, attempt.written) {
                 let took = w.saturating_duration_since(b);
                 if took > WRITE_LATE {
                     c.sched.taint_next(done);
@@ -820,9 +833,13 @@ impl Radio {
                         // (codex, revision 3's review, 6).
                         let since = c.applied_at.map_or(String::new(), |t| format!("; {} s since the last", done.saturating_duration_since(t).as_secs()));
                         let mark = if carried_stepped { "; stepped" } else { "" };
+                        let refused = match std::mem::take(&mut c.refused) {
+                            0 => String::new(),
+                            n => format!("; after {n} refused"),
+                        };
                         c.applied_at = Some(done);
                         log.line(&format!(
-                            "radio: clock set to {what} (the board was {offset_ms:+} ms off; latency {latency:+} ms{since}{mark}; trims {trims})"
+                            "radio: clock set to {what} (the board was {offset_ms:+} ms off; latency {latency:+} ms{since}{mark}{refused}; trims {trims})"
                         ));
                     }
                     ClockResult::Pending => {
@@ -831,14 +848,22 @@ impl Radio {
                     }
                     ClockResult::Refused => {
                         c.sched.sent(done);
-                        log.line("radio: clock refused: another owner has the board's clock (a USB set or read)");
+                        if c.refused == 0 {
+                            log.line(
+                                "radio: clock refused: the board's clock is another owner's (a USB set within \
+                                 600 s or a read within 10 s, the cable mode, or the module not connected); \
+                                 trying each minute until the board takes one",
+                            );
+                        }
+                        c.refused += 1;
                     }
                     ClockResult::Rejected | ClockResult::Late | ClockResult::Other(_) => {
                         c.sched.later(done, clk::RETRY);
                         log.line(&format!("radio: clock {what} not taken ({:?})", sent.result));
                     }
                 }
-                after_submit(c, &mut |l| log.line(l));
+                let ran = !matches!(sent.result, ClockResult::Refused | ClockResult::Rejected | ClockResult::Late);
+                after_submit(c, ran, &mut |l| log.line(l));
             }
             Err(Failure::NotBuilt) if held.get() => {
                 self.held_now(clock, log);
@@ -854,7 +879,7 @@ impl Radio {
                 c.status.last = Some(stamp());
                 self.status.incomplete += 1;
                 log.line("radio: clock frame incomplete (the board ran it; its reply was lost)");
-                after_submit(c, &mut |l| log.line(l));
+                after_submit(c, true, &mut |l| log.line(l));
                 self.held_now(clock, log);
             }
             Err(Failure::Forbidden) | Err(Failure::Mismatch) => {
@@ -1172,7 +1197,9 @@ mod tests {
         assert!(next <= CADENCE.every && next >= CADENCE.every - Duration::from_secs(1), "{next:?}");
         c.advance(next);
         g.tick(&snap());
-        assert_eq!(clock_bodies(&g).len(), 2, "a clock-only tick");
+        // A minute is two of the text's 30 s keepalives, so the keepalive
+        // goes with it here; the clock alone is the next test's.
+        assert_eq!(clock_bodies(&g).len(), 2, "a tick for the clock");
     }
 
     #[test]
@@ -1209,20 +1236,71 @@ mod tests {
     }
 
     #[test]
-    fn a_usb_set_holds_the_first_frame_through_the_boards_window() {
+    fn a_slow_write_taints_the_next_frame_only_if_the_board_may_have_run_it() {
+        let c = FakeClock::new();
+        let mut g = Rig::new(&c, &[]);
+        with_clock(&mut g, 0);
+        g.qualify(&snap()); // applied: the start's STEPPED confirmed
+        let minute = (CADENCE.every.as_secs() / INTERVAL.as_secs()) as usize + 1;
+        // Refused, and its write slow: the board ran nothing, so no taint
+        // (one could replace another keyboard's; codex, the owner floor's review).
+        g.f.refuse_clocks.set(1);
+        g.f.slow_clock_writes.set(1);
+        g.ticks(minute, |_| snap());
+        assert!(!g.log.iter().any(|l| l.contains("write took")), "{:?}", g.log);
+        g.ticks(minute, |_| snap());
+        assert_eq!(clock_bodies(&g)[2][9], 0, "plain after a slow refusal");
+        // Applied, and its write slow: the next carries STEPPED.
+        g.f.slow_clock_writes.set(1);
+        g.ticks(minute, |_| snap());
+        assert!(g.log.iter().any(|l| l.contains("write took 15 ms")), "{:?}", g.log);
+        g.ticks(minute, |_| snap());
+        assert_eq!(clock_bodies(&g)[4][9], 1, "STEPPED after a slow applied write");
+    }
+
+    #[test]
+    fn a_due_clock_goes_alone_on_a_tick_with_no_media_due() {
+        let c = FakeClock::new();
+        let mut g = Rig::new(&c, &[]);
+        with_clock(&mut g, 0);
+        g.r.interval = Duration::from_secs(3600);
+        // The first frame twice refused by CRC (the link retries once): the
+        // board ran neither, so it is due again at once.
+        g.f.nak_clocks.set(2);
+        g.qualify(&snap());
+        assert_eq!(clock_bodies(&g).len(), 2);
+        c.advance(INTERVAL);
+        let n = g.sent().len();
+        g.tick(&snap());
+        assert_eq!(g.sent()[n..], [CLOCK], "the clock alone: {:?}", g.log);
+    }
+
+    #[test]
+    fn a_usb_set_does_not_hold_the_first_frame_and_a_refusal_costs_a_minute() {
         let c = FakeClock::new();
         let mut g = Rig::new(&c, &[]);
         with_clock(&mut g, 0);
         g.r.clock.as_mut().unwrap().usb_synced(c.now());
+        // A board that kept its window after the USB set refuses; one that
+        // reset as the cable came out would take the first frame.
+        g.f.refuse_clocks.set(2);
         g.qualify(&snap());
-        assert!(clock_bodies(&g).is_empty(), "inside the window after a USB set");
-        let got = g.ticks(((clk::OWNER_FLOOR.as_secs() + 6) / INTERVAL.as_secs()) as usize, |_| snap());
-        assert_eq!(clock_bodies(&g).len(), 1, "{:?}", sending(&got));
-        // It went on a tick with no media due: the clock alone (the no-media
-        // path, not a keepalive's tail).
-        let with_clock: Vec<_> = sending(&got).into_iter().filter(|(_, s)| s.contains(&CLOCK)).collect();
-        assert_eq!(with_clock.len(), 1);
-        assert_eq!(with_clock[0].1, [CLOCK], "{:?}", sending(&got));
+        assert_eq!(clock_bodies(&g).len(), 1, "at qualification, not after the board's window");
+        // The retry is a minute after the refusal, no sooner.
+        let due = g.r.clock.as_ref().unwrap().sched.due().unwrap();
+        assert_eq!(due.saturating_duration_since(c.now()), CADENCE.every);
+        let minute = (CADENCE.every.as_secs() / INTERVAL.as_secs()) as usize + 1;
+        let got = g.ticks(minute, |_| snap());
+        assert_eq!(clock_bodies(&g).len(), 2, "a minute on: {:?}", sending(&got));
+        g.ticks(minute, |_| snap());
+        assert_eq!(clock_bodies(&g).len(), 3);
+        assert_eq!(g.log.iter().filter(|l| l.contains("clock refused")).count(), 1, "logged once: {:?}", g.log);
+        assert!(g.log.iter().any(|l| l.contains("clock set to") && l.contains("; after 2 refused")), "{:?}", g.log);
+        // STEPPED (the start's) through the refusals until one is applied;
+        // the next is plain (one_step).
+        g.ticks(minute, |_| snap());
+        let b = clock_bodies(&g);
+        assert_eq!(b.iter().map(|x| x[9]).collect::<Vec<_>>(), [1, 1, 1, 0]);
     }
 
     #[test]
@@ -1233,20 +1311,22 @@ mod tests {
         g.input_now();
         g.r.clock.as_mut().unwrap().usb_synced(c.now());
         g.qualify(&snap());
-        // Due at OWNER_FLOOR; the last input put so that the tick starts just
-        // short of the hold and the drain's empty read (1 ms) crosses it.
+        let first = clock_bodies(&g).len();
+        // The next frame due a minute on; the last input put so that the tick
+        // starts just short of the hold and the drain's empty read (1 ms)
+        // crosses it.
         let due = g.r.clock.as_ref().unwrap().due().unwrap();
         // A tick a few seconds before: the text's keepalive goes there, so
         // nothing but the clock is due at the next.
         c.advance(due.saturating_duration_since(c.now()) - INTERVAL);
         g.input_now();
         g.tick(&snap());
-        assert!(clock_bodies(&g).is_empty());
+        assert_eq!(clock_bodies(&g).len(), first);
         c.advance(INTERVAL);
         g.input.set(Some(c.now() + Duration::from_micros(500) - HOLD_IDLE));
         let n = g.sent().len();
         g.tick(&snap());
-        assert!(clock_bodies(&g).is_empty(), "the build saw the hold");
+        assert_eq!(clock_bodies(&g).len(), first, "the build saw the hold");
         assert_eq!(g.sent()[n..], [], "nothing written: {:?}", g.log);
         assert_eq!(g.r.state(), State::Held);
         assert!(!g.r.acquired());

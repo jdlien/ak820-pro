@@ -79,6 +79,12 @@ pub(crate) struct Fake<'c> {
     /// The next this many clock frames get a bad-CRC receipt, the script
     /// untouched: a negative receipt (the board didn't run it).
     pub(crate) nak_clocks: Cell<u32>,
+    /// The next this many clock frames are refused (result 2: another
+    /// owner's window), the script untouched.
+    pub(crate) refuse_clocks: Cell<u32>,
+    /// The next this many clock frames' writes take 15 ms, past the radio's
+    /// `WRITE_LATE`.
+    pub(crate) slow_clock_writes: Cell<u32>,
 }
 
 pub(crate) fn receipt(session: u8, seq: u16, status: u8, reply: Option<&[u8; PAYLOAD]>) -> Vec<u8> {
@@ -106,6 +112,8 @@ impl<'c> Fake<'c> {
             stuck: Cell::new(false),
             drop_clocks: Cell::new(0),
             nak_clocks: Cell::new(0),
+            refuse_clocks: Cell::new(0),
+            slow_clock_writes: Cell::new(0),
         }
     }
 
@@ -136,6 +144,10 @@ impl Wire for Fake<'_> {
         self.got.borrow_mut().push((s, q, inner.clone()));
         let mut reply = [0u8; PAYLOAD];
         reply.copy_from_slice(&inner[..PAYLOAD - 6].iter().chain([0u8; 6].iter()).copied().collect::<Vec<_>>());
+        if inner[1] == 0x10 && inner[2] == 0x04 && self.slow_clock_writes.get() > 0 {
+            self.slow_clock_writes.set(self.slow_clock_writes.get() - 1);
+            self.clock.advance(Duration::from_millis(15));
+        }
         if inner[1] == 0x10 && inner[2] == 0x04 && self.drop_clocks.get() > 0 {
             self.drop_clocks.set(self.drop_clocks.get() - 1);
             return Ok(Sent::Yes);
@@ -143,6 +155,14 @@ impl Wire for Fake<'_> {
         if inner[1] == 0x10 && inner[2] == 0x04 && self.nak_clocks.get() > 0 {
             self.nak_clocks.set(self.nak_clocks.get() - 1);
             self.deliver(20, receipt(s, q, super::ST_BADCRC, None));
+            return Ok(Sent::Yes);
+        }
+        if inner[1] == 0x10 && inner[2] == 0x04 && self.refuse_clocks.get() > 0 {
+            self.refuse_clocks.set(self.refuse_clocks.get() - 1);
+            let mut c = reply;
+            c[26..30].copy_from_slice(&[2, 0, 0, 0]);
+            self.deliver(20, c.to_vec());
+            self.deliver(20, receipt(s, q, ST_OK, Some(&c)));
             return Ok(Sent::Yes);
         }
         let step = self.script.borrow_mut().pop_front().unwrap_or(Board::Answer { ms: 20 });
