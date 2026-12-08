@@ -71,6 +71,8 @@ impl Drop for BoardLock {
     }
 }
 
+/// The board lock, exclusively: refused while any other process holds it,
+/// exclusively or shared (an ordinary interaction in progress).
 pub fn try_take_board() -> Result<Option<BoardLock>, String> {
     let taken = take(board_path())?.map(|l| BoardLock { _lock: l });
     if taken.is_some() {
@@ -79,15 +81,58 @@ pub fn try_take_board() -> Result<Option<BoardLock>, String> {
     Ok(taken)
 }
 
-/// Whether another process holds the board lock (an update, a backup or a
-/// restore): every board open checks it, so the daemon and the CLI's other
-/// commands stay off the board meanwhile. A lock that can't be tried is
-/// taken as not held, so a broken shared directory never stops the daemon.
-pub fn board_held_elsewhere() -> bool {
-    if HOLDS_BOARD.load(std::sync::atomic::Ordering::SeqCst) {
-        return false;
+/// [`try_take_board`], waiting out ordinary interactions (each holds its
+/// share for milliseconds) for up to `patience`.
+pub fn take_board_waiting(patience: std::time::Duration) -> Result<Option<BoardLock>, String> {
+    let until = std::time::Instant::now() + patience;
+    loop {
+        if let Some(l) = try_take_board()? {
+            return Ok(Some(l));
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    matches!(take(board_path()), Ok(None))
+}
+
+/// An ordinary interaction's share of the board lock, held for the life of
+/// its handle, so an update, a backup or a restore can't begin under it, and
+/// it can't begin under one of them.
+pub struct BoardShare(#[allow(dead_code)] File);
+
+pub enum Share {
+    /// Held: keep it as long as the handle.
+    Held(BoardShare),
+    /// This process holds the board lock itself (a backup, a restore, an
+    /// update): its own opens go ahead.
+    Own,
+    /// Another process holds it exclusively: stay off the board.
+    Excluded,
+    /// The lock can't be tried (its directory or file): go ahead. The
+    /// exclusive side can't be taken either, so nothing exclusive runs.
+    Untried(String),
+}
+
+pub fn share_board() -> Share {
+    if HOLDS_BOARD.load(std::sync::atomic::Ordering::SeqCst) {
+        return Share::Own;
+    }
+    let p = board_path();
+    if let Some(dir) = p.parent() {
+        if let Err(e) = shared_dir(dir) {
+            return Share::Untried(format!("{}: {e}", dir.display()));
+        }
+    }
+    let file = match open_or_create(&p) {
+        Ok(f) => f,
+        Err(e) => return Share::Untried(format!("{}: {e}", p.display())),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Share::Held(BoardShare(file)),
+        Err(TryLockError::WouldBlock) => Share::Excluded,
+        Err(TryLockError::Error(e)) => Share::Untried(format!("{}: {e}", p.display())),
+    }
 }
 
 /// `O_NOFOLLOW` (`<sys/fcntl.h>` on Darwin): an open of a symlink fails
@@ -181,6 +226,27 @@ fn regular(f: File) -> std::io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_and_the_exclusive_lock_exclude_each_other() {
+        // Against a scratch path: the real one is the machine's.
+        let dir = std::env::temp_dir().join(format!("ak820-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("board.lock");
+        std::fs::write(&p, "").unwrap();
+        let open = || OpenOptions::new().read(true).open(&p).unwrap();
+        let a = open();
+        let b = open();
+        a.try_lock_shared().unwrap();
+        b.try_lock_shared().unwrap(); // shares coexist
+        let x = open();
+        assert!(matches!(x.try_lock(), Err(TryLockError::WouldBlock)), "no exclusive under a share");
+        drop(a);
+        drop(b);
+        x.try_lock().unwrap();
+        assert!(matches!(open().try_lock_shared(), Err(TryLockError::WouldBlock)), "no share under the exclusive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Two takes in one process conflict, as two processes' do: flock is per
     /// open file, so the second open's lock is refused while the first holds.

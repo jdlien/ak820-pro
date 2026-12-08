@@ -159,10 +159,10 @@ pub fn run(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs) -
     run_keyed(board, hw, req, inp, &feed::UPDATE_KEY)
 }
 
-/// The board lock, tried a few times: the daemon's board opens check it by
-/// taking it for an instant.
+/// The board lock, tried for up to 3 s: an ordinary interaction holds its
+/// share of it for milliseconds.
 fn lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
-    for _ in 0..10 {
+    for _ in 0..60 {
         if let Some(l) = txn::try_lock_board(path)? {
             return Ok(Some(l));
         }
@@ -171,17 +171,37 @@ fn lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
     Ok(None)
 }
 
+/// An ID's record, if it has one: its journal's phase, a claim marked never
+/// journaled, or one that can't be read. A directory with no journal yet is
+/// a claim in progress, unless this side holds the lock (`locked`), which
+/// leaves no live claimer: then it blocks.
+fn record_of(root: &Path, id: &str, locked: bool) -> Option<Outcome> {
+    let dir = root.join(id);
+    if !txn::valid_id(id) || !dir.exists() {
+        return None;
+    }
+    Some(match txn::journal_state(&dir) {
+        Ok(txn::JournalState::Read(j)) => Outcome::Recorded(Some(j.phase)),
+        Ok(txn::JournalState::Missing) if dir.join("recovered").exists() => Outcome::Recorded(None),
+        Ok(txn::JournalState::Missing) if !locked => return None,
+        Ok(txn::JournalState::Missing) => Outcome::Blocked(vec![(id.into(), "claimed, no journal".into())]),
+        Ok(txn::JournalState::Unreadable(why)) | Err(why) => Outcome::Blocked(vec![(id.into(), why)]),
+    })
+}
+
 fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs, key: &[u8; 32]) -> Result<Run, String> {
     // An ID that has run is answered from its record, lock or no lock: the
-    // update holding it may be this very ID's.
-    if txn::valid_id(&req.id) && inp.root.join(&req.id).exists() {
-        return match txn::claim(inp.root, req, inp.now_unix)? {
-            Claim::Existing(j) => ended(Outcome::Recorded(Some(j.phase))),
-            Claim::Unjournaled => ended(Outcome::Recorded(None)),
-            Claim::New(_) => Err("a claim of an ID that exists".into()),
-        };
+    // update holding it may be this very ID's. Asked again once the lock is
+    // settled, so two arrivals of one ID both get its record.
+    if let Some(o) = record_of(inp.root, &req.id, false) {
+        return ended(o);
     }
-    let Some(lock) = lock_board(inp.lock)? else { return ended(Outcome::Busy) };
+    let Some(lock) = lock_board(inp.lock)? else {
+        return ended(record_of(inp.root, &req.id, false).unwrap_or(Outcome::Busy));
+    };
+    if let Some(o) = record_of(inp.root, &req.id, true) {
+        return ended(o);
+    }
     let blockers = txn::blockers(inp.root)?;
     if !blockers.is_empty() {
         return ended(Outcome::Blocked(blockers));
@@ -748,6 +768,22 @@ mod tests {
         let rig = Rig::new("cancel");
         let hw = Hw { cancel_in: Some(rig.txn("c1")), ..Hw::good() };
         assert_eq!(rig.run(&Keyboard::new(), &hw, "c1").outcome, Outcome::Stopped(Phase::Cancelled));
+        assert_eq!(hw.flashes.get(), 0);
+    }
+
+    #[test]
+    fn two_arrivals_of_one_id_both_get_its_record() {
+        let rig = Rig::new("twice");
+        let kb = Keyboard::new();
+        let hw = Hw::good();
+        // The second arrives while the first holds the lock mid-claim (its
+        // directory made, no journal yet): busy, never a second claim.
+        let lock = txn::try_lock_board(&rig.root.join("board.lock")).unwrap().unwrap();
+        std::fs::create_dir_all(rig.txn("t1")).unwrap();
+        assert_eq!(rig.run(&kb, &hw, "t1").outcome, Outcome::Busy);
+        // Its claimer died there: once the lock is free, blocked.
+        drop(lock);
+        assert!(matches!(rig.run(&kb, &hw, "t1").outcome, Outcome::Blocked(_)));
         assert_eq!(hw.flashes.get(), 0);
     }
 

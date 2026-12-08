@@ -253,7 +253,12 @@ pub fn xfer(wire: &impl Wire, sub: u8, body: &[u8], echo: &[usize]) -> Result<[u
                 "no reply to HC_PROFILES sub {sub} in 3 s: is something else holding the board?"
             )));
         }
-        let Some(raw) = wire.read_report(left.min(Duration::from_millis(500)))? else { continue };
+        // The request went out: a read that fails now leaves its effect
+        // unknown, as a reply that never comes does.
+        let raw = wire
+            .read_report(left.min(Duration::from_millis(500)))
+            .map_err(|e| ProfilesError::NoReply(format!("HC_PROFILES sub {sub}'s reply: {e}")))?;
+        let Some(raw) = raw else { continue };
         let Ok(r) = proto::normalize_input(&raw) else { continue };
         if r.len() < REPORT_LEN || r[1..4] != req[1..4] || echo.iter().any(|&i| r[i] != req[i]) {
             continue; // another process's report
@@ -570,27 +575,51 @@ pub fn commit(wire: &impl Wire, t: u8, side: u8, may_refuse: bool) -> Result<u8,
     Ok(st)
 }
 
-/// Sub 5 then the flush. Returns the apply's status and the record the board
-/// took: an older firmware refuses a record with a newer field's bits, so it
-/// goes again without each, newest first.
-pub fn apply_live(wire: &impl Wire, live: &[u8; REC], notes: &mut Vec<String>) -> Result<(u8, [u8; REC]), ProfilesError> {
+/// What the live settings' apply and flush came to.
+#[derive(Debug)]
+pub enum Live {
+    /// Applied and flushed: the apply's status and the record the board took.
+    Applied(u8, [u8; REC]),
+    /// Definitely not applied: never sent, or refused by the board.
+    NotApplied(ProfilesError),
+    /// Maybe applied, maybe persisted: a reply lost after an apply went out,
+    /// or an apply acknowledged and its flush not.
+    Uncertain(String),
+}
+
+/// Sub 5 then the flush. An older firmware refuses a record with a newer
+/// field's bits, so it goes again without each, newest first.
+pub fn apply_live(wire: &impl Wire, live: &[u8; REC], notes: &mut Vec<String>) -> Live {
     let mut live = *live;
-    let mut st = busy_retry("apply", || Ok(xfer(wire, 5, &live, &[])?[31]))?;
+    let apply = |live: &[u8; REC]| busy_retry("apply", || Ok(xfer(wire, 5, live, &[])?[31]));
+    let sent_unknown = |e: ProfilesError| match e {
+        ProfilesError::NoReply(w) => Live::Uncertain(format!("{w} (the live settings may have landed; restore again)")),
+        e => Live::NotApplied(e),
+    };
+    let mut st = match apply(&live) {
+        Ok(st) => st,
+        Err(e) => return sent_unknown(e),
+    };
     for &(at, bits, what) in &FALLBACKS {
         if st == ST_INVALID && live[at] & bits != 0 {
             live = rec_without(&live, bits, at);
             notes.push(format!("the board refused {what}"));
-            st = busy_retry("apply", || Ok(xfer(wire, 5, &live, &[])?[31]))?;
+            st = match apply(&live) {
+                Ok(st) => st,
+                Err(e) => return sent_unknown(e),
+            };
         }
     }
     if st != ST_OK && st != ST_OK_EFFECT_SKIPPED {
-        return Err(refused(format!("the live settings were refused: {}", status_name(st))));
+        return Live::NotApplied(refused(format!("the live settings were refused: {}", status_name(st))));
     }
-    let flush = busy_retry("flush", || Ok(xfer(wire, 6, &[], &[])?[4]))?;
-    if flush != ST_OK {
-        return Err(refused(format!("the flush was refused: {}", status_name(flush))));
+    // Applied: whatever the flush comes to, the settings are on the board,
+    // and only their persistence is in question.
+    match busy_retry("flush", || Ok(xfer(wire, 6, &[], &[])?[4])) {
+        Ok(ST_OK) => Live::Applied(st, live),
+        Ok(f) => Live::Uncertain(format!("the live settings applied and their flush refused: {} (restore again)", status_name(f))),
+        Err(e) => Live::Uncertain(format!("the live settings applied and their flush failed: {e} (restore again)")),
     }
-    Ok((st, live))
 }
 
 /// After a commit to a firmware that takes the side: polled through sub 7
@@ -734,11 +763,9 @@ pub fn restore(wire: &impl Wire, b: &Profiles, notes: &mut Vec<String>) -> Resul
         None => None,
     };
     let (st, sent) = match apply_live(wire, &b.live, notes) {
-        Ok(x) => x,
-        Err(e @ (ProfilesError::Hid(_) | ProfilesError::NoReply(_))) => {
-            return Ok(Restored::Uncertain(format!("{e} (the live settings may have landed; restore again)")))
-        }
-        Err(e) => return Err(e),
+        Live::Applied(st, sent) => (st, sent),
+        Live::NotApplied(e) => return Err(e),
+        Live::Uncertain(why) => return Ok(Restored::Uncertain(why)),
     };
     // From here the live settings have landed: whatever fails after is the
     // profiles' (codex, F1's review, 7).
@@ -1226,6 +1253,34 @@ mod restore_tests {
             other => panic!("{other:?}"),
         }
         assert!(!dst.log.borrow().contains(&3), "nothing committed after");
+    }
+
+    #[test]
+    fn an_acknowledged_apply_whose_flush_fails_is_uncertain() {
+        let backup = backup_from(&with_profiles(v4(), 0x02));
+        for (name, board) in [("unanswered", 1u8), ("unhandled", 2)] {
+            let dst = Board::new(v4());
+            if board == 1 {
+                dst.unanswered_sub.set(Some(6));
+            } else {
+                dst.unhandled_sub.set(Some(6));
+            }
+            let mut notes = Vec::new();
+            match restore(&dst, &backup, &mut notes) {
+                Ok(Restored::Uncertain(why)) => assert!(why.contains("applied"), "{name}: {why}"),
+                other => panic!("{name}: {other:?}"),
+            }
+            assert_eq!(*dst.live.borrow(), backup.live, "{name}: the apply landed");
+        }
+    }
+
+    #[test]
+    fn an_apply_never_sent_is_a_plain_failure() {
+        let backup = backup_from(&with_profiles(v4(), 0x02));
+        let dst = Board::new(v4());
+        dst.unhandled_sub.set(Some(5)); // refused outright: nothing applied
+        let mut notes = Vec::new();
+        assert!(matches!(restore(&dst, &backup, &mut notes), Err(ProfilesError::Unhandled)));
     }
 
     #[test]

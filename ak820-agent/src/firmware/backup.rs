@@ -306,17 +306,48 @@ fn absent(part: &str) -> Result<bool, String> {
     }
 }
 
+/// Where a set came from, its whole inventory checked: `Native` (this side's
+/// backup of one board: every part `saved` but the profiles, which may be
+/// absent; a real token) or `Imported` (every part `imported from` a named
+/// file, the profiles possibly not imported; the board and its location
+/// unknown). Anything mixed is refused.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Provenance {
+    Native,
+    Imported,
+}
+
+fn imported_from(part: &str) -> bool {
+    part.strip_prefix("imported from ").is_some_and(|f| !f.trim().is_empty())
+}
+
+pub fn provenance(set: &SetFile) -> Result<Provenance, String> {
+    let token_ok = set.source_token.strip_prefix("0x").is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    if set.keymap == SAVED
+        && set.lighting == SAVED
+        && (set.profiles == SAVED || set.profiles == NO_PROFILES)
+        && token_ok
+        && !set.location.is_empty()
+        && set.location != IMPORTED
+    {
+        return Ok(Provenance::Native);
+    }
+    if imported_from(&set.keymap)
+        && imported_from(&set.lighting)
+        && (imported_from(&set.profiles) || set.profiles == NOT_IMPORTED)
+        && set.source_token == IMPORTED
+        && set.location == IMPORTED
+    {
+        return Ok(Provenance::Imported);
+    }
+    Err(format!("set.json's inventory and provenance don't add up: {set:?}"))
+}
+
 /// Read a set back, its files checked against `set.json`'s inventory: the
 /// keymap and the lighting always; the profiles exactly when it says so.
 pub fn read(dir: &Path) -> Result<BackupSet, String> {
     let set: SetFile = parse(&dir.join("set.json"))?;
-    if !present(&set.keymap) || !present(&set.lighting) {
-        return Err(format!("{}: a set without its keymap or its lighting", dir.display()));
-    }
-    let imported = set.keymap.starts_with("imported from ");
-    if imported != (set.location == IMPORTED && set.source_token == IMPORTED) {
-        return Err(format!("{}: set.json's provenance doesn't add up", dir.display()));
-    }
+    provenance(&set).map_err(|e| format!("{}: {e}", dir.display()))?;
     let keymap = parse::<KeymapFile>(&dir.join("keymap.json"))?.keymap()?;
     let lighting = parse::<LightingFile>(&dir.join("lighting.json"))?.into();
     let pf = dir.join("profiles.json");
@@ -430,6 +461,12 @@ mod tests {
         // A value this agent never writes isn't taken for an absence.
         fs::write(d.join("set.json"), original.replace("\"profiles\": \"saved\"", "\"profiles\": \"none of yours\"")).unwrap();
         assert!(read(&d).unwrap_err().contains("none of yours"));
+        // A native set claiming an imported location; an import with no file named.
+        fs::write(d.join("set.json"), original.replace("\"0x01120000\"", &format!("\"{IMPORTED}\""))).unwrap();
+        assert!(read(&d).unwrap_err().contains("provenance"));
+        let s = sample();
+        let mixed = SetFile { keymap: "imported from ".into(), lighting: "imported from l.json".into(), profiles: NOT_IMPORTED.into(), source_token: IMPORTED.into(), location: IMPORTED.into(), ..s.set };
+        assert!(provenance(&mixed).is_err());
         let _ = fs::remove_dir_all(&d);
     }
 

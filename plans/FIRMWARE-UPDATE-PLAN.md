@@ -345,6 +345,30 @@ flashing.
   proceeds only with the owner's confirmation above.
 - **An unclaimed bootloader gets the manual cold exit only** (above).
 
+## Settled in F1's review (codex, 12-08), owed by F2
+
+What F1's code does, and what it leaves for F2 by design
+([`review-codex-firmware-f1-2026-12-08.md`](review-codex-firmware-f1-2026-12-08.md)):
+
+- **The board lock on the Mac** is `/Users/Shared/ak820pro/board.lock`: an
+  update, `ak820 firmware backup` and `restore` hold it exclusively; every
+  other USB board open holds a share for the life of its handle. The 2.4G
+  dongle's handle (`--radio`) and the lock lights over BLE take no share:
+  neither talks to the board's USB interface, and a board in update mode
+  answers neither. F2 runs the update inside the agent, which stops its own
+  loops first.
+- **Recovery's table** (`txn::classify`): each phase against the decision
+  file and the attempt directories, in the order the agent writes them;
+  every other combination, and anything unreadable, blocks new updates.
+  `recover` takes the lock's guard as its witness.
+- **Owed by F2:** the restore after a flash checks the journal's target token
+  at the recorded location; an unfinished update in another macOS account
+  is invisible to this account's CLI (the lock covers a live one; a dead
+  one's marker in the shared directory is F2's); writer liveness, per-attempt
+  results and the flasher's own length and SHA-256 check on the bytes it
+  programs; the real `Hardware` (its wait honours its deadline and reads the
+  power before any jump of its own).
+
 ## Out of scope
 
 The screen's assets (refused, above); dev builds and the bench (`flash.sh`

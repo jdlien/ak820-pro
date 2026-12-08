@@ -69,7 +69,7 @@ pub fn main() -> ExitCode {
             _ => Err("lockchan anchor takes 1-200 frames".into()),
         },
         ["firmware", "backup", dir, flags @ ..] => firmware_backup(dir, flags),
-        ["firmware", "restore", dir, flags @ ..] => firmware_restore(dir, flags),
+        ["firmware", "restore", dir, flags @ ..] => return firmware_restore_main(dir, flags),
         ["firmware", "show", dir] => firmware_show(dir),
         ["firmware", "import", dir, keymap, lighting, rest @ ..] => match rest {
             [] => firmware_import(dir, keymap, lighting, None),
@@ -82,7 +82,7 @@ pub fn main() -> ExitCode {
         },
         _ => {
             eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json]");
-            eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; every other command only reads the board)");
+            eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; every other command only reads the board)");
             return ExitCode::from(2);
         }
     };
@@ -816,7 +816,7 @@ fn firmware_flags(flags: &[&str], restore: bool) -> Result<(bool, bool), String>
 /// The board lock, held for the command's life: an update in progress, or
 /// another backup or restore, refuses this one.
 fn board_lock() -> Result<super::radio_lock::BoardLock, String> {
-    let lock = super::radio_lock::try_take_board()?
+    let lock = super::radio_lock::take_board_waiting(std::time::Duration::from_secs(3))?
         .ok_or_else(|| "another update, backup or restore holds the keyboard: wait for it to finish".to_string())?;
     // An update that stopped unfinished, held or unreadable owns the board
     // even with nobody holding the lock.
@@ -860,14 +860,40 @@ fn firmware_backup(dir: &str, flags: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn firmware_restore(dir: &str, flags: &[&str]) -> Result<(), String> {
+/// How a restore ended short of whole: exit 3 (the macros didn't fit, as
+/// `ak820keymap.py` exits) or 4 (the profiles or live settings weren't
+/// restored, as `ak820profiles.py` exits; what's left is said).
+enum Partial {
+    MacrosSkipped,
+    Profiles(String),
+}
+
+fn firmware_restore_main(dir: &str, flags: &[&str]) -> ExitCode {
+    match firmware_restore(dir, flags) {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(Partial::MacrosSkipped)) => {
+            eprintln!("partial: the macros didn't fit this firmware; they stay in {dir}");
+            ExitCode::from(3)
+        }
+        Ok(Some(Partial::Profiles(why))) => {
+            eprintln!("partial: {why}");
+            ExitCode::from(4)
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String> {
     use crate::firmware::{backup, keymap, lighting, profiles};
     let (anyway, any_port) = firmware_flags(flags, true)?;
     no_agent_running(anyway)?;
     let set = backup::read(std::path::Path::new(dir))?;
+    let imported = backup::provenance(&set.set)? == backup::Provenance::Imported;
     let _lock = board_lock()?;
-    let (location, dev, token) = the_keyboard()?;
-    let imported = set.set.location == crate::firmware::backup::IMPORTED;
+    let (location, mut dev, token) = the_keyboard()?;
     if location != set.set.location && !imported && !any_port {
         return Err(format!(
             "the set was taken at USB location {}, and the keyboard is at {location}: --any-port if it is the same keyboard on another port",
@@ -875,71 +901,77 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<(), String> {
         ));
     }
     println!("restoring {dir} (build {}) onto build 0x{token:08x} at USB location {location}", set.set.source_token);
-    // flash.sh's order: the keymap (three tries, as flash.sh gives it), then
-    // the profiles and the live settings, then the lighting's own restore
-    // only where the live record didn't land.
+    // flash.sh's order: the keymap (three tries, as flash.sh gives it, each
+    // on a fresh handle checked to be the same keyboard), then the profiles
+    // and the live settings, then the lighting's own restore only where the
+    // live record definitely didn't land.
     let mut tries = 0;
     let km = loop {
         tries += 1;
         match keymap::restore(&dev, &set.keymap) {
             Ok(r) => break r,
             Err(e @ (keymap::KeymapError::Hid(_) | keymap::KeymapError::ReadBack(_))) if tries < 3 => {
-                println!("the keymap's restore: {e}; again in a second");
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                println!("the keymap's restore: {e}; again in 4 s, on a fresh handle");
+                drop(dev);
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                let (l, d, t) = the_keyboard()?;
+                if (l.as_str(), t) != (location.as_str(), token) {
+                    return Err(format!("the keyboard changed during the restore: now build 0x{t:08x} at {l}"));
+                }
+                dev = d;
             }
             Err(e) => return Err(format!("the keymap: {e}")),
         }
     };
+    let mut partial = None;
     match km {
         keymap::Restored::All { macro_bytes } => println!("keymap restored and read back ({macro_bytes} macro bytes)"),
         keymap::Restored::MacrosSkipped { used, room } => {
-            println!("keymap restored and read back; WARNING: the macros use {used} bytes and this firmware holds {room}: not restored")
+            println!("keymap restored and read back; the macros use {used} bytes and this firmware holds {room}: not restored");
+            partial = Some(Partial::MacrosSkipped);
         }
     }
     let mut notes = Vec::new();
-    let mut unfinished = None;
-    let live_landed = match &set.profiles {
+    let (lighting_wanted, profiles_left) = match &set.profiles {
         Some(p) => match profiles::restore(&dev, p, &mut notes) {
             Ok(profiles::Restored::All) => {
                 println!("profiles and live settings restored and read back");
-                true
+                (false, None)
             }
             Ok(profiles::Restored::LiveOnly(why)) => {
-                println!("live settings restored; the profiles NOT: {why}");
-                unfinished = Some(format!("the profiles weren't restored ({why}); they stay in {dir}: run this restore again"));
-                true
+                (false, Some(format!("the live settings were restored and the profiles not ({why}); they stay in {dir}: run this restore again")))
             }
             Ok(profiles::Restored::Uncertain(why)) => {
-                println!("the live settings' restore lost its reply: {why}");
-                unfinished = Some(format!("the live settings may or may not have landed ({why}): run this restore again"));
-                true // nothing more written: not the lighting either
+                // Nothing more written, the lighting least of all.
+                (false, Some(format!("the live settings may or may not have landed ({why}): run this restore again")))
             }
             Err(profiles::ProfilesError::Unhandled) => {
-                unfinished = Some(format!("this firmware has no settings profiles: the profiles stay in {dir}"));
-                false
+                (true, Some(format!("this firmware has no settings profiles: they stay in {dir}")))
             }
-            Err(e) => {
-                println!("the live settings' restore failed: {e}");
-                unfinished = Some(format!("the profiles and live settings weren't restored ({e}); they stay in {dir}: run this restore again"));
-                false
-            }
+            Err(e) => (true, Some(format!("the profiles and live settings weren't restored ({e}); they stay in {dir}: run this restore again"))),
         },
-        None => false,
+        None => (true, None),
     };
     for n in &notes {
         println!("  note: {n}");
     }
-    if !live_landed {
-        match lighting::restore(&dev, &set.lighting).map_err(|e| format!("the lighting: {e}"))? {
-            lighting::Restored::AlreadySo => println!("lighting already as backed up"),
-            lighting::Restored::Restored => println!("lighting restored and read back"),
-            lighting::Restored::Adjusted(got) => println!("lighting restored; the board reads back {got} (clamped or renumbered)"),
+    if let Some(why) = &profiles_left {
+        println!("{why}");
+    }
+    if lighting_wanted {
+        match lighting::restore(&dev, &set.lighting) {
+            Ok(lighting::Restored::AlreadySo) => println!("lighting already as backed up"),
+            Ok(lighting::Restored::Restored) => println!("lighting restored and read back"),
+            Ok(lighting::Restored::Adjusted(got)) => println!("lighting restored; the board reads back {got} (clamped or renumbered)"),
+            Err(e) => {
+                return Err(match profiles_left {
+                    Some(why) => format!("the lighting: {e}; and {why}"),
+                    None => format!("the lighting: {e}"),
+                })
+            }
         }
     }
-    match unfinished {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    Ok(profiles_left.map(Partial::Profiles).or(partial))
 }
 
 fn firmware_import(dir: &str, keymap: &str, lighting: &str, profiles: Option<&str>) -> Result<(), String> {

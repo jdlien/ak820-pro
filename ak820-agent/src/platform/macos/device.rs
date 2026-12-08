@@ -311,6 +311,9 @@ pub struct Device {
     /// The USB location of the board this handle was opened on (decimal
     /// `locationID`, as [`listed`] spells it).
     location: Option<i64>,
+    /// The board lock's share, held as long as the handle (none for the
+    /// lock's own holder, or the dongle's handle).
+    _share: Option<super::radio_lock::BoardShare>,
     outstanding: Outstanding,
     /// A write completed in this interaction, and a report was read: what
     /// [`Deafness`] counts.
@@ -348,15 +351,22 @@ pub fn listed() -> Vec<String> {
 
 /// Find the board, decide from properties, and open it for one interaction.
 pub fn open_board() -> Result<Device, Error> {
-    if super::radio_lock::board_held_elsewhere() {
-        return Err(Error::Open {
-            path: "the keyboard".into(),
-            source: OsError::new(0, "an update, backup or restore holds the keyboard (the board lock)"),
-        });
-    }
+    use super::radio_lock::{share_board, Share};
+    let share = match share_board() {
+        Share::Held(s) => Some(s),
+        Share::Own | Share::Untried(_) => None,
+        Share::Excluded => {
+            return Err(Error::Open {
+                path: "the keyboard".into(),
+                source: OsError::new(0, "an update, backup or restore holds the keyboard (the board lock)"),
+            })
+        }
+    };
     let all = discovery::list().map_err(Error::Discovery)?;
     let choice = discovery::choose(&all.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
-    open_chosen(&BOARD, &BOARD_BUDGET, all, choice)
+    let mut dev = open_chosen(&BOARD, &BOARD_BUDGET, all, choice)?;
+    dev._share = share;
+    Ok(dev)
 }
 
 /// The 2.4G dongle's radio interface (0C45:FDFD, FF60/61), opened for one
@@ -415,7 +425,14 @@ fn open_chosen(
     }
     // Reports that arrived while closed belong to nobody.
     board.shared().inbox.lock().unwrap_or_else(|e| e.into_inner()).reports.clear();
-    Ok(Device { board, location: chosen.location_id, outstanding: Outstanding::new(), wrote: false.into(), heard: false.into() })
+    Ok(Device {
+        board,
+        location: chosen.location_id,
+        _share: None,
+        outstanding: Outstanding::new(),
+        wrote: false.into(),
+        heard: false.into(),
+    })
 }
 
 impl Drop for Device {
