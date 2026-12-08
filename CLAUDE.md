@@ -870,7 +870,12 @@ RGB on/off · `Fn`+`\` next effect · `Fn`+`-/=` speed (or 2nd colour on
 Alphas/Mods) · `Fn`+`PgUp/PgDn` LCD brightness · `Fn`+`Home` LCD toggle ·
 `Fn`+`Esc` bootloader · `Fn`+`Delete` ANIM_TOG · `Fn`+`C` clock format
 (24h:ss / 24h / 12h:ss / 12h / date / off, persisted; the menu's Clock page
-sets the same) · `Fn` + a knob click opens and closes the configuration
+sets the same) · `Fn`+`M` Music, how the dashboard shows a song (Elapsed /
+Remaining / Music+clock / Off, persisted and in profiles; the menu's Music
+page sets the same, with a preview of each;
+[`plans/MUSIC-DISPLAY-PLAN.md`](plans/MUSIC-DISPLAY-PLAN.md); a board that
+keeps its VIA keymap through `flash.sh` needs VIA's Music key bound on both
+Fn layers) · `Fn` + a knob click opens and closes the configuration
 menu (the knob drives it; typing still works;
 [`plans/CONFIG-MENU-P1-DESIGN.md`](plans/CONFIG-MENU-P1-DESIGN.md); its
 Profiles row, page one's last, holds up to seven settings profiles: Save
@@ -879,13 +884,15 @@ on one previews its lighting and screen level; Rename alone takes the
 keyboard's typing,
 [`plans/SETTINGS-PROFILES-PLAN.md`](plans/SETTINGS-PROFILES-PLAN.md); each
 side of the Win/Mac switch remembers its profile, and a flip brings the
-other side back as it was left (10-27); Font, under Bootloader, picks
+other side back as it was left (10-27); Music, in Bootloader's old place
+since 12-07, picks how the dashboard shows a song; Font, under it, picks
 8px (Cozette), 10px (Terminus) or 10px bold (Terminus Bold, the default)
 for the menu and the now-playing text, previewed after a 0.3 s rest and
 saved in profiles too (10-28); Reset settings, under Font, puts the
-defaults back and keeps the profiles; Help's More info shows the credits
-and a QR code to this repository (10-28); System info, About's page, is in
-Diagnostics since 10-28; the Power page shows each mode's bulb) ·
+defaults back and keeps the profiles; Help keeps Shortcuts and More info
+(12-07), which shows the credits and a QR code to this repository (10-28);
+System info, About's page, is in Diagnostics since 10-28, and Bootloader
+after it since 12-07; the Power page shows each mode's bulb) ·
 `Fn`+`D` debug page (a tap toggles dashboard ↔ debug page, or menu ↔
 debug page inside the menu; HOLD ~800 ms resets the health counters; the
 camera page was removed on 10-28, since the bench's power cut and INA228
