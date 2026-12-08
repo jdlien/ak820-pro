@@ -185,6 +185,13 @@ otherwise.
     known time since the last frame, including one near the end of an
     interval: within 50 ms;
   - a run across a deep sleep and its wake.
+  - **Run 1 on the Mac (12-07): failed**
+    (`history/radio-clock-g2-mac-20261207/`). Every frame was applied, and the
+    frame trim ran 4 times. But the board's error swung from -1.6 s to +0.7 s
+    across consecutive 10-minute windows. The independent read 9.5 min after
+    a frame was 334 ms off. The ILRC's rate moves too fast for 10-minute
+    frames. Next: frames every 15-30 s while qualified, or the ILRC
+    disciplined against the PCF between frames.
 - **G3, old firmware:** v0.5.0 on the board, the new agent: text unaffected,
   the clock off with its reason.
 - Codex on the diff before the release.
