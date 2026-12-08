@@ -593,3 +593,140 @@ Its verdicts: the in-app update on gremlin **READY** (supervised); a first signe
 - **1, 5, 7, 8: resolved**, per the verify.
 
 W2 gets a probe mode in development builds (`AK820 Agent.exe --update-probe OUT`: the real `update::check()` and `update::download()` against `AK820_UPDATE_FEED`, no window, no handoff; no arm in a release build, which has no test key) and `scripts/w2-update-attacks.ps1`. `download()` now removes a package that fails any check after its rename (it stayed in Velopack's folder). W1's completion boundary is measured by `ak820-agent/examples/w1_boundary.rs`.
+
+
+## The fourth verify, of 5f80aae, verbatim
+
+Run 12-08 13:10-13:20 (`plans/review-prompt-windows-app-code-verify4.txt`).
+
+**READY for a supervised in-app update on gremlin. NOT READY for the first public signed release.** The production fixes close the reported generation-snapshot, leftovers, and publisher-lock gaps. The new W1/W2 tools do not yet establish all the evidence their descriptions claim.
+
+I reviewed 5f80aae against its parent and b18f786 through local Git objects because the command runner could not start. I changed nothing, accessed no keyboard, and did not rerun the reported tests. All reads stayed inside this repository. During review, bed1ff9 added W1’s configurable kill window; W1 links below use those current line numbers. That addition does not change the measurement problems.
+
+The third-verify findings:
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| **1. Failed hash read treated as absence** | **Resolved** | `sha_of()` reserves `None` for `NotFound`; both hashes precede fencing; restoration propagates read errors and verifies the restored hash. [lifecycle.rs:556](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:556), [681](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:681), [813](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:813). |
+| **2. Generation proof** | **Partly overall; both snapshot defects resolved** | The snapshot precedes replacement/registration in On and definition restoration in rollback. Unknown creation times now fail collection. Strict proof still cannot restore a pre-`pid_created` daemon successfully; that remains the explicitly accepted development-only limitation. [lifecycle.rs:522](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:522), [713](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:713), [810](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:810), [850](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:850). |
+| **3. Leftovers bypass root validation** | **Resolved for the reported case** | `leftovers()` checks both roots before examining task facts or accepting a missing program by lexical location. Failure propagates instead of returning deletion candidates. [lifecycle.rs:1016](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:1016). |
+| **4. Python retirement ownership** | **Partly** | The retired installer’s invocation and all five listed counterexamples are handled correctly. However, the borrowed tokenizer is not a complete Windows argument parser and retains a narrower false-ownership case described below. [cli.rs:1009](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:1009), [1538](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:1538). |
+| **5. Resume history and prepared inventory** | **Resolved for the reported cases** | Package membership, index membership, exact checksum inventory, and current-history/base checks remain intact. [release-windows.ps1:211](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:211), [236](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:236). |
+| **6. Publisher mutex misses `-NewUpdateKey`** | **Resolved under the documented invocation model** | Acquisition now precedes that branch and its `Build-Tool`. The process-lifetime lock still requires a separate PowerShell process; invocation-scoped cleanup was deliberately not added. [release-windows.ps1:87](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:87), [103](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:103). |
+| **7. Unicode account-name panic** | **Resolved** | The SID prefix check slices bytes after checking length. [task.rs:456](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:456). |
+| **8. Lingering Scheduler instance / `IgnoreNew`** | **Resolved for the ordinary path; W1 remains open** | Both On and restore wait for actual Scheduler instance counts to reach zero before proceeding. These waits do not establish completion of requests from a dead controller. [lifecycle.rs:708](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:708), [805](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:805), [task.rs:303](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:303). |
+
+**The generation ordering is now correct for the race I reported.** On does fence → stop → instance wait → snapshot → replace → register → Run. Restore does fence → stop → instance wait → snapshot → restore bytes/definition/enabled state → Run. A legitimate generation launched by the newly enabled registration therefore cannot enter that earlier snapshot.
+
+Conversely, a process still visible at the snapshot enters the **exclusion** set: its exact `(pid, created)` cannot satisfy `prove()`. An unreadable creation time aborts collection instead of creating the previous `(pid, None)` hole. Proof still requires matching status creation time, a live owned process, the expected image path and copy hash, and an enabled owned registration. [lifecycle.rs:750](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:750).
+
+This does not prove that an already-dispatched start cannot appear *after* the snapshot. That remains part of the Scheduler boundary question. It is not a reason to move the snapshot back after registration.
+
+**The Python parser fixes the supplied examples, but its stronger ownership claim remains slightly overstated.** Quoted absolute paths—including spaces—survive as the first argument; following script options do not matter. The exported retired task confirms that form. `-c`, `-m`, relative paths, `backup.py --output …`, and `not-ak820-timekeeper.py` are rejected. [task.rs:703](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:703), [cli.rs:1527](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:1527).
+
+The remaining static counterexample is an **unquoted filename containing a nonbreaking space**:
+
+```text
+C:\scripts\ak820-timekeeper.py<U+00A0>backup.py
+```
+
+Here `<U+00A0>` means one actual nonbreaking-space character. Windows CRT argument splitting does not treat it as a space/tab delimiter, so Python receives one different script filename. But `args_after_program()` uses Rust’s broader `char::is_whitespace()`, splits there, and hands `runs_script()` the apparently correct `C:\scripts\ak820-timekeeper.py`. That task can still be disabled and stopped incorrectly. The helper also explicitly supports only simple quoting, not full CRT escaping. [clock_lock.rs:98](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/clock_lock.rs:98), [cli.rs:982](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:982).
+
+Use the actual Windows argument rules, or restrict recognition to a precisely supported installer syntax and reject other forms.
+
+**The probe does not provide an authentication-to-execution bypass.** Its arm calls `check()` and `download()`, writes its outcome/log, and exits. It never calls `hand_off()`, starts Update.exe, or invokes lifecycle operations. Download does have filesystem effects: package staging, scratch extraction, and retained proof. [main.rs:43](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:43), [update.rs:254](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:254).
+
+The release distinction needs precise wording:
+
+- With **no test key at compile time**, that arm cannot match. Setting the variable at runtime cannot enable it.
+- A Cargo `--release` build **can** have the arm: `-Dev` deliberately builds that profile with the compile-time key. This is a production-versus-development configuration boundary, not a debug-versus-release profile boundary.
+- In a production executable, passing `--update-probe` falls through to normal application startup. It is **not** a guaranteed inert command: normal launch duties can switch on or refresh the daemon. [main.rs:59](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:59), [app.rs:140](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:140).
+- The script clears inherited `AK820_UPDATE_TEST_KEY` at [line 131](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:131), but subsequently imports arbitrary environment entries from `.env.release` at [line 160](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:160), before the app build. A test-key entry there could reintroduce it. Clear or assert its absence **after the final credential import** for a reliable production invariant. I did not read the credentials file; this is a configuration path, not evidence that the current build contains a test key.
+
+The development probe also bypasses the single-instance gate, while sharing the normal updater’s package/proof/scratch locations. Concurrent probes or a probe beside a real download can interfere. [main.rs:43](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:43), [66](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:66).
+
+**Download cleanup is improved, but not comprehensive.** After rename, failures from the second package check, root validation, extraction, or Authenticode now attempt to delete the package. Extraction failure also reaches scratch cleanup. That closes the reported late-authentication-failure residue. [update.rs:269](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:269).
+
+Three limits remain:
+
+- Package deletion is best effort; its error is discarded.
+- `keep_proof()` remains outside that cleanup block. If writing or renaming either proof file fails, `download()` returns an error while leaving the authenticated package and potentially partial proof.
+- A transport error exits through `?` before partial-file cleanup; this last behavior predates this commit.
+
+See [update.rs:260](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:260), [278](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:278), [207](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:207). These are cleanup limitations; they do not show unauthenticated code reaching handoff.
+
+**W2’s fixtures reach the following checks, assuming the untouched control succeeds:**
+
+| Case(s) | Intended check actually reached? |
+|---|---|
+| `manifest-byte`, `signature-byte` | **Yes:** signature verification fails. Altering every signature line avoids an unchanged carried signature accidentally authenticating the manifest. |
+| `signature-missing` | **Yes:** signature-file fetch fails. |
+| `signature-empty`, `another-key` | **Yes:** no signature by a trusted key verifies. |
+| `index-unlisted` | **Yes**, provided `9.9.9` is genuinely unlisted and newer: signed-manifest version lookup fails. |
+| `index-size` | **Yes:** index size disagrees with the authenticated package entry. |
+| `index-delta` | **Yes:** the index’s non-Full entry is rejected. |
+| `package-byte`, `package-relabel` | **Yes:** archive size/hash disagrees with the signed entry. Relabelling needs a genuinely distinct older package. |
+| `another-id`, `another-channel` | **No:** the helper refuses to sign the modified manifest, and the script leaves its original signature. The app fails signature verification **before** parsing/checking identity or channel. |
+| `older-relabelled` | **Yes**, with two distinct versions: outer hash/size and members are changed consistently and signed, allowing the archive’s older `.nuspec` version to be the rejection. The stale index SHA does not stop it earlier; `check()` compares name and size here. |
+| `member-added` | **Yes:** the outer hash/size is updated and signed while the member inventory remains unchanged; exact membership fails. |
+| `member-twice` | **Yes:** the case-variant duplicate reaches the duplicate-member check, which precedes member-count comparison. |
+| `exe-unsigned`, `exe-other-signer` | **Conditional:** they reach executable trust checks, but an **unsigned** development app intentionally accepts unsigned and other valid signers. Require a correctly signed `-Dev -Sign` installed app and validate the fixture signatures. An invalid foreign signature would test validity, not publisher mismatch. |
+| `control` | **Yes:** tests successful check/download/proof retention. It does not test apply or restart. |
+
+Fixture definitions are at [w2-update-attacks.ps1:120](C:/Users/jdlien/code/ak820-pro/scripts/w2-update-attacks.ps1:120). The relevant ordering is [update.rs:153](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:153), [169](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:169), [manifest.rs:298](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/manifest.rs:298), and [trust.rs:95](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/trust.rs:95).
+
+The test verdict currently accepts **any** `refused*` message. Consequently, an unrelated earlier refusal can pass a case. Add expected stage/reason assertions and fixture preconditions. The cleanup assertion checks only the final package and `.json` proof—not `.sig`, `.partial`, or scratch—and deletes pre-existing matching artifacts without preserving them. [w2-update-attacks.ps1:184](C:/Users/jdlien/code/ak820-pro/scripts/w2-update-attacks.ps1:184).
+
+Compared with the [W2 spike table](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:616), the script does **not** cover:
+
+- A validly signed wrong ID/channel; mixed-release members; a renamed member.
+- Proof deleted before restart; a client skipping the key-introduction release.
+- Expired/rotated certificates; an ordinary older-version/replay offer.
+- HTTPS redirects or interrupted network downloads—the probe uses a local folder.
+- Feed/package changes between authentication and apply.
+- Velopack’s own checks, actual apply/restart, or the final pre-handoff rehash.
+- Clean-machine browser installation, SmartScreen/UAC, and the installed updater’s signing inventory.
+
+“Missing signature” also does not test a client whose trusted-key set is empty.
+
+**W1 exercises a useful late-overwrite scenario, but its first counter is misnamed.** After killing and waiting for the child, the parent makes the opposite mutation and watches for the child’s effect for two seconds. A child registration, disable, or deletion appearing after that successful parent request is relevant evidence for the contract. [w1_boundary.rs:130](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:130).
+
+However:
+
+1. **`after_death` does not establish completion after death.** The service can commit the mutation, then the child can be killed before printing `done`. The counter sees the committed state afterward and labels it “after death.” It establishes an **unacknowledged committed request**, without establishing when it committed. [w1_boundary.rs:109](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:109), [125](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:125).
+
+2. **`go` is not immediately before the mutating COM request.** The warm-up `facts()` call destroys its apartment/service connection before returning. Each mutation creates a fresh connection and performs lookups. Kills can therefore land during connection/setup rather than an outstanding mutation. The configurable window improves targeting but does not prove it. [w1_boundary.rs:63](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:63), [task.rs:572](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:572).
+
+3. **A clean count is bounded evidence.** It samples three mutation directions, watches for two seconds with polling, and does not prove that any killed child had dispatched its mutation. `done Err(...)` counts as “done”; kill/wait errors are ignored; late landings do not make the program exit unsuccessfully. [w1_boundary.rs:68](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:68), [113](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:113), [136](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:136).
+
+4. **The scratch task is shared and overwritten unconditionally.** Concurrent runs use the same name, and an existing registration is replaced and ultimately deleted without ownership validation. Use a unique per-run name and reliable cleanup. [w1_boundary.rs:36](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:36), [97](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:97), [147](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:147).
+
+For the boundary measurement, retain the service connection, announce readiness immediately before the actual mutation, record successful/error/in-flight outcomes separately, and establish commit timing through suitable service-side evidence or controlled instrumentation. Give rounds unique operation identities and verify the parent’s observed postcondition.
+
+It also omits the rest of [W1](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:615): Run/Stop and dispatched starts; abandoned lifecycle recovery; real replacement/rollback failures; hook timing and interruption; installation presence during apply; cross-user/object-security cases; and clock ownership/late-child/late-reply cases. The example is not the full W1 gate.
+
+**For gremlin**, the Git comparison shows only `cli.rs` and `lifecycle.rs` changed under `ak820-agent/src` since b18f786. The daemon entrypoint, agent loop, status writer, and clock/transport algorithms are unchanged. Its status already supplies `pid_created`, so rollback to a **b18f786-built daemon** avoids the dev.6 compatibility limitation. [agent.rs:298](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/agent.rs:298), [status.rs:218](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/status.rs:218).
+
+I would proceed with the supervised update, verify the resulting process generation and successful clock/media work from status/logs, and exercise Off. Any Repair-needed result remains a failed acceptance check.
+
+**After a properly completed W1/W2 campaign, my remaining first-release requirements are:**
+
+- Close the remaining Python-task parsing false positive.
+- Enforce absence of the development test key after all production environment imports.
+- Complete the separately specified clean-Windows Zip/Setup checks, including logon/reboot and uninstall postconditions; gremlin’s developer-machine installation does not establish those. [plan:592](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:592).
+- Produce the final tagged, locked, production-trust build and complete its signing inventory and publication/read-back checks. [plan:548](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:548).
+
+The remaining cleanup paths deserve correction, but I found no authentication bypass through them. The accepted old-development-daemon rollback limitation, first-run guidance, online firmware warning, and Force remain nonblocking debt in this assessment.
+
+## Dispositions of the fourth verify (Warren, 12-08 afternoon)
+
+Its verdicts: the in-app update **READY** (it ran at 13:34 and passed); a first signed release **NOT READY**. Taken:
+
+- **The Python-task parse (a no-break space): taken** (`074a66b`). `first_argument()` splits as the C runtime does for the one supported form, space and tab only; a quoted word ending in a backslash, a closing quote not followed by a separator, or a quote inside a bare word is unsupported and never judged as the script. Tests for codex's case and each unsupported form.
+- **The development key after `.env.release`: taken.** A release refuses `AK820_UPDATE_TEST_KEY` or `AK820_UPDATE_FEED` set after the import, before any build.
+- **W2's harness: taken** (`07c6c26`). Each case asserts its stage and reason; preconditions check the install is signed by FullSpec Systems, the unsigned fixture is unsigned and the foreign one validly signed by another publisher, and that none of the traces exists before the run; every trace (package, `.partial`, both proof files, the scratch folder) is checked after each case. A validly signed wrong id and channel come from `examples/w2_sign_raw.rs`; a renamed member and a member mixed from the older release are added. All 20 as expected.
+- **W1: run, with its caveats recorded.** 480 rounds, no late landing. The tool's naming and limits (committed, not timed; setup versus request; three operations) are stated in the history record rather than the tool rebuilt.
+- **The probe's wording: taken in the dispositions.** The arm exists in any build compiled with the test key (every `-Dev` build, release profile or not) and in none without it; in a production build the flag falls through to a normal start.
+- **Cleanup limits (best-effort deletes, `keep_proof` outside the block, a transport error's `.partial`): accepted as debt**; none reaches a handoff.
+- **The clean-Windows check: JD's decision, not for v0.6.0** (Windows Sandbox stays off).
+- **The final tagged production build: release day's** (`plans/RELEASE-v0.6.0.md`).
