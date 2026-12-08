@@ -362,20 +362,18 @@ pub fn open_board() -> Result<Device, Error> {
             })
         }
         // Off the board either way, and saying what the registry (which opens
-        // nothing) establishes: absent, so the daemon's radio and lock
-        // lights carry on with the cable out; present, USB evidence; or a
-        // listing that failed, which is evidence of neither.
+        // nothing) establishes: nothing listed, absent, so the daemon's radio
+        // and lock lights carry on with the cable out; anything listed, USB
+        // evidence; or a listing that failed, evidence of neither.
         Share::Untried(why) => {
             let why = format!("the board lock can't be tried, so staying off the keyboard: {why}");
             return Err(match discovery::list() {
                 // As an open would judge the listing: none, absent; a board
                 // there (one or two), USB evidence, kept off as busy.
-                Ok(all) => match discovery::choose(&all.into_iter().map(|(c, _)| c).collect::<Vec<_>>()) {
-                    Choice::Absent => Error::Absent,
-                    Choice::One(_) | Choice::Ambiguous(_) => {
-                        Error::Open { path: "the keyboard".into(), source: OsError::new(0, why) }
-                    }
-                },
+                // Anything with the board's VID and PID is presence here,
+                // even a collection an open wouldn't choose.
+                Ok(all) if all.is_empty() => Error::Absent,
+                Ok(_) => Error::Open { path: "the keyboard".into(), source: OsError::new(0, why) },
                 Err(_) => Error::Discovery(why),
             });
         }

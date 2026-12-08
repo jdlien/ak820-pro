@@ -345,12 +345,15 @@ fn phase_name(p: &Phase) -> &'static str {
     }
 }
 
+const EVIDENCE_BESIDE: &str = "no journal, and evidence beside it: ";
+
 /// The name [`decide`] gives its own unpublished file:
 /// `.decision-<word>-<pid>-ThreadId(<n>)`.
 fn private_name(n: &str, d: Decision) -> bool {
     let Some(rest) = n.strip_prefix(&format!(".decision-{}-", d.word())) else { return false };
     let Some((pid, thread)) = rest.split_once('-') else { return false };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // As `format!` writes a number: no sign, no padding.
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
     digits(pid) && thread.strip_prefix("ThreadId(").and_then(|t| t.strip_suffix(')')).is_some_and(digits)
 }
 
@@ -476,10 +479,10 @@ pub fn classify(dir: &Path) -> Result<State, String> {
         Err(why) => State::Blocked(why),
     };
     // The app may publish its Cancel while this lists the directory (its
-    // private file gone between the listing and the look): a block is
-    // judged once more before it stands.
+    // private file gone between the listing and the look): that block, and
+    // only that one, is judged once more before it stands.
     match once() {
-        State::Blocked(_) => Ok(once()),
+        State::Blocked(why) if why.starts_with(EVIDENCE_BESIDE) => Ok(once()),
         s => Ok(s),
     }
 }
@@ -509,7 +512,7 @@ fn judge(dir: &Path) -> Result<State, String> {
                 .collect();
             if !others.is_empty() {
                 return Ok(State::Blocked(format!(
-                    "no journal, and evidence beside it: {}",
+                    "{EVIDENCE_BESIDE}{}",
                     others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
                 )));
             }
@@ -1047,6 +1050,7 @@ pub mod tests {
         let d = root.join("o7");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join(".decision-cancel-4242-ThreadId(3)"), "cancel").unwrap();
+        assert!(!private_name(".decision-cancel-4242-ThreadId(03)", Decision::Cancel), "padded: never decide's");
         fs::write(d.join("journal.json.tmp"), "{ part").unwrap();
         assert!(matches!(classify(&d).unwrap(), State::Unjournaled { marked: false }));
         let _ = fs::remove_dir_all(&root);
