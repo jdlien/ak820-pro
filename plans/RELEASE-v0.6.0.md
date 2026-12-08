@@ -21,30 +21,46 @@ for the Windows app.
 
 ## Waiting on
 
-- `warren/windows-app` on main: codex's checks, gremlin's keyboard on the
-  app, and whichever of the plan's pre-release checks JD wants (W1's timing,
-  W2's SmartScreen on a clean machine, the first-run screen, the firmware
-  guard, Force for a stuck holder).
-- **JD's call:** the CLI zip's `INSTALL.txt` still describes `ak820 install`;
-  if the app is how Windows installs, it should say so. It only changes with a
-  tag.
+- `warren/windows-app` on main: codex's fifth check (a merge and release
+  verdict), then JD's go to land it. Done on it (`1096bbc`): gremlin's
+  keyboard on the app since 12:43 12-08 (USB, Bluetooth and the dongle all
+  passed), the in-app update with the agent on (dev.6 to dev.7, the handover
+  under a second), W1 (480 Task Scheduler rounds, none late), W2 (20 update
+  attacks, each refused for its reason), main merged with `78c7576`.
+- **Decided for v0.6.0 (12-08):**
+  - No clean-Windows check: Windows Sandbox stays off; gremlin's tests and
+    the release script's inventory stand instead.
+  - The CLI zip stays. Its `INSTALL.txt` sends most people to AK820 Agent at
+    `https://downloads.jdlien.com/` and says not to use both (`074a66b`, on
+    Warren's branch, so it lands before the tag).
+  - The first-run screen, the firmware warning and Force for a stuck holder
+    follow the release (codex: none blocking).
+- **After the release:** the dongle's first frame at qualification
+  (`78c7576`) checked on black, on the first build with it there.
 
 ## Release day, in order
 
 1. Warren's branch lands on main.
 2. **Hutch: one version commit to 0.6.0**: `ak820-agent/Cargo.toml` and
    `Cargo.lock`, `ak820-agent/windows-app/Cargo.toml` and `Cargo.lock` (a
-   `cargo build` in each folder updates the lock), the Mac app's versions.
-   `scripts/release-windows.ps1` refuses when the agent's and the app's
-   versions differ.
-3. **Hutch:** `scripts/release-firmware.sh --prepare` (the firmware rows,
-   committed before the tag).
-4. **JD's go, then the tag** `v0.6.0`; CI builds the CLI zip as before.
-5. **Warren, on gremlin, from a clean checkout at the tag:**
+   `cargo build` in each folder updates the lock; the Mac app's
+   `CFBundleShortVersionString` and `CFBundleVersion`, 600, come from
+   Cargo's version at the app's build), and **`deps.lock` pinned to
+   `b4e2960b4f`**: `release-firmware.sh` refuses a firmware clone off the
+   pin, and the tag must carry it. `scripts/release-windows.ps1` refuses
+   when the agent's and the app's versions differ.
+3. **The shared firmware clone at `b4e2960b4f`** (Dandelion's, on
+   `music-setting` until then): `release-firmware.sh` reads
+   `qmk_firmware-ak820pro`, clean and at the pin.
+4. **Hutch:** `scripts/release-firmware.sh --prepare v0.6.0`, and commit
+   `ak820-agent/firmware-releases.json` (the firmware rows, before the tag).
+5. **JD's go, then the tag** `v0.6.0` on that commit, pushed; CI builds the
+   CLI zip as before.
+6. **Warren, on gremlin, from a clean checkout at the tag:**
    `pwsh scripts\release-windows.ps1 -FirstRelease -Upload` (Azure signing,
    the update manifest signed with JD's key, SFTP to
    `downloads.jdlien.com/ak820-agent/win/`, the installer before the index).
-6. **Hutch, any order after the tag:** `scripts/release-firmware.sh v0.6.0`
-   (the firmware upload), `scripts/release-macos.sh` (the notarized DMG), the
-   appcast committed, `--check-feed`, the release notes, `deps.lock` pinned to
-   `b4e2960b4f`.
+7. **Hutch, any order after the tag:** `scripts/release-firmware.sh v0.6.0`
+   (the firmware upload), `scripts/release-macos.sh v0.6.0` (the notarized
+   DMG and its feed item), `site/appcast.xml` committed and pushed, then
+   `--check-feed`; the release notes.
