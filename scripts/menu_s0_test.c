@@ -3803,7 +3803,10 @@ static int clock_rows_bad(int cursor, int saved) {
 /* The time moves on, at an RTC second's edge; the page settles, having read
  * the RTC once; the blits since, and their leftmost x. A time set before it
  * (sec 0, or a changed fk_time) is a jump, as a host's set. */
-static int ct_reads = 1;   /* the RTC reads a tick takes: 1, or 0 where nothing shown reads the time (12-07) */
+/* The RTC reads a tick takes: 1; or -1, not checked (12-07): where nothing
+ * the page shows reads the time, the settle runs no pass to read it in, though
+ * on the board menu_tick() reads once a second on the Music page all the same. */
+static int ct_reads = 1;
 static int clock_tick(int sec) {
     unsigned t = fk_time.hours * 3600u + fk_time.minutes * 60u + fk_time.seconds + (unsigned)sec;
     if (t >= 86400u) fk_time.day++;   /* the tests' days stay inside a month */
@@ -3815,8 +3818,8 @@ static int clock_tick(int sec) {
     mono_ops        = 0;
     mono_min_x      = 0xFFFFu;
     m_settle();
-    CHECK(fk_time_reads == ct_reads);
-    if (fk_time_reads != ct_reads) printf("  clock_tick: %d reads at %02u:%02u:%02u\n", fk_time_reads, fk_time.hours, fk_time.minutes, fk_time.seconds);
+    CHECK(ct_reads < 0 || fk_time_reads == ct_reads);
+    if (ct_reads >= 0 && fk_time_reads != ct_reads) printf("  clock_tick: %d reads at %02u:%02u:%02u\n", fk_time_reads, fk_time.hours, fk_time.minutes, fk_time.seconds);
     return mono_ops;
 }
 static void test_clock(void) {
@@ -5830,7 +5833,8 @@ static const uint8_t *bold_glyph(uint8_t code) {
  * on row 5's top pixel row (x 4-123); with a song (every value but Off) the
  * play icon, the dashboard's green triangle from the row's third pixel row
  * in cells 0-1 (Small's 10 wide, Large's 12), and from cell 2 the artist
- * (Small) or the title (Large), Small's title on row 6, in white; on the last
+ * (Small) or the title (Large: bold in Regular too, as the dashboard's
+ * title), Small's title on row 6, in white; on the last
  * row the band centred in the bold face's 15 cells, white, its glyph rows
  * 1-14 in Small's 14-row row. Black everywhere else, x 0-124. The test's own
  * drawing, not menu.c's. */
@@ -5857,7 +5861,8 @@ static int music_preview_bad(int v, const char *band) {
                         if (i < size && rr >= i / 2 && rr < size - i / 2) want = 0x07E0;
                     } else if (x >= 4 && x <= 123) {
                         int cell = (x - 4) / cw - at;
-                        if (cell >= 0 && cell < (int)strlen(t) && (ts_glyph((uint8_t)t[cell])[r] & (0x80 >> ((x - 4) % cw))))
+                        const uint8_t *g = cell >= 0 && cell < (int)strlen(t) ? (small ? ts_glyph : bold_glyph)((uint8_t)t[cell]) : NULL;
+                        if (g && (g[r] & (0x80 >> ((x - 4) % cw))))
                             want = MENU_WHITE;
                     }
                 }
@@ -5889,7 +5894,7 @@ static void music_face(uint8_t font, uint8_t face) {
     m_click();
     CHECK(sub5_screen() == SC_MUSIC && sub5_cursor() == 1 && title_bad(FONT_MONO_I_MUSIC "Music") == 0);
     CHECK(music_rows_bad(1, 0, "13:45") == 0 && music_preview_bad(PLAYBACK_MUSIC_ELAPSED, "2:34/3:45") == 0);
-    ct_reads = face != MT_SMALL ? 0 : 1;   /* Large on Elapsed: no sample, the band fixed, so no time read */
+    ct_reads = face != MT_SMALL ? -1 : 1;   /* Large on Elapsed: no sample, the band fixed: nothing drawn reads the time */
     /* Between the RTC's seconds nothing is read; a second without a new
      * minute repaints nothing (the cursor on Elapsed: the preview's band
      * fixed); a minute repaints Small's Music+clock sample, its right half
@@ -5963,7 +5968,14 @@ static void music_face(uint8_t font, uint8_t face) {
     CHECK(sub5_cursor() == 4 && music_preview_bad(PLAYBACK_MUSIC_OFF, "15:54:01") == 0);
     fk_time_ok = false;
     (void)clock_tick(0);
-    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "--:--:--") == 0);
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "00:00:00") == 0);   /* the dashboard's unset clock: midnight */
+    fk_clock = 1;
+    m_tick_settle();
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "12:00:00 AM") == 0);
+    fk_clock = 3;
+    m_tick_settle();
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "--- --, ----") == 0);   /* the date keeps its dashes */
+    fk_clock = 0;
     fk_time_ok = true;
     fk_tick++;
     m_tick_settle();
@@ -6049,6 +6061,7 @@ static void music_face(uint8_t font, uint8_t face) {
 static void test_music(void) {
     music_face(ENV_FONT_SMALL, MT_SMALL);
     music_face(ENV_FONT_LARGE, MT_LARGE);
+    music_face(ENV_FONT_REGULAR, MT_LARGE_R);   /* 12-07: the band and the title bold, the rest Regular */
     /* A profile saved with Music: its summary's clock is the byte's clock
      * alone (24h:ss, not 0x08 % 6's Off; codex, the plan's review, 3). */
     fw_reset();

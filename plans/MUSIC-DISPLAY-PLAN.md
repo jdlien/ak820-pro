@@ -16,7 +16,8 @@ a preview under its options, the dashboard's song and band as the value
 under the cursor would show them, the band's clock live in its own format;
 **Title only is renamed Music+clock** (`Clock` on the 10px top level,
 `Music+clock` from `Fn`+`M`); the 10px page drops its samples for the full
-names. Dev's flash margin falls to 1,668 B.
+names. Dev's flash margin falls to 1,524 B. Codex reviewed it
+(the review file's last sections).
 
 **Revision 3** (codex's reviews): Music takes nodes 11 and 12 and Shortcuts
 keeps 13; the host's restore strips Music's bits for an older firmware, as it
@@ -157,12 +158,14 @@ title and the band:
   12 h, `Dec 7`; nothing when the clock is Off): more doesn't fit beside the
   name. The preview's band is the clock as the dashboard shows it in its
   format (`13:45:01`, `1:45:01 PM`, `Dec 7, 2026`; empty when the clock is
-  Off), live, so Music+clock and Off read as the clock and not as a play
-  time.
+  Off; unset, the dashboard's midnight, `00:00:00` or `12:00:00 AM`, and
+  the date's dashes), live, so Music+clock and Off read as the clock and not
+  as a play time.
 - The preview's song is a fixed `Artist name` and `Song title` with the
   dashboard's green play triangle; Off leaves those lines empty. The band is
   in the bold face (Terminus Bold, its rows 1-14 in the 8px face's 14-row
-  row), set apart from the song as the dashboard's clock is.
+  row), set apart from the song as the dashboard's clock is; in 10px the
+  title is bold too, in the regular face as well, as the dashboard keeps it.
 - Selecting saves, as the Clock page does. The menu holds the whole panel,
   so the dashboard can't show through it: the preview draws its likeness.
 
@@ -430,10 +433,12 @@ What follows the topics:
     every clock format, unset, a set aliasing in 7 bits, About then Music
     within one RTC second; the preview (revision 4), drawn by the test's own
     reference: each value under the cursor and Back's the saved one's, the
-    band's clock every second and in every format, the clock Off and unset,
-    a set aliasing in 7 bits, `Fn`+`M` on Back; a profile with Music's bits
-    in its summary. The jump's band repaint and the band's tick in its
-    signature were each removed once to see the tests fail.
+    band's clock every second and in every format, the clock Off and unset
+    (the dashboard's midnight), a set aliasing in 7 bits, `Fn`+`M` on Back,
+    in Small, Large and Regular; a profile with Music's bits in its summary.
+    The jump's band repaint, the band's tick in its signature, the bold
+    title and the unset midnight were each removed once to see the tests
+    fail.
   - `scripts/profiles_host_test.py`: the restore's Music fallback (live, one
     slot, the last record; this firmware, one from before Music, one from
     before the Font setting).
@@ -442,11 +447,11 @@ What follows the topics:
     `gen_mono_font.py --check`.
 - **Builds:** dev and daily clean, `build.sh`'s checks. Against
   `066ba5e215`'s: the dev heap gap unchanged at 272 B (daily 1,784 B); the
-  image grows about 2.7 KB on dev and 2.3 KB on daily, the preview 1.2 KB of
+  image grows about 2.9 KB on dev and 2.5 KB on daily, the preview 1.3 KB of
   it (its signature 304 B, its text 204 B; `music_note()`,
   `music_note_sig()` and `clock_example()` kept out of line, 80 B). ⚠️ **The
-  dev image ends 1,668 B below the settings store** (0x3ED7C against
-  0x3F400; daily 28,072 B): the next dev-only feature may not fit, and
+  dev image ends 1,524 B below the settings store** (0x3EE0C against
+  0x3F400; daily 27,912 B): the next dev-only feature may not fit, and
   `build.sh` fails a build that reaches it.
 - **On a board, with a track playing** (CLAUDE.md's rule for display
   changes): black first, through Warren; white after G2, on JD's word.
