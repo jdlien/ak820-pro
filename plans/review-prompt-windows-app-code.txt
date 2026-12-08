@@ -1,0 +1,27 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+Review the code that implements plans/WINDOWS-INSTALLER-PLAN.md (revision 6, which you reviewed and verified four times; plans/review-codex-windows-installer-2026-12-07.md holds those rounds). The code is on branch warren/windows-app, commits 90a78e5, 48c8d1a and 0437582 (git show them for the diffs):
+
+- ak820-agent/src/platform/windows/identity.rs: final paths, the two roots, the user's SID, processes verified by token and image, the fail-closed process walk, command lines.
+- ak820-agent/src/platform/windows/clock_lock.rs: Global\ak820pro-clock-owner and the clock-entry checks.
+- ak820-agent/src/platform/windows/lifecycle.rs: the lifecycle mutex, the app task, switch_on (stage and verify, fence, stop, keep the old, replace, start and prove, roll back or RepairNeeded), switch_off, uninstall_cleanup, installed(), leftovers.
+- ak820-agent/src/platform/windows/daemon.rs, instance.rs, task.rs, cli.rs, mod.rs: the daemon's managed detection, per-generation stop event, clock lock, preflights and its own cleanup thread; the CLI's fences, ak820 clock under the lock, uninstall --app-leftovers, status.
+- ak820-agent/windows-app/ (a new crate): main.rs (Velopack's hooks, single instance, the weekly --update-check), app.rs (observation, On/Off/Repair on workers, the first launch's On, the refresh after an update), update.rs (the feed read directly with no redirect, the signed manifest, the package's checks, the kept proof, the handoff to Update.exe), manifest.rs, trust.rs (Authenticode), model.rs, ui.rs (Direct2D window), dialog.rs.
+- scripts/release-windows.ps1 (-Dev, a release, -NewUpdateKey).
+
+Deliberate deviations from the plan, each worth your judgment:
+(a) The CLI's install keeps its own audited procedure; the app's On is new code in lifecycle.rs. They share the fences and the lifecycle mutex, not one parameterised procedure (the plan's "one procedure, two policies").
+(b) Velopack 0.0.70 keeps its Manifest type private, so no custom UpdateSource can be written; the app reads releases.win.json, downloads and hands off to Update.exe itself, with UpdateManager unused.
+(c) The signature file is one file with a line per key ("ed25519 <pub> <sig>"), not one file per key.
+(d) The expected Authenticode subject is "FullSpec Systems" (what Blaze Viewer's Trusted Signing profile produces on this machine), and an unsigned app (a development install) accepts unsigned executables; the Ed25519 manifest is required either way.
+(e) The completion boundary for a Task Scheduler request landing after its caller died is not implemented (W1 hasn't measured it yet).
+
+Measured on gremlin, 12-07, with an unsigned -Dev package (0.5.1-dev.1, then dev.2): Setup.exe --silent installed it, the install hook registered the weekly update task, the only shortcut was the Start menu's; the window's On stayed refused because gremlin's CLI agent (\ak820pro\AK820Pro-agent) is registered; dev.1 found dev.2 on a local feed, authenticated it, kept the proof, Update.exe applied it and restarted the app, the update task survived; Update.exe --uninstall --silent ran the hook, which removed both tasks, and Velopack removed the root, the uninstall entry and the shortcut; the CLI agent kept running. The new daemon has not run on a keyboard yet: the next step is gremlin's migration (ak820 uninstall, then the app's On), which waits for this review.
+
+What I want:
+1. Correctness and safety findings, most severe first, each with file:line, a concrete failure scenario, and a fix. Above all: anything that could stop, kill or replace a process that isn't ours; leave the keyboard with no agent or two clock owners; lose JD's working CLI agent without a way back; run replacement code before it is authenticated; or let a refused or failed operation report success. Then the plan's contracts the code misses.
+2. The threading: COM apartments (task.rs initialises the MTA on its caller's thread; the UI thread is an STA), the lifecycle mutex taken and released on one thread, the window's state across modal dialogs.
+3. The release script: provenance, the signing inventory, the manifest's cumulative extension, the upload's order and its never-replace rule.
+4. A verdict: READY or NOT READY for gremlin's migration (the new daemon on JD's keyboard through the app's On), and separately for a first signed release.
+
+Be concrete. Don't restate the plan; cite the code.

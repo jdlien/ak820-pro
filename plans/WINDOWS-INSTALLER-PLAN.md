@@ -1,5 +1,28 @@
 # AK820 Agent for Windows: a signed installer and a window (2026-12-07)
 
+**Built, 12-07 evening (branch `warren/windows-app`), not yet on a
+keyboard.**
+- **The pieces:**
+  - the library's lifecycle (`identity.rs`, `clock_lock.rs`, `lifecycle.rs`,
+    and the daemon's and CLI's fences);
+  - the window app (`ak820-agent/windows-app/`);
+  - `scripts/release-windows.ps1`.
+- **Tested on gremlin:** an unsigned dev package installed, updated from a
+  local signed feed, and uninstalled cleanly
+  (`history/windows-app-first-install-20261207/`).
+- **Deviations, each put to codex** (`plans/review-prompt-windows-app-code.txt`):
+  - the CLI keeps its own install procedure; the app's On is new code
+    sharing the fences and the mutex;
+  - the app reads Velopack's feed itself (0.0.70's `Manifest` type is
+    private, so no custom source can be written);
+  - one signature file with a line per key;
+  - the signer is "FullSpec Systems", Blaze's Trusted Signing identity;
+  - the completion boundary waits on W1.
+- **Next:**
+  1. codex's review;
+  2. gremlin's migration;
+  3. W2, which needs O2 and JD's update key.
+
 **Status:** revision 6, the baseline for the spikes. Codex reviewed
 revision 1 and verified revisions 2 to 5, every finding taken
 ([`review-codex-windows-installer-2026-12-07.md`](review-codex-windows-installer-2026-12-07.md)).
