@@ -204,3 +204,24 @@ Seven tests passed from the existing binary. I traced launchd transitions in sou
 
 Checks: a clean build and 632 agent tests. Not re-verified by codex after
 these last fixes; a verify on the commit follows.
+
+## Verify 3
+
+Codex on commit `b48d75d`, the Verify 2 fixes. Verdict: NOT READY, with no
+must-fix.
+
+**Must-fix** — None.
+
+**Should-fix** — The rollback report names the running CLI but leaves its path unquoted. With the standard app bundle, pasting the command into zsh tries to run `/Applications/AK820`, so cleanup never starts. Shell-quote the executable path. [install.rs:300](/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/macos/install.rs:300)
+
+**Note** — Source review confirmed that `bootout` retries failed confirmation queries until timeout, `retired_present` treats query errors as present, and `put_back` changes the plist only after a successful replacement. The module header accurately qualifies the between-sync shutdown. I verified the shell parsing without running any LaunchAgent transitions.
+
+**NOT READY**
+### Disposition
+
+- **Fixed.** The rollback report shell-quotes the CLI's path
+  (`sh_quoted`), with a test for the app bundle's path and for a quote
+  inside one. 633 agent tests.
+
+That closes the review: every finding is fixed or left with its reason
+above.

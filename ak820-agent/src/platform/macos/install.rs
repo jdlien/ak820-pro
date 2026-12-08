@@ -60,6 +60,12 @@ fn developer_id(path: &Path) -> Option<String> {
         .find_map(|l| l.strip_prefix("Authority=Developer ID Application: ").map(str::to_owned))
 }
 
+/// A path as one shell word, for a command a reader pastes: the app's own
+/// CLI lives under "AK820 Agent.app".
+fn sh_quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
@@ -297,7 +303,7 @@ pub fn install(flags: &[&str]) -> Result<(), String> {
                 }
             }
             if !still.is_empty() {
-                said.push(format!("{}; `{} uninstall` removes the retired agents", still.join(" and "), here.display()));
+                said.push(format!("{}; `{} uninstall` removes the retired agents", still.join(" and "), sh_quoted(&here)));
             } else if !previous {
                 said.push("the retired agents are stopped, so nothing shows now playing or syncs the clock until an install succeeds".into());
             }
@@ -458,6 +464,12 @@ pub fn status() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_path_is_one_shell_word() {
+        assert_eq!(sh_quoted(Path::new("/Applications/AK820 Agent.app/Contents/MacOS/ak820")), "'/Applications/AK820 Agent.app/Contents/MacOS/ak820'");
+        assert_eq!(sh_quoted(Path::new("/x/it's")), "'/x/it'\\''s'");
+    }
 
     #[test]
     fn quarantine_is_stripped_and_absence_is_fine() {
