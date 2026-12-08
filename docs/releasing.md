@@ -118,5 +118,8 @@ anything else is a change on the server:
 - **Hosting the DMGs on downloads.jdlien.com** instead of GitHub (a folder
   and a publisher for it).
 - **The upload account's keys**, disk space, DNS and TLS.
-- **Pruning the Windows feed's folder:** only files the index no longer
-  references, and only by hand.
+- **Pruning the Windows feed's folder:** don't. The signed manifest keeps
+  every published package, and a `.nupkg` missing from the index can still
+  be listed there (the index is rebuilt from gremlin's feed folder, the
+  manifest extended). If disk space ever forces it, JD decides, from the
+  manifest's list, not the index's.
