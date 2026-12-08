@@ -10,6 +10,7 @@
 //! macro writes live here, behind [`via_rw`], so a reader of `via.rs` can
 //! still trust what it says about itself.
 
+pub mod backup;
 pub mod keymap;
 pub mod lighting;
 pub mod profiles;
