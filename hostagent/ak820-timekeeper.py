@@ -301,16 +301,17 @@ def take_clock_lock():
 
 def main():
     log("timekeeper start")
-    if _WIN:
-        # Retired on Windows (JD, 12-08): the Rust agent replaced it in 2026-09,
-        # and AK820 Agent runs that agent now. Running this beside it would be a
-        # second clock writer, which silently corrupts both learners.
-        msg = ("ak820-timekeeper.py is retired on Windows: the clock belongs to AK820 Agent "
-               "(or `ak820 install --clock`). Not starting.")
-        log(msg)
-        print(msg, file=sys.stderr)
-        sys.exit(1)
-    _clock_lock = take_clock_lock()   # noqa: F841 -- held until exit
+    # Retired everywhere (JD, 12-08): the Rust agent replaced it in 2026-09 on
+    # both platforms, and AK820 Agent runs that agent now. Running this beside
+    # it would be a second clock writer, which silently corrupts both learners.
+    # The file stays as the clock's oracle (its logs replayed by
+    # timekeeper_replay.rs; the C oracle is scripts/clock_oracle.c).
+    msg = ("ak820-timekeeper.py is retired: the clock belongs to AK820 Agent "
+           "(or `ak820 install --clock`). Not starting.")
+    log(msg)
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+    _clock_lock = take_clock_lock()   # noqa: F841 -- held until exit (unreachable: kept as the oracle's record)
     last_loop = time.time()
     last_sync = 0.0
     interval = SYNC_INTERVAL
