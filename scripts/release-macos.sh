@@ -75,6 +75,11 @@ fi
 echo "==> preflight"
 CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' ak820-agent/Cargo.toml | head -1)"
 [ "$CARGO_VERSION" = "$VERSION" ] || die "Cargo.toml says $CARGO_VERSION, the tag $TAG"
+# The update window's notes: a short HTML page of the release's own, inline in
+# the feed item (Sparkle's window is small; the GitHub page in it was all
+# chrome). The GitHub release stays one click away, as the full notes.
+NOTES="$APPSRC/release-notes/$VERSION.html"
+[ -s "$NOTES" ] || die "no update notes at $NOTES (a short HTML page for Sparkle's window; see the last release's)"
 if [ "$ALLOW_DIRTY" = 0 ]; then
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "the tree isn't clean (--allow-dirty for a throwaway build)"
   [ "$(git describe --tags --exact-match HEAD 2>/dev/null)" = "$TAG" ] || die "HEAD isn't at $TAG"
@@ -126,9 +131,12 @@ echo "==> Sparkle's feed item"
 ATTRS="$("$SIGN_UPDATE" --account ak820-agent "$DMG")"   # sparkle:edSignature="..." length="..."
 case "$ATTRS" in *edSignature*) ;; *) die "sign_update gave no signature (is JD's ak820-agent key in the keychain?)";; esac
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
-python3 - "$ROOT/site/appcast.xml" "$TAG" "$VERSION" "$BUILD" "$MINFW" "$ATTRS" <<'PY'
+python3 - "$ROOT/site/appcast.xml" "$TAG" "$VERSION" "$BUILD" "$MINFW" "$ATTRS" "$NOTES" <<'PY'
 import os, re, sys, email.utils
-path, tag, version, build, minfw, attrs = sys.argv[1:7]
+path, tag, version, build, minfw, attrs, notes_path = sys.argv[1:8]
+notes = open(notes_path).read()
+if "]]>" in notes:
+    sys.exit(f"{notes_path} contains ']]>', which would end the feed's CDATA")
 url = f"https://github.com/jdlien/ak820-pro/releases/download/{tag}/AK820Agent-{version}.dmg"
 item = f"""    <item>
       <title>AK820 Agent {version}</title>
@@ -136,7 +144,9 @@ item = f"""    <item>
       <sparkle:version>{build}</sparkle:version>
       <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <sparkle:releaseNotesLink>https://github.com/jdlien/ak820-pro/releases/tag/{tag}</sparkle:releaseNotesLink>
+      <description><![CDATA[
+{notes}      ]]></description>
+      <sparkle:fullReleaseNotesLink>https://github.com/jdlien/ak820-pro/releases/tag/{tag}</sparkle:fullReleaseNotesLink>
       <ak820:minimumFirmware>{minfw}</ak820:minimumFirmware>
       <enclosure url="{url}" type="application/octet-stream" {attrs.strip()}/>
     </item>
