@@ -27,7 +27,23 @@ in-memory trace (the Music plan's third verify); rare, brief, self-repairing.
 Fix if it is ever seen: hold the release on a latched loss or a pending
 `gq_retry_clock`.
 
-## The clock over the 2.4G dongle (2026-12-07) -- planned, for the next release with the Mac app
+## The clock over the 2.4G dongle (2026-12-07) -- built (`plans/RADIO-CLOCK-PLAN.md`); revision 3, the minute frames and the fine trim, on white since 23:14 12-07 for G2's second run
+
+**Left open (codex, revision 3's fifth verify), for several keyboards on one
+host only.**
+- **The problem:** the agent's STEPPED confirmations are scoped to the radio's
+  acquisition and link session, not to the keyboard itself. If two keyboards'
+  dongles are swapped between two ticks and both opens succeed, an idle
+  keyboard can accept the old session at once. Then one plain frame can
+  close a window on the other keyboard that spans a host clock step: one
+  trim of about the step over the window (codex: 600 ms over 600 s moved
+  32,500 to 32,484), corrected by the fine rule within a few minutes.
+- **The fix:** bind the target to the dongle's own identity (macOS's registry
+  ID, Windows's device path, through the radio's `Wire`), or mark a frame
+  STEPPED whenever the device was reopened.
+- **Not built:** it needs both platforms' device code, and no one here runs
+  two keyboards on one host.
+
 
 Over the dongle the agent carries now playing but not the clock (left out on
 10-19, `RAWHID-24G-PLAN.md`: a clock GET reply fills the whole report, so a

@@ -210,7 +210,9 @@ pub struct ClockSched {
     /// board's window) or [`QUARANTINE`] passes (no window that long trims),
     /// not cleared by a refused or pending one (codex, the implementation's
     /// review, 5).
-    taint: Option<Instant>,
+    /// And the target it was for: only that target's confirmation clears it
+    /// (codex, revision 3's fifth verify); BT's target is always 0.
+    taint: Option<(Instant, u64)>,
     cadence: Cadence,
     /// When a STEPPED frame was last confirmed applied, and to which target
     /// ([`Cadence::one_step`]).
@@ -243,7 +245,7 @@ impl ClockSched {
     /// within the quarantine of a discontinuity no acknowledged USB set has
     /// followed, or before any observation.
     pub fn host_stepped(&self, now: Instant) -> bool {
-        if self.taint.is_some_and(|t| now < t + QUARANTINE) {
+        if self.taint.is_some_and(|(t, _)| now < t + QUARANTINE) {
             return true;
         }
         match self.stepped_at {
@@ -295,14 +297,16 @@ impl ClockSched {
 
     /// Frames carry STEPPED from `at` (see `taint`).
     pub fn taint_next(&mut self, at: Instant) {
-        self.taint = Some(at);
+        self.taint = Some((at, self.target));
     }
 
     /// A frame the board confirmed it applied: one that carried STEPPED
     /// restarted the board's trim window, so the taint has done its work.
     pub fn applied(&mut self, carried_stepped: bool) {
         if carried_stepped {
-            self.taint = None;
+            if self.taint.is_some_and(|(_, t)| t == self.target) {
+                self.taint = None;
+            }
             self.stepped_applied = self.last_sent.map(|a| (a, self.target));
         }
     }
@@ -583,6 +587,18 @@ mod tests {
             c.reacquired(t0 + s(200), None);
             assert!(c.host_stepped(t0 + s(200)));
             if one_step {
+                // A taint for target 3 outlives target 4's confirmation and
+                // ends at its own (codex, revision 3's fifth verify).
+                c.set_target(3);
+                c.taint_next(t0 + s(200));
+                c.set_target(4);
+                c.sent(t0 + s(201));
+                c.applied(true);
+                assert!(c.host_stepped(t0 + s(202)), "another keyboard's confirmation");
+                c.set_target(3);
+                c.sent(t0 + s(203));
+                c.applied(true);
+                assert!(!c.host_stepped(t0 + s(204)));
                 // Confirmed on target 1; another target (a swapped dongle's
                 // new session) marks again, and a USB set doesn't end it.
                 c.set_target(1);

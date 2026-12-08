@@ -381,3 +381,58 @@ then the dispositions.
   offsets after the run, exempting a pair only when the plan's rule holds
   (past 50 ms, the other sign, at least half the size). The period must not
   move across an exempt pair, and each ramp run has at least one such pair.
+
+---
+
+# Codex's fifth verify (main 59dedda, firmware db2499171c)
+
+The firmware's fixes passed: the negation-free rate at INT32_MIN and
+INT32_MAX under UBSan, and every harness. Its findings are in the agent, and
+only for several keyboards on one host. Verdict: **NOT READY**. Its text
+follows, then the dispositions. White was flashed with db2499171c on JD's
+advance go before this verify returned: none of its findings is in the
+firmware.
+
+---
+
+The fourth verify’s target-scoping blocker remains at `59dedda` and `db2499171c`. The signed-rate fix and the negative-receipt due-time assertion passed.
+
+### Must-fix
+
+1. **A dongle swap can preserve the old keyboard’s `STEPPED` acknowledgement.** `clock_step` sets the target before building the frame, but both parts of that target are host counters. macOS can open a replacement dongle between ticks while `Radio` retains its qualified link and both counters. The disposition assumes keyboard B will answer `Stale`. At `db2499171c`, `bluetooth/raw81.c:170` checks sequence freshness only for a live session, and `bluetooth/ch582f_ajazz.c:909` sets its lifetime to one second. An idle B can accept the first request immediately. I verified the consequence through the pinned RTC setter. With B’s coarse window open for 600 s and a +600 ms host step, a plain frame moved its divider from **32,500 to 32,484**. A marked frame kept it at **32,500**. Bind the acknowledgement to observed device identity, or require a marked frame when continuity is uncertain. Add a swap test in which both opens succeed. [radio.rs:608](/Users/jdlien/code/ak820-pro/ak820-agent/src/radio.rs:608) · [radio.rs:750](/Users/jdlien/code/ak820-pro/ak820-agent/src/radio.rs:750) · [macOS device.rs:387](/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/macos/device.rs:387) · [receiver idle test:341](/Users/jdlien/code/ak820-pro/scripts/raw81_test.py:341)
+
+2. **A different keyboard can also clear the guard after a late or unanswered write.** `taint_next` saves only a timestamp, and any confirmed marked frame clears it. Even with correctly distinguished targets, B can receive a late write, A can acknowledge the marked retry, and B can then receive a plain frame while its affected trim window is still open. This path applies once the host-step quarantine has expired. The guard needs to survive until the affected keyboard confirms a marked frame or its window expires. [clock.rs:246](/Users/jdlien/code/ak820-pro/ak820-agent/src/lockchan/clock.rs:246) · [clock.rs:297](/Users/jdlien/code/ak820-pro/ak820-agent/src/lockchan/clock.rs:297) · [clock.rs:305](/Users/jdlien/code/ak820-pro/ak820-agent/src/lockchan/clock.rs:305)
+
+### Should-fix
+
+- **Align the simulation and G2 outlier rules.** The simulation now scores observed offsets and checks divider movement on both frames. Its magnitude test also imposes an upper bound of twice the first offset. For example, `−60/+125 ms` with zero trims qualifies under the written G2 rule but fails the simulation rule. The current ramp pairs were `−75/+65` and `−67/+73 ms`, with zero divider movement across either pair. [lockchan_media_test.c:108](/Users/jdlien/code/ak820-pro/scripts/lockchan_media_test.c:108) · [RADIO-CLOCK-PLAN.md:209](/Users/jdlien/code/ak820-pro/plans/RADIO-CLOCK-PLAN.md:209)
+- **Correct the G2 startup expectation.** `one_step` correctly ignores `usb_set`. Within 3,900 s of a discontinuity, the first radio frame for a target without a marked confirmation still carries `STEPPED`, even after the 735 s USB owner floor expires. The G2 instructions still predict plain frames from USB acknowledgements alone. [clock.rs:251](/Users/jdlien/code/ak820-pro/ak820-agent/src/lockchan/clock.rs:251) · [RADIO-CLOCK-PLAN.md:195](/Users/jdlien/code/ak820-pro/plans/RADIO-CLOCK-PLAN.md:195)
+
+### Note
+
+- At `db2499171c`, `rtc/rtc_payload.h:125` selects the smaller magnitude by signed comparison without negating either rate. Both `INT32_MIN` and `INT32_MAX` regressions passed with undefined-behavior trapping enabled. The negative-receipt test checks `due <= now` immediately after the second CRC refusal. [lockchan_media_test.c:685](/Users/jdlien/code/ak820-pro/scripts/lockchan_media_test.c:685) · [radio.rs:1289](/Users/jdlien/code/ak820-pro/ak820-agent/src/radio.rs:1289)
+- The media, RTC slew, RTC step-race, and PCF-sync harnesses passed from the pinned Git sources. All 103 selected Rust tests passed from the existing test binary. Hardware G2 was not run. No repository edits were made.
+
+**NOT READY**
+---
+
+## Dispositions of the fifth verify
+
+- **Must-fix 1 (a dongle swap keeps the old keyboard's acknowledgement):
+  deferred to `plans/BACKLOG.md`** ("The clock over the 2.4G dongle", left
+  open).
+  - It needs two keyboards' dongles swapped between two ticks on one host,
+    with both opens succeeding, and an idle board accepting the old session.
+  - The cost is one trim of about the host step over the window, which the
+    fine rule corrects within a few minutes.
+  - The fix (the dongle's device identity through `Wire`) touches both
+    platforms' device code, Warren's included. No one here runs two
+    keyboards on one host.
+- **Must-fix 2 (another keyboard's confirmation clearing a taint): taken.**
+  The taint keeps its target, and only that target's confirmed STEPPED frame
+  clears it. Tested.
+- **Should-fix (the simulation's and G2's outlier rules): taken.** The plan
+  says "within a factor of two", which is the simulation's rule.
+- **Should-fix (the G2 startup expectation): taken.** The plan says each new
+  radio session's first frame carries STEPPED until 3,900 s after the
+  agent's start, then plain.

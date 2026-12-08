@@ -207,14 +207,20 @@ gremlin's late frames):
     own line):
     - acquisition, up to the first full interval after the first trim;
     - delivery outliers: an offset past 50 ms answered on the next frame by
-      one of the other sign at least half its size, with the trim count
-      unmoved across both (the simulation asserts the period doesn't move).
+      one of the other sign within a factor of two of its size, with the trim
+      count unmoved across both (the simulation scores the same rule, and
+      asserts the period doesn't move);
       That's a late delivery the host can't see (gremlin's 71 ms reads about
       -67 then +65), counted apart. The Mac's G1 saw nothing past 11 ms;
     - steady minute frames;
     - the first frame after a hold;
     - the first after a wake;
     - any rate step.
+  - **The first frames:** the agent was started at the app's install
+    (23:14:10 12-07), its first observation a discontinuity. Until 3,900 s
+    after it, each new radio session's first frame carries STEPPED (a USB
+    set doesn't end a dongle's discontinuity, R3-4) and the next ones don't.
+    After that window, sessions start plain.
   - **Pass:**
     - steady frames within ±50 ms (the simulation's and codex's replay's
       worst warm-up is about 40);
