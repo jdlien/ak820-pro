@@ -12,4 +12,5 @@
 
 pub mod keymap;
 pub mod lighting;
+pub mod profiles;
 pub mod via_rw;
