@@ -3,17 +3,17 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
-## A Music setting: how the dashboard shows a song (2026-12-07) -- ON THE MAINLINE 12-07 (`45ffe4f400`), for v0.6.0; passed on black (`history/music-black-20261207/`)
+## A Music setting: how the dashboard shows a song (2026-12-07) -- ON THE MAINLINE 12-07 (`45ffe4f400`; `8e10d62e13` with the VIA keymap), for v0.6.0; passed on black (`history/music-black-20261207/`); on white since 23:14 12-07 in `clock-tracking` `db2499171c`
 
 Elapsed, Remaining, Music+clock or Off, on a Music row in Bootloader's place
 (Bootloader moves into Diagnostics), with `Fn`+`M` to cycle it:
 [`MUSIC-DISPLAY-PLAN.md`](MUSIC-DISPLAY-PLAN.md) (revision 4; the reviews and
 their dispositions in
 [`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md)).
-Owed: white (with the dongle clock's tracking fix, on JD's word), the
-same-pass stress with a track over an hour, v0.6.0's release notes (drafted in the plan's "Docs"), and the
-regenerated VIA keymap (`music-setting` `8e10d62e13`) onto the mainline. The
-10px icon is approved.
+Owed: the same-pass stress with a track over an hour, and v0.6.0's release
+notes (drafted in the plan's "Docs"; the release waits for `clock-tracking`
+on the mainline). `Fn`+`M` is bound on both boards and in the VIA keymap, and
+the 10px icon is approved.
 
 ## The deep sleep's wake can release over a failed band clear (2026-12-07) -- noted by codex, from before the Music setting; not fixed
 
