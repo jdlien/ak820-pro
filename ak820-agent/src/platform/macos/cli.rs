@@ -68,12 +68,15 @@ pub fn main() -> ExitCode {
             Ok(n) if (1..=200).contains(&n) => lockchan_anchor(n),
             _ => Err("lockchan anchor takes 1-200 frames".into()),
         },
+        ["firmware", "backup", dir, flags @ ..] => firmware_backup(dir, flags),
+        ["firmware", "restore", dir, flags @ ..] => firmware_restore(dir, flags),
+        ["firmware", "show", dir] => firmware_show(dir),
         ["radio", "anchor", n] => match n.parse::<u32>() {
             Ok(n) if (1..=500).contains(&n) => radio_anchor(n),
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup|restore DIR [--anyway] | firmware show DIR");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -767,4 +770,132 @@ fn lockchan_send(artist: &str, title: &str, repeat: u32) -> Result<(), String> {
         (_, true) => Err("the lights' restore is pending: the user's locks may be wrong on the board".into()),
         (other, false) => Err(format!("the frame did not go: {other:?}")),
     }
+}
+
+// ---- Firmware updates' backups (plans/FIRMWARE-UPDATE-PLAN.md, F1) --------
+
+/// Refuse beside a running agent: its traffic would interleave with a
+/// backup's or a restore's. `--anyway` for a deliberately paused one.
+fn no_agent_running(anyway: bool) -> Result<(), String> {
+    use super::launchd::{self, AGENT, APP_AGENT};
+    let mut running = Vec::new();
+    for label in [AGENT, APP_AGENT] {
+        match launchd::print_checked(label) {
+            Ok(Some(_)) => running.push(label),
+            Ok(None) => {}
+            Err(e) => return Err(format!("whether {label} is loaded: {e}")),
+        }
+    }
+    if running.is_empty() || anyway {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is loaded, and its traffic would interleave with this; switch it off first (or pause it and pass --anyway)",
+        running.join(" and ")
+    ))
+}
+
+fn firmware_flags(flags: &[&str]) -> Result<bool, String> {
+    let mut anyway = false;
+    for f in flags {
+        match *f {
+            "--anyway" => anyway = true,
+            other => return Err(format!("firmware: unknown flag {other}; the flag is --anyway")),
+        }
+    }
+    Ok(anyway)
+}
+
+fn local_stamp() -> String {
+    crate::logfile::stamp(&super::host::SystemHost)
+}
+
+fn firmware_backup(dir: &str, flags: &[&str]) -> Result<(), String> {
+    use crate::firmware::backup;
+    no_agent_running(firmware_flags(flags)?)?;
+    let locations = device::listed();
+    let [location] = locations.as_slice() else {
+        return Err(format!("exactly one keyboard on USB, please: found {}", locations.len()));
+    };
+    let dev = device::open_board().map_err(|e| e.to_string())?;
+    let p6 = dev.request(Channel::Health, crate::health::GET6, &[], REQUEST_TIMEOUT).map_err(|e| format!("page 6: {e}"))?;
+    let token = crate::health::Page6::decode(&p6.report).map_err(|e| e.to_string())?.build_token;
+    let set = backup::take(&dev, &local_stamp(), token, location)?;
+    backup::publish(std::path::Path::new(dir), &set)?;
+    println!("backed up build 0x{token:08x} at USB location {location} -> {dir}");
+    println!("  keymap: {} layers, {} bytes; knob mapped on {} layers", set.keymap.layers, set.keymap.keymap.len(), set.keymap.encoders.len());
+    println!("  lighting: {}", set.lighting);
+    println!("  profiles: {}", set.set.profiles);
+    Ok(())
+}
+
+fn firmware_restore(dir: &str, flags: &[&str]) -> Result<(), String> {
+    use crate::firmware::{backup, keymap, lighting, profiles};
+    no_agent_running(firmware_flags(flags)?)?;
+    let set = backup::read(std::path::Path::new(dir))?;
+    let dev = device::open_board().map_err(|e| e.to_string())?;
+    // flash.sh's order: the keymap, then the profiles and the live settings,
+    // then the lighting's own restore only where the live record is absent or
+    // its restore failed.
+    match keymap::restore(&dev, &set.keymap).map_err(|e| format!("the keymap: {e}"))? {
+        keymap::Restored::All { macro_bytes } => println!("keymap restored and read back ({macro_bytes} macro bytes)"),
+        keymap::Restored::MacrosSkipped { used, room } => {
+            println!("keymap restored and read back; WARNING: the macros use {used} bytes and this firmware holds {room}: not restored")
+        }
+    }
+    let mut notes = Vec::new();
+    let live_landed = match &set.profiles {
+        Some(p) => match profiles::restore(&dev, p, &mut notes) {
+            Ok(profiles::Restored::All) => {
+                println!("profiles and live settings restored and read back");
+                true
+            }
+            Ok(profiles::Restored::LiveOnly(why)) => {
+                println!("live settings restored; the profiles NOT ({why}): they stay in {dir}");
+                true
+            }
+            Err(profiles::ProfilesError::Unhandled) => false,
+            Err(e) => {
+                println!("the live settings' restore failed: {e}");
+                false
+            }
+        },
+        None => false,
+    };
+    for n in &notes {
+        println!("  note: {n}");
+    }
+    if !live_landed {
+        match lighting::restore(&dev, &set.lighting).map_err(|e| format!("the lighting: {e}"))? {
+            lighting::Restored::AlreadySo => println!("lighting already as backed up"),
+            lighting::Restored::Restored => println!("lighting restored and read back"),
+            lighting::Restored::Adjusted(got) => println!("lighting restored; the board reads back {got} (clamped or renumbered)"),
+        }
+    }
+    Ok(())
+}
+
+fn firmware_show(dir: &str) -> Result<(), String> {
+    let set = crate::firmware::backup::read(std::path::Path::new(dir))?;
+    println!("saved      : {}", set.set.saved);
+    println!("build      : {} at USB location {}", set.set.source_token, set.set.location);
+    println!("keymap     : {} layers, {} bytes, protocol 0x{:04X}", set.keymap.layers, set.keymap.keymap.len(), set.keymap.protocol);
+    for (l, row) in set.keymap.encoders.iter().enumerate() {
+        for (i, [ccw, cw]) in row.iter().enumerate() {
+            println!("  layer {l} knob {i}: ccw 0x{ccw:04X}, cw 0x{cw:04X}");
+        }
+    }
+    let used = set.keymap.macros.as_deref().map(|m| crate::firmware::keymap::macros_used(m).len()).unwrap_or(0);
+    println!("macros     : {used} bytes used");
+    println!("lighting   : {}", set.lighting);
+    match &set.profiles {
+        Some(p) => println!(
+            "profiles   : format {}, {} saved, the switch on {}",
+            p.format,
+            crate::firmware::profiles::held(&p.block),
+            p.switch.map(|s| s.name()).unwrap_or("an unknown side")
+        ),
+        None => println!("profiles   : {}", set.set.profiles),
+    }
+    Ok(())
 }
