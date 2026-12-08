@@ -173,6 +173,23 @@ pub fn validate(r: &Release, bundled: &str) -> Result<(), String> {
     if tokens.windows(2).any(|w| w[0] == w[1]) {
         return bad("a token twice in the history".into());
     }
+    // One row per release and flavour, one asset CRC per release, one build
+    // per flavour: nothing a row's order could decide (codex, F1's verify, M5).
+    for (i, a) in r.history.iter().enumerate() {
+        for b in &r.history[i + 1..] {
+            if a.tag == b.tag && a.flavor == b.flavor {
+                return bad(format!("two {} {} rows in the history", a.tag, a.flavor));
+            }
+            if a.tag == b.tag && !a.assets_crc.eq_ignore_ascii_case(&b.assets_crc) {
+                return bad(format!("two asset CRCs for {}", a.tag));
+            }
+        }
+    }
+    for (i, a) in r.builds.iter().enumerate() {
+        if r.builds[i + 1..].iter().any(|b| b.flavor == a.flavor) {
+            return bad(format!("two {} builds", a.flavor));
+        }
+    }
     for b in &r.builds {
         if !token_field(&b.token) || !hex_field(&b.sha256, 64) {
             return bad(format!("a build {b:?}"));
@@ -268,13 +285,15 @@ pub fn select<'a>(
 /// The staged image against the selected build: its length and SHA-256.
 /// The largest image: the chip's 256 KiB (the release images are exactly that).
 pub const MAX_IMAGE: usize = 256 * 1024;
+/// The smallest `sonixflasher` takes (`MIN_FIRMWARE`).
+pub const MIN_IMAGE: usize = 0x100;
 /// `sonixflasher`'s report: it pads (rewriting the file) to a multiple of it.
 pub const IMAGE_ALIGN: usize = 64;
 
 pub fn check_image(image: &[u8], build: &Build) -> Result<(), String> {
-    if image.is_empty() || image.len() > MAX_IMAGE || !image.len().is_multiple_of(IMAGE_ALIGN) {
+    if image.len() < MIN_IMAGE || image.len() > MAX_IMAGE || !image.len().is_multiple_of(IMAGE_ALIGN) {
         return Err(format!(
-            "an image of {} bytes can't be this keyboard's (at most {MAX_IMAGE}, a multiple of {IMAGE_ALIGN})",
+            "an image of {} bytes can't be this keyboard's ({MIN_IMAGE} to {MAX_IMAGE}, a multiple of {IMAGE_ALIGN})",
             image.len()
         ));
     }
@@ -449,6 +468,14 @@ pub mod tests {
         assert!(validate(&parse(&feed.replace("0x77777777", "0x11111111")), BUNDLED).is_err());
         assert!(validate(&parse(&feed.replace(r#""tag": "v0.1.0""#, r#""tag": "v0.1""#)), BUNDLED).is_err());
         assert!(validate(&parse(&feed.replacen(r#""token": "0x11111111", "length""#, r#""token": "0x22222222", "length""#, 1)), BUNDLED).is_err());
+        // A second row for one release and flavour; another CRC for a release; a second daily build.
+        let twice = feed.replace(r#"{"tag": "v0.7.0", "flavor": "daily", "token": "0x77777777""#, r#"{"tag": "v0.6.1", "flavor": "daily", "token": "0x77777777""#);
+        assert!(validate(&parse(&twice), BUNDLED).unwrap_err().contains("two v0.6.1 daily rows"));
+        let crc = feed.replace(r#""tag": "v0.6.0", "flavor": "fpb", "token": "0x3f74b1d3", "assets_crc": "5c829f45""#, r#""tag": "v0.6.0", "flavor": "fpb", "token": "0x3f74b1d3", "assets_crc": "0badf00d""#);
+        assert_ne!(crc, feed);
+        assert!(validate(&parse(&crc), BUNDLED).unwrap_err().contains("two asset CRCs"));
+        let two = feed.replacen(r#""builds": [{"#, r#""builds": [{"flavor": "daily", "file": "y", "token": "0x77777777", "length": 64, "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "layers": 4, "macro_buffer": 18}, {"#, 1);
+        assert!(validate(&parse(&two), BUNDLED).unwrap_err().contains("two daily builds"));
     }
 
     #[test]
@@ -462,7 +489,7 @@ pub mod tests {
             layers: 4,
             macro_buffer: 18,
         };
-        for bad in [vec![], vec![1u8; 100], vec![1u8; MAX_IMAGE + 64]] {
+        for bad in [vec![], vec![1u8; 64], vec![1u8; 192], vec![1u8; 100], vec![1u8; MAX_IMAGE + 64]] {
             assert!(check_image(&bad, &build(&bad)).is_err(), "{} bytes, signed or not", bad.len());
         }
         let good = vec![1u8; MAX_IMAGE];

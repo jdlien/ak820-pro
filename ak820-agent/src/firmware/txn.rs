@@ -101,8 +101,15 @@ pub struct Txn {
 /// A request's ID, as a directory name: letters, digits and `-` only, so no
 /// request can name a path outside the root.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !RESERVED.contains(&id.to_ascii_lowercase().as_str())
 }
+
+/// Names beside the transactions under the root, never a request's ID: the
+/// app's request inbox (`firmware/requests/`).
+pub const RESERVED: [&str; 1] = ["requests"];
 
 #[derive(Debug)]
 pub enum Claim {
@@ -273,6 +280,9 @@ pub fn decide(dir: &Path, want: Decision) -> Result<Decision, String> {
             Ok(want)
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            // The winner may not have synced the link yet: make it durable
+            // before this side acts on it (codex, F1's verify, M3).
+            sync_dir(dir)?;
             decision(dir)?.ok_or_else(|| format!("{}: there and then gone", p.display()))
         }
         Err(e) => Err(io(&p, e)),
@@ -296,107 +306,152 @@ pub fn try_lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
     }
 }
 
+/// What a transaction directory holds, judged against its evidence.
+#[derive(Debug)]
+pub enum State {
+    /// Finished, and nothing on disk says otherwise.
+    Finished,
+    /// Claimed and never journaled, nothing else in it: already marked, or
+    /// not yet (an agent mid-claim, or one that died there).
+    Unjournaled { marked: bool },
+    /// Before the decision to flash, no `authorize` standing: nothing erased.
+    BeforeDecision(Txn),
+    /// `authorize` stands and the flasher hasn't started (the journal isn't
+    /// at `flashing`, and no attempt directory exists).
+    AuthorizedNotStarted(Txn),
+    /// At or past `flashing`: F2's reconciliation by the writer's evidence.
+    Open(Txn),
+    /// Held, unreadable, or contradicted by what's on disk: blocks every new
+    /// update until the owner settles it.
+    Blocked(String),
+}
+
+fn attempts_on_disk(dir: &Path) -> Result<usize, String> {
+    Ok(fs::read_dir(dir)
+        .map_err(|e| io(dir, e))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("attempt-")))
+        .count())
+}
+
+/// Judge `dir` by its journal and its evidence: the decision file and the
+/// attempt directories. Every combination the agent can't have written in
+/// order is a contradiction, and blocks.
+pub fn classify(dir: &Path) -> Result<State, String> {
+    let j = match journal_state(dir)? {
+        JournalState::Missing => {
+            // A claim writes its journal before anything else: anything
+            // beside the marker means the journal was lost, not never written.
+            let others: Vec<String> = fs::read_dir(dir)
+                .map_err(|e| io(dir, e))?
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != RECOVERED)
+                .collect();
+            if !others.is_empty() {
+                return Ok(State::Blocked(format!("no journal, and evidence beside it: {}", others.join(", "))));
+            }
+            return Ok(State::Unjournaled { marked: dir.join(RECOVERED).exists() });
+        }
+        JournalState::Unreadable(why) => return Ok(State::Blocked(why)),
+        JournalState::Read(j) => *j,
+    };
+    let decided = match decision(dir) {
+        Ok(d) => d,
+        Err(why) => return Ok(State::Blocked(why)),
+    };
+    let attempts = attempts_on_disk(dir)?;
+    let contradiction = |what: &str| Ok(State::Blocked(format!("{what} (the journal says {:?})", j.phase)));
+    match &j.phase {
+        Phase::Held { why } => Ok(State::Blocked(why.clone())),
+        Phase::Done => Ok(State::Finished),
+        Phase::Cancelled if decided == Some(Decision::Authorize) => contradiction("cancelled, and the erase was decided"),
+        Phase::Cancelled | Phase::Failed { .. } if attempts > 0 => contradiction("finished, and a flasher attempt exists"),
+        Phase::Cancelled | Phase::Failed { .. } => Ok(State::Finished),
+        p if p.before_authorized() && attempts > 0 => contradiction("an attempt before the decision"),
+        p if p.before_authorized() && decided == Some(Decision::Authorize) => Ok(State::AuthorizedNotStarted(Txn { dir: dir.to_path_buf(), journal: j })),
+        p if p.before_authorized() => Ok(State::BeforeDecision(Txn { dir: dir.to_path_buf(), journal: j })),
+        _ if decided != Some(Decision::Authorize) => contradiction("past the decision with no erase decided"),
+        Phase::Authorized if attempts > 0 => contradiction("an attempt before flashing was journaled"),
+        Phase::Authorized => Ok(State::AuthorizedNotStarted(Txn { dir: dir.to_path_buf(), journal: j })),
+        _ => Ok(State::Open(Txn { dir: dir.to_path_buf(), journal: j })),
+    }
+}
+
+fn transaction_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let entries = match fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io(root, e)),
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let dir = e.map_err(|e| io(root, e))?.path();
+        if let Some(id) = dir.file_name().and_then(|n| n.to_str()).filter(|n| valid_id(n)).map(String::from) {
+            if dir.is_dir() {
+                out.push((id, dir));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// What [`recover`] found.
 #[derive(Debug, Default)]
 pub struct Recovery {
-    /// Past the decision to flash, for F2's reconciliation by the writer's
+    /// At or past `flashing`, for F2's reconciliation by the writer's
     /// evidence.
     pub open: Vec<Txn>,
-    /// Held, or with a journal that can't be read: each blocks every new
-    /// update until the owner settles it.
+    /// Held, unreadable or contradicted: each blocks every new update until
+    /// the owner settles it.
     pub blocked: Vec<(PathBuf, String)>,
 }
 
-/// At the agent's start, every transaction under `root`:
-/// - claimed and never journaled: marked [`RECOVERED`] (nothing past the
-///   claim ran);
-/// - before the decision with no `authorize` standing: cancelled (nothing was
-///   erased);
-/// - `authorize` standing but the journal not yet at `flashing`: failed with
-///   nothing written, since the flasher starts only after `flashing` is
-///   synced;
-/// - `flashing` on: open, for F2;
-/// - held, or a journal that can't be read: blocked.
+/// At the agent's start, under the board lock, every transaction under
+/// `root` by [`classify`]: a bare unjournaled claim is marked (nothing past
+/// the claim ran); before the decision, cancelled (nothing was erased);
+/// authorize standing with no flasher started, failed with nothing written
+/// (the flasher starts only after `flashing` is synced and its attempt
+/// directory made); the rest returned, open or blocked.
 pub fn recover(root: &Path) -> Result<Recovery, String> {
     let mut found = Recovery::default();
-    let entries = match fs::read_dir(root) {
-        Ok(e) => e,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(found),
-        Err(e) => return Err(io(root, e)),
-    };
-    for e in entries {
-        let dir = e.map_err(|e| io(root, e))?.path();
-        if !dir.is_dir() || !dir.file_name().and_then(|n| n.to_str()).is_some_and(valid_id) {
-            continue;
-        }
-        let j = match journal_state(&dir)? {
-            JournalState::Missing => {
+    for (_, dir) in transaction_dirs(root)? {
+        match classify(&dir)? {
+            State::Finished | State::Unjournaled { marked: true } => {}
+            State::Unjournaled { marked: false } => {
                 fs::write(dir.join(RECOVERED), "claimed and never journaled; cancelled at the agent's start\n").map_err(|e| io(&dir, e))?;
                 sync_dir(&dir)?;
-                continue;
             }
-            JournalState::Unreadable(why) => {
-                found.blocked.push((dir, why));
-                continue;
-            }
-            JournalState::Read(j) => *j,
-        };
-        if j.phase.finished() {
-            continue;
-        }
-        if let Phase::Held { why } = &j.phase {
-            found.blocked.push((dir.clone(), why.clone()));
-            continue;
-        }
-        let decided = match decision(&dir) {
-            Ok(d) => d,
-            Err(why) => {
-                found.blocked.push((dir, why));
-                continue;
-            }
-        };
-        let mut t = Txn { dir, journal: j };
-        let before_flashing = t.journal.phase.before_authorized() || t.journal.phase == Phase::Authorized;
-        match (before_flashing, decided) {
-            (true, Some(Decision::Authorize)) => {
-                t.journal.notes.push("the agent stopped after deciding to flash and before starting the flasher: nothing was written; the keyboard may be waiting in update mode".into());
-                t.fail("authorized", "the agent stopped before the flasher started")?;
-            }
-            (true, _) => {
+            State::BeforeDecision(mut t) => {
                 t.journal.notes.push("cancelled at the agent's restart, before anything was erased".into());
                 t.set(Phase::Cancelled)?;
             }
-            (false, _) => found.open.push(t),
+            State::AuthorizedNotStarted(mut t) => {
+                t.journal.notes.push("the agent stopped after deciding to flash and before starting the flasher: nothing was written; the keyboard may be waiting in update mode".into());
+                t.fail("authorized", "the agent stopped before the flasher started")?;
+            }
+            State::Open(t) => found.open.push(t),
+            State::Blocked(why) => found.blocked.push((dir, why)),
         }
     }
     Ok(found)
 }
 
-/// Every transaction under `root` that blocks a new update: unfinished (open,
-/// held) or unreadable. A request's own ID is answered from its record
-/// before this is asked.
+/// Every transaction under `root` that blocks a new update: anything but
+/// finished, or a claim marked as never journaled. A request's own ID is
+/// answered from its record before this is asked.
 pub fn blockers(root: &Path) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
-    let entries = match fs::read_dir(root) {
-        Ok(e) => e,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
-        Err(e) => return Err(io(root, e)),
-    };
-    for e in entries {
-        let dir = e.map_err(|e| io(root, e))?.path();
-        let Some(id) = dir.file_name().and_then(|n| n.to_str()).filter(|n| valid_id(n)).map(String::from) else { continue };
-        if !dir.is_dir() {
-            continue;
-        }
-        match journal_state(&dir)? {
-            JournalState::Read(j) if j.phase.finished() => {}
-            JournalState::Read(j) => out.push((id, format!("{:?}", j.phase))),
-            JournalState::Missing if dir.join(RECOVERED).exists() => {}
-            JournalState::Missing => out.push((id, "claimed, no journal yet".into())),
-            JournalState::Unreadable(why) => out.push((id, why)),
-        }
+    for (id, dir) in transaction_dirs(root)? {
+        let why = match classify(&dir)? {
+            State::Finished | State::Unjournaled { marked: true } => continue,
+            State::Unjournaled { marked: false } => "claimed, no journal yet".to_string(),
+            State::BeforeDecision(t) | State::AuthorizedNotStarted(t) | State::Open(t) => format!("{:?}", t.journal.phase),
+            State::Blocked(why) => why,
+        };
+        out.push((id, why));
     }
-    out.sort();
     Ok(out)
 }
 
@@ -488,6 +543,48 @@ pub mod tests {
     }
 
     #[test]
+    fn evidence_the_journal_contradicts_blocks_and_is_never_cleared() {
+        let root = scratch("evidence");
+        let mk = |id: &str, phase: Option<Phase>| {
+            let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            if let Some(p) = phase {
+                t.set(p).unwrap();
+            }
+            t.dir
+        };
+        // No journal, and a decision or an attempt beside it.
+        let d = mk("e1", None);
+        decide(&d, Decision::Authorize).unwrap();
+        fs::remove_file(d.join("journal.json")).unwrap();
+        let d = mk("e2", None);
+        fs::create_dir(d.join("attempt-1")).unwrap();
+        fs::write(d.join("attempt-1/writer.json"), "{}").unwrap();
+        fs::remove_file(d.join("journal.json")).unwrap();
+        // Finished, against the evidence.
+        let d = mk("e3", Some(Phase::Cancelled));
+        decide(&d, Decision::Authorize).unwrap();
+        let d = mk("e4", Some(Phase::Failed { at: "x".into(), why: "y".into() }));
+        fs::create_dir(d.join("attempt-1")).unwrap();
+        // Past the decision with none, or Cancel, standing.
+        mk("e5", Some(Phase::Authorized));
+        let d = mk("e6", Some(Phase::Flashing));
+        decide(&d, Decision::Cancel).unwrap();
+        // The app's inbox beside the transactions is none of them.
+        fs::create_dir_all(root.join("requests")).unwrap();
+        assert!(!valid_id("requests"));
+
+        let found = recover(&root).unwrap();
+        assert!(found.open.is_empty());
+        let mut blocked: Vec<_> = found.blocked.iter().map(|b| b.0.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        blocked.sort();
+        assert_eq!(blocked, ["e1", "e2", "e3", "e4", "e5", "e6"]);
+        assert!(!root.join("e1/recovered").exists() && !root.join("e2/recovered").exists(), "never marked as a bare claim");
+        assert!(!root.join("requests/recovered").exists());
+        assert_eq!(blockers(&root).unwrap().len(), 6, "and each still blocks");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_board_lock_is_exclusive() {
         let root = scratch("lock");
         let p = root.join("board.lock");
@@ -509,6 +606,11 @@ pub mod tests {
             ("p4", Phase::Done),
         ] {
             let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            if phase == Phase::Flashing {
+                // As the agent writes it: the decision, then the attempt.
+                decide(&t.dir, Decision::Authorize).unwrap();
+                fs::create_dir(t.dir.join("attempt-1")).unwrap();
+            }
             t.set(phase).unwrap();
         }
         fs::create_dir(root.join("p5")).unwrap(); // claimed, never journaled

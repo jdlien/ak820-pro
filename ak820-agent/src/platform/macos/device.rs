@@ -308,6 +308,9 @@ static RADIO: Mutex<Option<Arc<Board>>> = Mutex::new(None);
 /// An open board, for one interaction. Closes on drop.
 pub struct Device {
     board: Arc<Board>,
+    /// The USB location of the board this handle was opened on (decimal
+    /// `locationID`, as [`listed`] spells it).
+    location: Option<i64>,
     outstanding: Outstanding,
     /// A write completed in this interaction, and a report was read: what
     /// [`Deafness`] counts.
@@ -345,6 +348,12 @@ pub fn listed() -> Vec<String> {
 
 /// Find the board, decide from properties, and open it for one interaction.
 pub fn open_board() -> Result<Device, Error> {
+    if super::radio_lock::board_held_elsewhere() {
+        return Err(Error::Open {
+            path: "the keyboard".into(),
+            source: OsError::new(0, "an update, backup or restore holds the keyboard (the board lock)"),
+        });
+    }
     let all = discovery::list().map_err(Error::Discovery)?;
     let choice = discovery::choose(&all.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
     open_chosen(&BOARD, &BOARD_BUDGET, all, choice)
@@ -406,7 +415,7 @@ fn open_chosen(
     }
     // Reports that arrived while closed belong to nobody.
     board.shared().inbox.lock().unwrap_or_else(|e| e.into_inner()).reports.clear();
-    Ok(Device { board, outstanding: Outstanding::new(), wrote: false.into(), heard: false.into() })
+    Ok(Device { board, location: chosen.location_id, outstanding: Outstanding::new(), wrote: false.into(), heard: false.into() })
 }
 
 impl Drop for Device {
@@ -440,6 +449,12 @@ impl Drop for Device {
                 );
             }
         }
+    }
+}
+
+impl crate::firmware::pipeline::Board for Device {
+    fn location(&self) -> Result<String, String> {
+        self.location.map(|l| l.to_string()).ok_or_else(|| "the keyboard's USB location isn't reported".to_string())
     }
 }
 

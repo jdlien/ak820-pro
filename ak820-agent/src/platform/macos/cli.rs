@@ -815,20 +815,31 @@ fn firmware_flags(flags: &[&str], restore: bool) -> Result<(bool, bool), String>
 
 /// The board lock, held for the command's life: an update in progress, or
 /// another backup or restore, refuses this one.
-fn board_lock() -> Result<super::radio_lock::RadioLock, String> {
-    super::radio_lock::try_take_board()?
-        .ok_or_else(|| "another update, backup or restore holds the keyboard: wait for it to finish".to_string())
+fn board_lock() -> Result<super::radio_lock::BoardLock, String> {
+    let lock = super::radio_lock::try_take_board()?
+        .ok_or_else(|| "another update, backup or restore holds the keyboard: wait for it to finish".to_string())?;
+    // An update that stopped unfinished, held or unreadable owns the board
+    // even with nobody holding the lock.
+    let root = super::daemon::state_dir().join("firmware");
+    let blockers = crate::firmware::txn::blockers(&root)?;
+    if let Some((id, why)) = blockers.first() {
+        return Err(format!("the firmware update {id} in {} is unfinished ({why}): settle it in AK820 Agent first", root.display()));
+    }
+    Ok(lock)
 }
 
-/// The one keyboard on USB: its location, its handle, its build token.
+/// The one keyboard on USB: its handle, the location that handle was opened
+/// at, and its build token, all from the same handle.
 fn the_keyboard() -> Result<(String, device::Device, u32), String> {
-    let locations = device::listed();
-    let [location] = locations.as_slice() else {
-        return Err(format!("exactly one keyboard on USB, please: found {}", locations.len()));
-    };
+    use crate::firmware::pipeline::Board;
+    let n = device::listed().len();
+    if n != 1 {
+        return Err(format!("exactly one keyboard on USB, please: found {n}"));
+    }
     let dev = device::open_board().map_err(|e| e.to_string())?;
+    let location = dev.location()?;
     let token = crate::firmware::pipeline::read_token(&dev)?;
-    Ok((location.clone(), dev, token))
+    Ok((location, dev, token))
 }
 
 fn local_stamp() -> String {
@@ -856,7 +867,7 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<(), String> {
     let set = backup::read(std::path::Path::new(dir))?;
     let _lock = board_lock()?;
     let (location, dev, token) = the_keyboard()?;
-    let imported = set.set.location.contains("imported");
+    let imported = set.set.location == crate::firmware::backup::IMPORTED;
     if location != set.set.location && !imported && !any_port {
         return Err(format!(
             "the set was taken at USB location {}, and the keyboard is at {location}: --any-port if it is the same keyboard on another port",
@@ -872,7 +883,10 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<(), String> {
         tries += 1;
         match keymap::restore(&dev, &set.keymap) {
             Ok(r) => break r,
-            Err(keymap::KeymapError::Hid(e)) if tries < 3 => println!("the keymap's restore: {e}; again"),
+            Err(e @ (keymap::KeymapError::Hid(_) | keymap::KeymapError::ReadBack(_))) if tries < 3 => {
+                println!("the keymap's restore: {e}; again in a second");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
             Err(e) => return Err(format!("the keymap: {e}")),
         }
     };
@@ -895,9 +909,18 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<(), String> {
                 unfinished = Some(format!("the profiles weren't restored ({why}); they stay in {dir}: run this restore again"));
                 true
             }
-            Err(profiles::ProfilesError::Unhandled) => false,
+            Ok(profiles::Restored::Uncertain(why)) => {
+                println!("the live settings' restore lost its reply: {why}");
+                unfinished = Some(format!("the live settings may or may not have landed ({why}): run this restore again"));
+                true // nothing more written: not the lighting either
+            }
+            Err(profiles::ProfilesError::Unhandled) => {
+                unfinished = Some(format!("this firmware has no settings profiles: the profiles stay in {dir}"));
+                false
+            }
             Err(e) => {
                 println!("the live settings' restore failed: {e}");
+                unfinished = Some(format!("the profiles and live settings weren't restored ({e}); they stay in {dir}: run this restore again"));
                 false
             }
         },

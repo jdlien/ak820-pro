@@ -85,8 +85,10 @@ pub trait Hardware {
     fn devices(&self) -> Result<(usize, usize), String>;
     /// The board's supply, read fresh.
     fn power(&self) -> Power;
-    /// Wait for the bootloader, reading the power each minute while the board
-    /// is still in QMK.
+    /// Wait for the bootloader until `deadline`, reading the power each minute
+    /// while the board is still in QMK, and immediately before any jump this
+    /// side makes itself (a dev build's): `power_age` is the age of the last
+    /// reading taken in QMK when the bootloader appeared.
     fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String>;
     /// Start the flasher (its own process): the attempt's directory for its
     /// evidence, the location, the verified image, its length and SHA-256.
@@ -157,8 +159,21 @@ pub fn run(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs) -
     run_keyed(board, hw, req, inp, &feed::UPDATE_KEY)
 }
 
+/// The board lock, tried a few times: the daemon's board opens check it by
+/// taking it for an instant.
+fn lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
+    for _ in 0..10 {
+        if let Some(l) = txn::try_lock_board(path)? {
+            return Ok(Some(l));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(None)
+}
+
 fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs, key: &[u8; 32]) -> Result<Run, String> {
-    let Some(lock) = txn::try_lock_board(inp.lock)? else { return ended(Outcome::Busy) };
+    // An ID that has run is answered from its record, lock or no lock: the
+    // update holding it may be this very ID's.
     if txn::valid_id(&req.id) && inp.root.join(&req.id).exists() {
         return match txn::claim(inp.root, req, inp.now_unix)? {
             Claim::Existing(j) => ended(Outcome::Recorded(Some(j.phase))),
@@ -166,6 +181,7 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
             Claim::New(_) => Err("a claim of an ID that exists".into()),
         };
     }
+    let Some(lock) = lock_board(inp.lock)? else { return ended(Outcome::Busy) };
     let blockers = txn::blockers(inp.root)?;
     if !blockers.is_empty() {
         return ended(Outcome::Blocked(blockers));
@@ -256,14 +272,17 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
             format!("the keymap has {} layers and {} keeps {}: it wouldn't restore", set.keymap.layers, release.tag, build.layers),
         );
     }
+    // Macros too big for the target stay in the backup, said before the
+    // owner starts (the plan's "What the owner keeps"): a note the window
+    // shows while it waits for update mode, where Cancel still erases nothing.
     let used = set.keymap.macros.as_deref().map(keymap::macros_used).unwrap_or(&[]);
     let room = build.macro_buffer.saturating_sub(1);
     if used.len() > room && used.iter().any(|&b| b != 0) {
-        return stop(
-            &mut t,
-            "backed-up",
-            format!("the macros use {} bytes and {} keeps {room}: shorten them in VIA first", used.len(), release.tag),
-        );
+        t.journal.notes.push(format!(
+            "the macros use {} bytes and {} keeps {room}: they stay in the backup and won't be restored",
+            used.len(),
+            release.tag
+        ));
     }
     let dir = t.dir.join("backup");
     if let Err(e) = backup::publish(&dir, &set) {
@@ -278,6 +297,9 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
         Ok(s) => s,
         Err(e) => return stop(&mut t, "awaiting-bootloader", e),
     };
+    // Only a bootloader identified as this board's may later be sent
+    // --reboot-only; one elsewhere, or one of two, gets the manual cold exit.
+    let identified = seen.location == location && (seen.keyboards, seen.bootloaders) == (0, 1);
     let refuse = if seen.location != location {
         Some(format!("update mode appeared at USB location {}, not the keyboard's {location}", seen.location))
     } else if (seen.keyboards, seen.bootloaders) != (0, 1) {
@@ -293,7 +315,11 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
         None
     };
     if let Some(why) = refuse {
-        t.journal.notes.push("nothing was written; the keyboard is left in update mode for --reboot-only".into());
+        t.journal.notes.push(if identified {
+            "nothing was written; the keyboard is left in update mode, for --reboot-only".into()
+        } else {
+            "nothing was written; leave update mode by hand: the slider to the cable, unplug for 10 s".into()
+        });
         return stop(&mut t, "awaiting-bootloader", why);
     }
 
@@ -446,8 +472,10 @@ mod tests {
         fn power(&self) -> Power {
             self.power
         }
-        fn await_bootloader(&self, location: &str, _: Instant) -> Result<BootloaderSeen, String> {
+        fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String> {
             assert_eq!(location, HERE, "waits at the keyboard's location");
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(left > Duration::from_secs(590) && left <= Duration::from_secs(600), "a ten-minute wait: {left:?}");
             if let Some(d) = &self.cancel_in {
                 txn::decide(d, Decision::Cancel).unwrap();
             }
@@ -556,7 +584,9 @@ mod tests {
         assert_eq!(set.keymap.keymap, *kb.km.keymap.borrow());
         assert_eq!(set.set.source_token, "0xd9f6c353", "the token read over the board's own handle");
 
-        // While the caller holds the lock: another ID is busy.
+        // While the caller holds the lock: the same ID gets its record,
+        // another ID is busy.
+        assert_eq!(rig.run(&kb, &hw, "u1").outcome, Outcome::Recorded(Some(Phase::Flashing)));
         let hw2 = Hw::good();
         assert_eq!(rig.run(&kb, &hw2, "u2").outcome, Outcome::Busy);
         // A Cancel after the decision learns the erase won.
@@ -612,10 +642,12 @@ mod tests {
         expect(refused("damaged", kb, Hw::good(), |_| {}), "damaged");
 
         // Eight profiles (a 0xA2 board's), into a firmware of seven.
-        let kb = Keyboard::new();
+        let kb = Keyboard {
+            prof: ProfilesBoard::new(Geometry { slots: 8, magic: profiles::MAGIC_V2, side: None, takes_side: false }),
+            ..Keyboard::new()
+        };
         {
             let mut b = kb.prof.block.borrow_mut();
-            b[0] = profiles::MAGIC_V2;
             for s in 0..8 {
                 let o = 2 + s * REC;
                 b[o] = 1;
@@ -634,12 +666,20 @@ mod tests {
             refused("layers", Keyboard::new(), Hw::good(), |r| r.refeed(|f| f.replace(r#""layers": 4"#, r#""layers": 5"#))),
             "layers",
         );
+    }
+
+    #[test]
+    fn macros_too_big_stay_in_the_backup_with_a_note_and_the_update_goes_on() {
+        let mut rig = Rig::new("macros");
+        rig.refeed(|f| f.replace(r#""macro_buffer": 18"#, r#""macro_buffer": 8"#));
         let kb = Keyboard::new();
         kb.km.macros.borrow_mut().iter_mut().take(17).for_each(|b| *b = b'x');
-        expect(
-            refused("macros", kb, Hw::good(), |r| r.refeed(|f| f.replace(r#""macro_buffer": 18"#, r#""macro_buffer": 8"#))),
-            "shorten them",
-        );
+        let hw = Hw::good();
+        assert!(matches!(rig.run(&kb, &hw, "m1").outcome, Outcome::HandedOff { .. }));
+        let j = txn::read_journal(&rig.txn("m1")).unwrap();
+        assert!(j.notes.iter().any(|n| n.contains("stay in the backup")), "{:?}", j.notes);
+        let set = backup::read(&rig.txn("m1").join("backup")).unwrap();
+        assert_eq!(set.keymap.macros.as_deref().map(|m| m[0]), Some(b'x'), "kept in the backup");
     }
 
     #[test]

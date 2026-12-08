@@ -162,6 +162,9 @@ pub enum ProfilesError {
     Unhandled,
     /// Anything the board refused, or a backup that can't be restored here.
     Refused(String),
+    /// A request went out and no reply came: whether the board acted on it
+    /// can't be known.
+    NoReply(String),
 }
 
 impl fmt::Display for ProfilesError {
@@ -169,7 +172,7 @@ impl fmt::Display for ProfilesError {
         match self {
             ProfilesError::Hid(e) => write!(f, "{e}"),
             ProfilesError::Unhandled => write!(f, "this firmware has no HC_PROFILES (before P5a)"),
-            ProfilesError::Refused(s) => write!(f, "{s}"),
+            ProfilesError::Refused(s) | ProfilesError::NoReply(s) => write!(f, "{s}"),
         }
     }
 }
@@ -246,7 +249,7 @@ pub fn xfer(wire: &impl Wire, sub: u8, body: &[u8], echo: &[usize]) -> Result<[u
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(refused(format!(
+            return Err(ProfilesError::NoReply(format!(
                 "no reply to HC_PROFILES sub {sub} in 3 s: is something else holding the board?"
             )));
         }
@@ -660,7 +663,18 @@ pub fn snapshot(wire: &impl Wire) -> Result<Profiles, ProfilesError> {
         }
     }
     let g = before.map(|(g, _)| g).unwrap_or(Geometry::new(4, MAGIC_V1));
-    let block = read_block(wire, &g)?;
+    // "Unhandled" at the first page means no profiles only if the geometry
+    // probe was unhandled too (codex, F1's verify, M8).
+    let block = read_block(wire, &g).map_err(|e| match e {
+        ProfilesError::Unhandled if before.is_some() => refused("the board answered the profiles' geometry and not their pages"),
+        e => e,
+    })?;
+    if block[0] != 0 && block[0] != g.magic {
+        return Err(refused(format!(
+            "the board's profile block has header 0x{:02X} and its geometry says 0x{:02X}: not backing up a block that can't be read right",
+            block[0], g.magic
+        )));
+    }
     let contradiction = |e: ProfilesError| match e {
         ProfilesError::Unhandled => refused("the board answered the profiles' pages and not the rest"),
         e => e,
@@ -688,6 +702,10 @@ pub enum Restored {
     /// keeps them for a restore again, and the caller must not write the
     /// lighting over the live settings that landed.
     LiveOnly(String),
+    /// The live settings' apply or flush went out and its reply didn't come
+    /// back: they may have landed. Nothing more is written (the lighting
+    /// least of all); restore again.
+    Uncertain(String),
 }
 
 /// The restore, in the order of the 10-31 audit's review: the pages, the
@@ -715,7 +733,13 @@ pub fn restore(wire: &impl Wire, b: &Profiles, notes: &mut Vec<String>) -> Resul
         Some(w) => Some(write_pages(wire, w, &g)?),
         None => None,
     };
-    let (st, sent) = apply_live(wire, &b.live, notes)?;
+    let (st, sent) = match apply_live(wire, &b.live, notes) {
+        Ok(x) => x,
+        Err(e @ (ProfilesError::Hid(_) | ProfilesError::NoReply(_))) => {
+            return Ok(Restored::Uncertain(format!("{e} (the live settings may have landed; restore again)")))
+        }
+        Err(e) => return Err(e),
+    };
     // From here the live settings have landed: whatever fails after is the
     // profiles' (codex, F1's review, 7).
     let rest = || -> Result<(), ProfilesError> {
@@ -915,6 +939,8 @@ pub mod board {
         failed: Cell<bool>,
         /// A sub this board answers "unhandled", as if its firmware lacked it.
         pub unhandled_sub: Cell<Option<u8>>,
+        /// A sub this board acts on and never answers (a lost reply).
+        pub unanswered_sub: Cell<Option<u8>>,
         queue: RefCell<VecDeque<Vec<u8>>>,
     }
 
@@ -940,6 +966,7 @@ pub mod board {
                 pending: Cell::new(0),
                 failed: Cell::new(false),
                 unhandled_sub: Cell::new(None),
+                unanswered_sub: Cell::new(None),
                 queue: RefCell::new(VecDeque::new()),
             }
         }
@@ -1049,7 +1076,9 @@ pub mod board {
         fn write_report(&self, data: &[u8], _: Duration) -> Result<Sent, HidError> {
             let mut out = vec![0u8];
             out.extend(self.answer(&data[1..]));
-            self.queue.borrow_mut().push_back(out);
+            if self.unanswered_sub.get() != Some(data[4]) {
+                self.queue.borrow_mut().push_back(out);
+            }
             Ok(Sent::Yes)
         }
         fn read_report(&self, _: Duration) -> Result<Option<Vec<u8>>, HidError> {
@@ -1187,6 +1216,19 @@ mod restore_tests {
     }
 
     #[test]
+    fn a_lost_reply_to_the_apply_is_uncertain_not_a_failure() {
+        let backup = backup_from(&with_profiles(v4(), 0x02));
+        let dst = Board::new(v4());
+        dst.unanswered_sub.set(Some(5));
+        let mut notes = Vec::new();
+        match restore(&dst, &backup, &mut notes) {
+            Ok(Restored::Uncertain(why)) => assert!(why.contains("may have landed"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!dst.log.borrow().contains(&3), "nothing committed after");
+    }
+
+    #[test]
     fn a_flip_that_never_ends_is_reported_not_waited_on() {
         let backup = backup_from(&with_profiles(v4(), 0x02));
         let dst = taking_side(Side::Windows);
@@ -1214,6 +1256,15 @@ mod restore_tests {
         let b = with_profiles(v4(), 0x02);
         b.block.borrow_mut()[0] = 0;
         assert!(matches!(snapshot(&b), Err(ProfilesError::Refused(w)) if w.contains("no header")));
+        // A four-slot header on an eight-slot board.
+        let b = with_profiles(v4(), 0x02);
+        b.block.borrow_mut()[0] = MAGIC_V1;
+        assert!(matches!(snapshot(&b), Err(ProfilesError::Refused(w)) if w.contains("header 0xA1")));
+        // The geometry answered, the first page "unhandled": a contradiction,
+        // never a firmware before profiles.
+        let b = with_profiles(v4(), 0x02);
+        b.unhandled_sub.set(Some(0));
+        assert!(matches!(snapshot(&b), Err(ProfilesError::Refused(_))));
     }
 
     #[test]

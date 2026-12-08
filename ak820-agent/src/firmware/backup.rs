@@ -185,8 +185,8 @@ pub fn take(wire: &impl Wire, saved: &str, source_token: u32, location: &str) ->
     let keymap = keymap::dump(wire).map_err(|e| format!("the keymap's backup failed: {e}"))?;
     let lighting = lighting::read(wire).map_err(|e| format!("the lighting's backup failed: {e}"))?;
     let (profiles, said) = match profiles::snapshot(wire) {
-        Ok(p) => (Some(p), "saved".to_string()),
-        Err(ProfilesError::Unhandled) => (None, "none: a firmware before profiles".to_string()),
+        Ok(p) => (Some(p), SAVED.to_string()),
+        Err(ProfilesError::Unhandled) => (None, NO_PROFILES.to_string()),
         Err(e) => return Err(format!("the profiles' backup failed: {e}")),
     };
     if let Some(p) = &profiles {
@@ -251,9 +251,33 @@ fn stage_and_rename(staging: &Path, dir: &Path, parent: &Path, set: &BackupSet) 
         return Err(format!("the backup set read back differently from {}", staging.display()));
     }
     super::txn::sync_dir(staging)?;
-    // rename(2) refuses a non-empty target; the check above refused any.
-    fs::rename(staging, dir).map_err(|e| format!("publishing {}: {e}", dir.display()))?;
+    rename_exclusive(staging, dir).map_err(|e| format!("publishing {}: {e}", dir.display()))?;
     super::txn::sync_dir(parent)
+}
+
+/// A rename that fails if the target exists, even an empty directory made
+/// since the check (macOS's `renamex_np(RENAME_EXCL)`). Elsewhere `rename`:
+/// Windows won't replace a directory, and the agent runs on nothing else.
+#[cfg(target_os = "macos")]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: u32) -> i32;
+    }
+    const RENAME_EXCL: u32 = 0x0000_0004; // <stdio.h>
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
+    let (f, t) = (c(from)?, c(to)?);
+    if unsafe { renamex_np(f.as_ptr(), t.as_ptr(), RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
@@ -261,22 +285,42 @@ fn parse<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// A part `set.json` records as absent (`none: ...`).
-fn absent(part: &str) -> bool {
-    part.starts_with("none")
+/// What `set.json` records for a part: saved by this side, imported from a
+/// Python file, or one of the two absences the profiles can have.
+pub const SAVED: &str = "saved";
+pub const NO_PROFILES: &str = "none: a firmware before profiles";
+pub const NOT_IMPORTED: &str = "none: not imported";
+pub const IMPORTED: &str = "unknown (imported)";
+
+fn present(part: &str) -> bool {
+    part == SAVED || part.starts_with("imported from ")
+}
+
+/// A part `set.json` records as absent; anything neither present nor absent
+/// is a set this agent didn't write.
+fn absent(part: &str) -> Result<bool, String> {
+    match part {
+        NO_PROFILES | NOT_IMPORTED => Ok(true),
+        p if present(p) => Ok(false),
+        other => Err(format!("set.json records a part as {other:?}")),
+    }
 }
 
 /// Read a set back, its files checked against `set.json`'s inventory: the
 /// keymap and the lighting always; the profiles exactly when it says so.
 pub fn read(dir: &Path) -> Result<BackupSet, String> {
     let set: SetFile = parse(&dir.join("set.json"))?;
-    if absent(&set.keymap) || absent(&set.lighting) {
+    if !present(&set.keymap) || !present(&set.lighting) {
         return Err(format!("{}: a set without its keymap or its lighting", dir.display()));
+    }
+    let imported = set.keymap.starts_with("imported from ");
+    if imported != (set.location == IMPORTED && set.source_token == IMPORTED) {
+        return Err(format!("{}: set.json's provenance doesn't add up", dir.display()));
     }
     let keymap = parse::<KeymapFile>(&dir.join("keymap.json"))?.keymap()?;
     let lighting = parse::<LightingFile>(&dir.join("lighting.json"))?.into();
     let pf = dir.join("profiles.json");
-    let profiles = match (absent(&set.profiles), pf.exists()) {
+    let profiles = match (absent(&set.profiles)?, pf.exists()) {
         (false, true) => Some(parse::<ProfilesFile>(&pf)?.profiles()?),
         (true, false) => None,
         (false, false) => {
@@ -298,11 +342,11 @@ pub fn import(dir: &Path, saved: &str, keymap: &Path, lighting: &Path, profiles:
     let set = BackupSet {
         set: SetFile {
             saved: saved.into(),
-            source_token: "unknown (imported)".into(),
-            location: "unknown (imported)".into(),
+            source_token: IMPORTED.into(),
+            location: IMPORTED.into(),
             keymap: named(keymap),
             lighting: named(lighting),
-            profiles: profiles.map(named).unwrap_or_else(|| "none: not imported".into()),
+            profiles: profiles.map(named).unwrap_or_else(|| NOT_IMPORTED.into()),
         },
         keymap: parse::<KeymapFile>(keymap)?.keymap()?,
         lighting: parse::<LightingFile>(lighting)?.into(),
@@ -380,9 +424,12 @@ mod tests {
         fs::remove_file(&pf).unwrap();
         assert!(read(&d).unwrap_err().contains("profiles.json is missing"), "never read as a firmware before profiles");
         fs::write(&pf, kept).unwrap();
-        let set_json = fs::read_to_string(d.join("set.json")).unwrap().replace("\"profiles\": \"saved\"", "\"profiles\": \"none: x\"");
-        fs::write(d.join("set.json"), set_json).unwrap();
+        let original = fs::read_to_string(d.join("set.json")).unwrap();
+        fs::write(d.join("set.json"), original.replace("\"profiles\": \"saved\"", &format!("\"profiles\": \"{NO_PROFILES}\""))).unwrap();
         assert!(read(&d).unwrap_err().contains("no profiles"));
+        // A value this agent never writes isn't taken for an absence.
+        fs::write(d.join("set.json"), original.replace("\"profiles\": \"saved\"", "\"profiles\": \"none of yours\"")).unwrap();
+        assert!(read(&d).unwrap_err().contains("none of yours"));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -412,6 +459,21 @@ mod tests {
         assert_eq!(leftovers(), n);
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&sibling);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn publishing_never_replaces_an_empty_directory_made_since() {
+        let from = scratch("excl-from");
+        let to = scratch("excl-to");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        assert!(rename_exclusive(&from, &to).is_err());
+        assert!(from.exists());
+        fs::remove_dir(&to).unwrap();
+        rename_exclusive(&from, &to).unwrap();
+        assert!(to.exists() && !from.exists());
+        let _ = fs::remove_dir_all(&to);
     }
 
     #[test]

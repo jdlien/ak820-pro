@@ -57,8 +57,37 @@ pub fn board_path() -> PathBuf {
     PathBuf::from("/Users/Shared/ak820pro/board.lock")
 }
 
-pub fn try_take_board() -> Result<Option<RadioLock>, String> {
-    take(board_path())
+/// The board lock, held: while it lives, this process's own board opens
+/// pass [`board_held_elsewhere`].
+pub struct BoardLock {
+    _lock: RadioLock,
+}
+
+static HOLDS_BOARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Drop for BoardLock {
+    fn drop(&mut self) {
+        HOLDS_BOARD.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub fn try_take_board() -> Result<Option<BoardLock>, String> {
+    let taken = take(board_path())?.map(|l| BoardLock { _lock: l });
+    if taken.is_some() {
+        HOLDS_BOARD.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(taken)
+}
+
+/// Whether another process holds the board lock (an update, a backup or a
+/// restore): every board open checks it, so the daemon and the CLI's other
+/// commands stay off the board meanwhile. A lock that can't be tried is
+/// taken as not held, so a broken shared directory never stops the daemon.
+pub fn board_held_elsewhere() -> bool {
+    if HOLDS_BOARD.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    matches!(take(board_path()), Ok(None))
 }
 
 /// `O_NOFOLLOW` (`<sys/fcntl.h>` on Darwin): an open of a symlink fails
