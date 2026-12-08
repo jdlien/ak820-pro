@@ -1,5 +1,15 @@
 # v0.6.0: the release checklist
 
+**RELEASED 12-08** ([v0.6.0](https://github.com/jdlien/ak820-pro/releases/tag/v0.6.0),
+tag on `112c2bb`): the firmware `b4e2960b4f` (daily `0xd9f6c353`, fpb
+`0x3f74b1d3`) and the CLI zip on GitHub; the Windows app on
+`downloads.jdlien.com` (Warren, from gremlin, every file read back); the Mac
+app's notarized `AK820Agent-0.6.0.dmg` on GitHub and its feed item live
+(`32c7e89`, `--check-feed` passed). The Mac release ran from JD's Terminal:
+this session's sandboxed shell can't read the notarization profile. What
+stays the same from one release to the next, the downloads page included:
+[`docs/releasing.md`](../docs/releasing.md).
+
 The order and who does each step, agreed 12-08 between Hutch (Mac, firmware,
 the tag), Warren (Windows) and Dandelion (Music). JD decided v0.6.0 waits
 for the Windows app.

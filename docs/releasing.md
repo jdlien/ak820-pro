@@ -1,0 +1,107 @@
+# Releasing
+
+What stays the same from one release to the next. The order of a release
+day, who runs which script, and what each one refuses are in the newest
+`plans/RELEASE-v*.md` ([`plans/RELEASE-v0.6.0.md`](../plans/RELEASE-v0.6.0.md),
+the first with both apps) and in `CLAUDE.md`, "Releasing". In short:
+
+- **The firmware and the agent move together.** `scripts/release-firmware.sh
+  --prepare vX.Y.Z` writes the firmware's rows into
+  `ak820-agent/firmware-releases.json` before the tag, with `deps.lock`'s pin
+  moved first; it reads `qmk_firmware-ak820pro`, which must sit clean at the
+  pin.
+- **The tag's CI** builds the GitHub release and the CLI zip.
+- **Windows:** `scripts/release-windows.ps1 -Upload` on gremlin, from a clean
+  checkout at the tag (Warren's; `-FirstRelease` only the first time).
+- **macOS:** `scripts/release-macos.sh vX.Y.Z` from a clean checkout at the
+  tag, in a Terminal that can read the notarization profile
+  (`photoblaze-notary`) and Sparkle's key from the login keychain (a sandboxed
+  agent shell can't); then commit `site/appcast.xml` on main, push, and
+  `--check-feed`.
+
+## The downloads page
+
+A release never edits or deploys the page. `https://downloads.jdlien.com/` is
+a single static HTML file. Its script reads the two update feeds in the
+visitor's browser on every load, so each row turns into a download button as
+soon as its feed offers a version. The installed apps read the same two
+feeds. (Written with Rachel, who runs the server, 12-08.)
+
+### What it reads
+
+- **Windows:** `/ak820-agent/win/releases.win.json` (Velopack's index), then
+  a HEAD request for `/ak820-agent/win/AK820Agent-win-Setup.exe`.
+  - The version is the highest `Version` among the `Assets` with `Type`
+    `"Full"`.
+  - The date and size come from the installer's `Last-Modified` and
+    `Content-Length`. The button links to the installer.
+- **macOS:** `/ak820-agent/mac/appcast.xml`, a byte-for-byte proxy to
+  `site/appcast.xml` on this repository's `main`.
+  - The page takes the item with the highest `<sparkle:shortVersionString>`.
+  - The button is that item's enclosure URL, and the file name shown is the
+    URL's last segment.
+  - It also shows the enclosure's `length`, the `<pubDate>`, and
+    `<sparkle:minimumSystemVersion>` (as "macOS 15 or later").
+- Versions compare numerically. A release outranks its own prerelease.
+
+### What a release must keep
+
+Windows (`release-windows.ps1` already does all of this):
+- The installer keeps its fixed name, `AK820Agent-win-Setup.exe`, and each
+  release overwrites it. The page links to that name, and so does the CLI
+  zip's `INSTALL.txt`.
+- Upload everything before `releases.win.json`. The page takes the version
+  from the index but serves whatever installer is there; index first would
+  show the new version on the old installer until the upload finished.
+- Extend the index; never replace it. Never delete a `.nupkg` the index
+  still references: installed apps update from them.
+
+macOS (`release-macos.sh` writes the item this way):
+- `<sparkle:shortVersionString>` is an element of the item, not an
+  attribute on the enclosure. The page reads the element, and so does
+  `--check-feed`. An item without it is skipped, and so is an item with a
+  non-https enclosure.
+- The enclosure stays
+  `https://github.com/jdlien/ak820-pro/releases/download/vX.Y.Z/AK820Agent-X.Y.Z.dmg`.
+- The DMG is on the published GitHub release (not a draft) before the
+  appcast is pushed, or the button and Sparkle both get a 404. The script
+  uploads first; keep that order.
+- The enclosure's `length`, the `<pubDate>` and
+  `<sparkle:minimumSystemVersion>` are optional for the page; it leaves out
+  whatever is missing.
+- Push to `main`: the proxy reads main, not the tag or a branch.
+- The Mac row can lag up to 5 minutes after the push (GitHub's raw CDN,
+  `max-age=300`; the proxy adds no caching). `--check-feed` waits it out.
+
+### If a feed is down or empty
+
+The rows are independent: one feed failing never affects the other.
+- **Windows "[ soon ] The first Windows release is on its way."**: the index
+  is a 404, has no `Full` asset, or the installer's HEAD fails.
+- **Windows "[ error ] Couldn't check for a release"** (with a link to
+  GitHub's releases): any other failure, a 5xx or JSON that doesn't parse.
+- **macOS "soon"**: the appcast has no usable item. **macOS "error"**: it
+  can't be reached (GitHub raw down gives a 502) or isn't valid XML.
+- The "soon" wording assumes nothing has shipped. A row saying "soon" after
+  a release means something is broken: usually a missing installer or an
+  emptied appcast.
+- Without JavaScript, the Windows row links straight to the installer and
+  the Mac row to GitHub's releases.
+
+### What needs Rachel or JD, not a release session
+
+The page, its proxy and the Windows feed's folder are on JD's server. A
+release's upload account can only add files to the Windows feed's folder, so
+anything else is a change on the server:
+- **The page:** its wording, its layout, or a new product or platform row
+  (its source is in Rachel's workspace, deployed by hand).
+- **Any feed URL.** `/ak820-agent/win/` and `/ak820-agent/mac/appcast.xml`
+  are compiled into installed apps: never moved, deleted or redirected. If
+  `site/appcast.xml` moves in this repository, or the repository is renamed
+  or made private, the proxy has to change the same day, or every installed
+  Mac app stops seeing updates.
+- **Hosting the DMGs on downloads.jdlien.com** instead of GitHub (a folder
+  and a publisher for it).
+- **The upload account's keys**, disk space, DNS and TLS.
+- **Pruning the Windows feed's folder:** only files the index no longer
+  references, and only by hand.
