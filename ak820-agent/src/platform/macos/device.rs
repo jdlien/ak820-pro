@@ -354,11 +354,17 @@ pub fn open_board() -> Result<Device, Error> {
     use super::radio_lock::{share_board, Share};
     let share = match share_board() {
         Share::Held(s) => Some(s),
-        Share::Own | Share::Untried(_) => None,
+        Share::Own => None,
         Share::Excluded => {
             return Err(Error::Open {
                 path: "the keyboard".into(),
                 source: OsError::new(0, "an update, backup or restore holds the keyboard (the board lock)"),
+            })
+        }
+        Share::Untried(why) => {
+            return Err(Error::Open {
+                path: "the keyboard".into(),
+                source: OsError::new(0, &format!("the board lock can't be tried, so staying off the keyboard: {why}")),
             })
         }
     };

@@ -243,8 +243,13 @@ pub fn xfer(wire: &impl Wire, sub: u8, body: &[u8], echo: &[usize]) -> Result<[u
     }
     let mut out = [0u8; WIRE_LEN];
     out[1..].copy_from_slice(&req);
-    if wire.write_report(&out, Duration::from_millis(1000))? == crate::hid::exchange::Sent::TimedOut {
-        return Err(super::via_rw::timed_out().into());
+    // A write cancelled before it left is definite; any other write error
+    // may follow the report's submission (the Mac's completion is
+    // asynchronous), so its effect is unknown.
+    match wire.write_report(&out, Duration::from_millis(1000)) {
+        Ok(crate::hid::exchange::Sent::Yes) => {}
+        Ok(crate::hid::exchange::Sent::TimedOut) => return Err(super::via_rw::timed_out().into()),
+        Err(e) => return Err(ProfilesError::NoReply(format!("HC_PROFILES sub {sub}'s write: {e} (it may have gone out)"))),
     }
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1118,6 +1123,7 @@ pub mod board {
 mod restore_tests {
     use super::board::Board;
     use super::*;
+    use crate::hid::exchange::Sent;
 
     fn live_with(clock: u8) -> [u8; REC] {
         let mut l = [0u8; REC];
@@ -1272,6 +1278,29 @@ mod restore_tests {
             }
             assert_eq!(*dst.live.borrow(), backup.live, "{name}: the apply landed");
         }
+    }
+
+    #[test]
+    fn a_write_error_on_the_apply_is_uncertain() {
+        struct Failing(Board);
+        impl Wire for Failing {
+            fn write_report(&self, data: &[u8], t: Duration) -> Result<Sent, HidError> {
+                if data[4] == 5 {
+                    let _ = self.0.write_report(data, t); // it went out, and then the completion failed
+                    self.0.read_report(t).ok();
+                    return Err(HidError::Stuck);
+                }
+                self.0.write_report(data, t)
+            }
+            fn read_report(&self, t: Duration) -> Result<Option<Vec<u8>>, HidError> {
+                self.0.read_report(t)
+            }
+        }
+        let backup = backup_from(&with_profiles(v4(), 0x02));
+        let dst = Failing(Board::new(v4()));
+        let mut notes = Vec::new();
+        assert!(matches!(restore(&dst, &backup, &mut notes), Ok(Restored::Uncertain(_))));
+        assert_eq!(*dst.0.live.borrow(), backup.live, "it did land");
     }
 
     #[test]

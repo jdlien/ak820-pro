@@ -121,6 +121,9 @@ pub enum Outcome {
     /// Earlier updates are unfinished, held or unreadable: their IDs and
     /// states. Nothing was claimed.
     Blocked(Vec<(String, String)>),
+    /// This ID is being claimed by another arrival of it, which holds the
+    /// board: ask again for its record.
+    InProgress,
 }
 
 /// A run's outcome, and on a handoff the board lock, which the caller holds
@@ -135,9 +138,26 @@ fn ended(outcome: Outcome) -> Result<Run, String> {
     Ok(Run { outcome, lock: None })
 }
 
+/// A stop before the decision: the owner's Cancel, if it stands, is the
+/// record (the reason a note), so the app's choice and the journal agree.
 fn stop(t: &mut Txn, at: &str, why: String) -> Result<Run, String> {
-    t.fail(at, why)?;
+    if txn::decision(&t.dir)? == Some(Decision::Cancel) {
+        t.journal.notes.push(format!("cancelled; the update would have stopped anyway: {why}"));
+        t.set(Phase::Cancelled)?;
+    } else {
+        t.fail(at, why)?;
+    }
     ended(Outcome::Stopped(t.journal.phase.clone()))
+}
+
+/// The owner's Cancel, honoured between steps.
+fn cancelled(t: &mut Txn) -> Result<Option<Run>, String> {
+    if txn::decision(&t.dir)? != Some(Decision::Cancel) {
+        return Ok(None);
+    }
+    t.journal.notes.push("cancelled before the flash; nothing was written".into());
+    t.set(Phase::Cancelled)?;
+    Ok(Some(Run { outcome: Outcome::Stopped(Phase::Cancelled), lock: None }))
 }
 
 /// Health page 6's build token, over the board's own handle.
@@ -171,22 +191,27 @@ fn lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
     Ok(None)
 }
 
-/// An ID's record, if it has one: its journal's phase, a claim marked never
-/// journaled, or one that can't be read. A directory with no journal yet is
-/// a claim in progress, unless this side holds the lock (`locked`), which
-/// leaves no live claimer: then it blocks.
+/// An ID's record, if it has a directory, judged as recovery judges it (a
+/// record its evidence contradicts is blocked, never replayed): its
+/// journal's phase, or a claim marked never journaled. With no journal yet,
+/// `None` while its claimer may be live (`locked` false), blocked once this
+/// side holds the lock (no live claimer is left).
 fn record_of(root: &Path, id: &str, locked: bool) -> Option<Outcome> {
     let dir = root.join(id);
     if !txn::valid_id(id) || !dir.exists() {
         return None;
     }
-    Some(match txn::journal_state(&dir) {
-        Ok(txn::JournalState::Read(j)) => Outcome::Recorded(Some(j.phase)),
-        Ok(txn::JournalState::Missing) if dir.join("recovered").exists() => Outcome::Recorded(None),
-        Ok(txn::JournalState::Missing) if !locked => return None,
-        Ok(txn::JournalState::Missing) => Outcome::Blocked(vec![(id.into(), "claimed, no journal".into())]),
-        Ok(txn::JournalState::Unreadable(why)) | Err(why) => Outcome::Blocked(vec![(id.into(), why)]),
-    })
+    let blocked = |why: String| Some(Outcome::Blocked(vec![(id.into(), why)]));
+    match txn::classify(&dir) {
+        Ok(txn::State::Blocked(why)) | Err(why) => blocked(why),
+        Ok(txn::State::Unjournaled { marked: true }) => Some(Outcome::Recorded(None)),
+        Ok(txn::State::Unjournaled { marked: false }) if !locked => None,
+        Ok(txn::State::Unjournaled { marked: false }) => blocked("claimed, no journal".into()),
+        Ok(_) => match txn::read_journal(&dir) {
+            Ok(j) => Some(Outcome::Recorded(Some(j.phase))),
+            Err(why) => blocked(why),
+        },
+    }
 }
 
 fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs, key: &[u8; 32]) -> Result<Run, String> {
@@ -197,7 +222,8 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
         return ended(o);
     }
     let Some(lock) = lock_board(inp.lock)? else {
-        return ended(record_of(inp.root, &req.id, false).unwrap_or(Outcome::Busy));
+        let claiming = txn::valid_id(&req.id) && inp.root.join(&req.id).exists();
+        return ended(record_of(inp.root, &req.id, false).unwrap_or(if claiming { Outcome::InProgress } else { Outcome::Busy }));
     };
     if let Some(o) = record_of(inp.root, &req.id, true) {
         return ended(o);
@@ -310,6 +336,9 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
     }
     t.journal.backup = Some(dir);
     t.set(Phase::BackedUp)?;
+    if let Some(run) = cancelled(&mut t)? {
+        return Ok(run);
+    }
 
     // ---- the bootloader: at this location, alone, with fresh admitted power ----
     t.set(Phase::AwaitingBootloader)?;
@@ -777,14 +806,39 @@ mod tests {
         let kb = Keyboard::new();
         let hw = Hw::good();
         // The second arrives while the first holds the lock mid-claim (its
-        // directory made, no journal yet): busy, never a second claim.
+        // directory made, no journal yet): in progress, never a second claim.
         let lock = txn::try_lock_board(&rig.root.join("board.lock")).unwrap().unwrap();
         std::fs::create_dir_all(rig.txn("t1")).unwrap();
-        assert_eq!(rig.run(&kb, &hw, "t1").outcome, Outcome::Busy);
+        assert_eq!(rig.run(&kb, &hw, "t1").outcome, Outcome::InProgress);
         // Its claimer died there: once the lock is free, blocked.
         drop(lock);
         assert!(matches!(rig.run(&kb, &hw, "t1").outcome, Outcome::Blocked(_)));
         assert_eq!(hw.flashes.get(), 0);
+    }
+
+    #[test]
+    fn a_cancel_during_the_wait_is_the_record_even_when_the_wait_fails() {
+        let rig = Rig::new("cancel-fail");
+        let hw = Hw { cancel_in: Some(rig.txn("cf")), ..Hw::seeing(|s| s.power_age = Duration::from_secs(90)) };
+        assert_eq!(rig.run(&Keyboard::new(), &hw, "cf").outcome, Outcome::Stopped(Phase::Cancelled));
+        assert_eq!(hw.flashes.get(), 0);
+        assert!(txn::blockers(&rig.root.join("txn")).unwrap().is_empty(), "no blocker left behind");
+    }
+
+    #[test]
+    fn a_replayed_id_whose_evidence_contradicts_its_record_is_blocked() {
+        let rig = Rig::new("replay");
+        let kb = Keyboard::new();
+        let hw = Hw::good();
+        let run = rig.run(&kb, &hw, "r1");
+        drop(run.lock);
+        // Done with no flash on disk: its record isn't replayed.
+        let dir = rig.txn("r1");
+        std::fs::remove_dir_all(dir.join("attempt-1")).unwrap();
+        let mut t = Txn { dir: dir.clone(), journal: txn::read_journal(&dir).unwrap() };
+        t.set(Phase::Done).unwrap();
+        assert!(matches!(rig.run(&kb, &hw, "r1").outcome, Outcome::Blocked(_)));
+        assert_eq!(hw.flashes.get(), 1);
     }
 
     #[test]

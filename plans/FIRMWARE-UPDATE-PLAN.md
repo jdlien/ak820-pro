@@ -368,6 +368,12 @@ What F1's code does, and what it leaves for F2 by design
   results and the flasher's own length and SHA-256 check on the bytes it
   programs; the real `Hardware` (its wait honours its deadline and reads the
   power before any jump of its own).
+- **F2 takes the board lock exclusively before it opens the board's USB
+  handle**, and one guard serves recovery, the open, the pipeline and the
+  handoff: `pipeline::run` today takes an open board and a lock path of its
+  own, and a Mac `Device` opened first would hold a share the pipeline then
+  waits on. The `Own` flag is process-wide: no board open may outlive the
+  exclusive guard.
 
 ## Out of scope
 

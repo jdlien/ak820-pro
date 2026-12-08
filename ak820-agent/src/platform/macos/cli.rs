@@ -817,7 +817,10 @@ fn firmware_flags(flags: &[&str], restore: bool) -> Result<(bool, bool), String>
 /// another backup or restore, refuses this one.
 fn board_lock() -> Result<super::radio_lock::BoardLock, String> {
     let lock = super::radio_lock::take_board_waiting(std::time::Duration::from_secs(3))?
-        .ok_or_else(|| "another update, backup or restore holds the keyboard: wait for it to finish".to_string())?;
+        .ok_or_else(|| {
+            "the keyboard stayed busy for 3 s (an update, a backup or a restore, or another ak820 command using it): try again when it's done"
+                .to_string()
+        })?;
     // An update that stopped unfinished, held or unreadable owns the board
     // even with nobody holding the lock.
     let root = super::daemon::state_dir().join("firmware");
@@ -913,12 +916,20 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String
             Err(e @ (keymap::KeymapError::Hid(_) | keymap::KeymapError::ReadBack(_))) if tries < 3 => {
                 println!("the keymap's restore: {e}; again in 4 s, on a fresh handle");
                 drop(dev);
-                std::thread::sleep(std::time::Duration::from_secs(4));
-                let (l, d, t) = the_keyboard()?;
-                if (l.as_str(), t) != (location.as_str(), token) {
-                    return Err(format!("the keyboard changed during the restore: now build 0x{t:08x} at {l}"));
-                }
-                dev = d;
+                // Reopened until it opens or the tries run out; a keyboard
+                // that answers as another stops everything.
+                dev = loop {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    match the_keyboard() {
+                        Ok((l, d, t)) if (l.as_str(), t) == (location.as_str(), token) => break d,
+                        Ok((l, _, t)) => return Err(format!("the keyboard changed during the restore: now build 0x{t:08x} at {l}")),
+                        Err(e) if tries < 3 => {
+                            tries += 1;
+                            println!("reopening the keyboard: {e}; again in 4 s");
+                        }
+                        Err(e) => return Err(format!("the keymap: reopening the keyboard: {e}")),
+                    }
+                };
             }
             Err(e) => return Err(format!("the keymap: {e}")),
         }

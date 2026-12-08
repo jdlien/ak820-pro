@@ -81,10 +81,29 @@ pub fn try_take_board() -> Result<Option<BoardLock>, String> {
     Ok(taken)
 }
 
-/// [`try_take_board`], waiting out ordinary interactions (each holds its
-/// share for milliseconds) for up to `patience`.
+/// The waiting writer's reservation, beside the board lock: while an
+/// exclusive taker holds it, no new share is given, so the ones in progress
+/// drain and can't starve it.
+pub fn board_wait_path() -> PathBuf {
+    PathBuf::from("/Users/Shared/ak820pro/board.wait")
+}
+
+/// [`try_take_board`], reserving it first and waiting out the ordinary
+/// interactions already in progress (each holds its share for milliseconds)
+/// for up to `patience`. `Ok(None)` names no culprit: an update, a backup, a
+/// restore, or an `ak820` command holding the keyboard for longer.
 pub fn take_board_waiting(patience: std::time::Duration) -> Result<Option<BoardLock>, String> {
     let until = std::time::Instant::now() + patience;
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(50));
+    let _reserved = loop {
+        if let Some(r) = take(board_wait_path())? {
+            break r;
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(None);
+        }
+        pause();
+    };
     loop {
         if let Some(l) = try_take_board()? {
             return Ok(Some(l));
@@ -92,7 +111,7 @@ pub fn take_board_waiting(patience: std::time::Duration) -> Result<Option<BoardL
         if std::time::Instant::now() >= until {
             return Ok(None);
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        pause();
     }
 }
 
@@ -107,10 +126,11 @@ pub enum Share {
     /// This process holds the board lock itself (a backup, a restore, an
     /// update): its own opens go ahead.
     Own,
-    /// Another process holds it exclusively: stay off the board.
+    /// Another process holds it exclusively, or waits to: stay off the board.
     Excluded,
-    /// The lock can't be tried (its directory or file): go ahead. The
-    /// exclusive side can't be taken either, so nothing exclusive runs.
+    /// The lock can't be tried (its directory or file): stay off the board
+    /// too, since another account's exclusive holder may see a lock this one
+    /// can't.
     Untried(String),
 }
 
@@ -123,6 +143,13 @@ pub fn share_board() -> Share {
         if let Err(e) = shared_dir(dir) {
             return Share::Untried(format!("{}: {e}", dir.display()));
         }
+    }
+    // A writer waiting: no new share.
+    let w = board_wait_path();
+    match open_or_create(&w).map(|f| f.try_lock_shared()) {
+        Ok(Ok(())) => {}
+        Ok(Err(TryLockError::WouldBlock)) => return Share::Excluded,
+        Ok(Err(TryLockError::Error(e))) | Err(e) => return Share::Untried(format!("{}: {e}", w.display())),
     }
     let file = match open_or_create(&p) {
         Ok(f) => f,

@@ -249,6 +249,14 @@ impl Decision {
 /// The decision that stands, if any.
 pub fn decision(dir: &Path) -> Result<Option<Decision>, String> {
     let p = dir.join("decision");
+    // Present in any form but a readable regular file (a dangling link, a
+    // directory) is evidence that can't be read, never "no decision".
+    match fs::symlink_metadata(&p) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(&p, e)),
+        Ok(m) if !m.file_type().is_file() => return Err(format!("{}: not a regular file", p.display())),
+        Ok(_) => {}
+    }
     match fs::read_to_string(&p) {
         Ok(s) => match s.as_str() {
             "cancel" => Ok(Some(Decision::Cancel)),
@@ -348,9 +356,12 @@ fn attempts_match(dir: &Path, entries: &[String], journaled: u32, extra_empty_al
         let Some(k) = n["attempt-".len()..].parse::<u32>().ok().filter(|k| *k >= 1 && n == &format!("attempt-{k}")) else {
             return Ok(false);
         };
-        if !dir.join(n).is_dir() {
+        // A real directory (not a link), and one that can be listed.
+        let a = dir.join(n);
+        if !fs::symlink_metadata(&a).map_err(|e| io(&a, e))?.file_type().is_dir() {
             return Ok(false);
         }
+        names(&a)?;
         seen.push(k);
     }
     seen.sort();
@@ -402,9 +413,11 @@ fn judge(dir: &Path) -> Result<State, String> {
     match j.phase.clone() {
         Phase::Held { why } => Ok(State::Blocked(why)),
         // Before the decision: none may stand, and nothing was attempted.
+        // The app may Cancel at any time; the erase is decided only from the
+        // wait for update mode.
         Phase::Claimed | Phase::Verified | Phase::BackedUp => {
-            if decided.is_some() || !none_on_disk || n != 0 {
-                block("a decision or an attempt before the backup's end")
+            if decided == Some(Decision::Authorize) || !none_on_disk || n != 0 {
+                block("the erase decided, or an attempt, before the backup's end")
             } else {
                 Ok(State::BeforeDecision(txn(j)))
             }
@@ -449,7 +462,7 @@ fn judge(dir: &Path) -> Result<State, String> {
             let ok = match at.as_str() {
                 // The pipeline's own stops, all before the decision.
                 "claimed" | "verified" | "backed-up" | "awaiting-bootloader" => {
-                    decided.is_none() && n == 0 && none_on_disk
+                    decided != Some(Decision::Authorize) && n == 0 && none_on_disk
                 }
                 // Recovery's: the erase decided, the flasher never started.
                 "authorized" => authorize && n == 0 && attempts_match(dir, &entries, 0, true)?,
@@ -669,6 +682,40 @@ pub mod tests {
         assert!(root.join("c1/recovered").exists());
         assert!(matches!(read_journal(&root.join("c2")).unwrap().phase, Phase::Failed { ref at, .. } if at == "authorized"));
         assert_eq!(blockers(&root).unwrap().iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["c3"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancel_at_any_time_before_the_decision_is_the_agents_own_order() {
+        let root = scratch("cancels");
+        let mk = |id: &str, phase: Phase| {
+            let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            t.set(phase).unwrap();
+            decide(&t.dir, Decision::Cancel).unwrap();
+            t.dir
+        };
+        mk("k1", Phase::Verified);
+        mk("k2", Phase::Failed { at: "awaiting-bootloader".into(), why: "stale power".into() });
+        let found = recover(&root, &held(&root)).unwrap();
+        assert!(found.blocked.is_empty(), "{:?}", found.blocked);
+        assert_eq!(read_journal(&root.join("k1")).unwrap().phase, Phase::Cancelled);
+        assert!(blockers(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_decision_or_attempt_that_cant_be_read_holds() {
+        let root = scratch("dangling");
+        let Claim::New(t) = claim(&root, request("d1"), 1_000).unwrap() else { panic!() };
+        std::os::unix::fs::symlink(root.join("nowhere"), t.dir.join("decision")).unwrap();
+        let Claim::New(mut t) = claim(&root, request("d2"), 1_000).unwrap() else { panic!() };
+        decide(&t.dir, Decision::Authorize).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), t.dir.join("attempt-1")).unwrap();
+        t.journal.attempts = 1;
+        t.set(Phase::Flashing).unwrap();
+        let found = recover(&root, &held(&root)).unwrap();
+        assert_eq!(found.blocked.len(), 2, "{:?}", found.blocked);
         let _ = fs::remove_dir_all(&root);
     }
 
