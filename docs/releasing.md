@@ -11,8 +11,16 @@ the first with both apps) and in `CLAUDE.md`, "Releasing". In short:
   moved first; it reads `qmk_firmware-ak820pro`, which must sit clean at the
   pin.
 - **The tag's CI** builds the GitHub release and the CLI zip.
-- **Windows:** `scripts/release-windows.ps1 -Upload` on gremlin, from a clean
-  checkout at the tag (Warren's; `-FirstRelease` only the first time).
+- **Windows:** `pwsh scripts\release-windows.ps1 -Upload` on gremlin, from a
+  clean checkout at the tag (Warren's). `-FirstRelease` was v0.6.0's only: it
+  starts the update history and is refused once a manifest is published.
+  Needs `.env.release` at the repository's root (the Azure signing values and
+  `AK820_UPDATE_KEY`, JD's update key, also in his password manager) and
+  `~/.ssh/ak820_release_ed25519` for the upload. A run cut off during the
+  upload is finished with `-Resume -Upload`, never by building again: the
+  package's bytes aren't reproducible, and a published package is never
+  replaced. The script refuses unless the tree is clean and `HEAD` is the tag
+  `v` + the app's version, and both crates' versions agree.
 - **macOS:** `scripts/release-macos.sh vX.Y.Z` from a clean checkout at the
   tag, in a Terminal that can read the notarization profile
   (`photoblaze-notary`) and Sparkle's key from the login keychain (a sandboxed
@@ -46,15 +54,22 @@ feeds. (Written with Rachel, who runs the server, 12-08.)
 
 ### What a release must keep
 
-Windows (`release-windows.ps1` already does all of this):
+Windows (`release-windows.ps1` does all of this but the index's history,
+below):
 - The installer keeps its fixed name, `AK820Agent-win-Setup.exe`, and each
   release overwrites it. The page links to that name, and so does the CLI
   zip's `INSTALL.txt`.
 - Upload everything before `releases.win.json`. The page takes the version
   from the index but serves whatever installer is there; index first would
   show the new version on the old installer until the upload finished.
-- Extend the index; never replace it. Never delete a `.nupkg` the index
-  still references: installed apps update from them.
+- Never delete a `.nupkg` from the server: installed apps update from them,
+  and the upload account can't delete anyway.
+- The signed update manifest is extended from the published one, verified
+  first. The index is not: `vpk` writes it from the packages in gremlin's
+  `ak820-agent\windows-app\dist\release\feed\`, so keep that folder between
+  releases. Lost, the next index would list only the new package; updates
+  and the page still work (both take the newest full package), but the
+  older entries drop out of it.
 
 macOS (`release-macos.sh` writes the item this way):
 - `<sparkle:shortVersionString>` is an element of the item, not an
