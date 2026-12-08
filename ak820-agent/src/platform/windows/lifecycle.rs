@@ -257,7 +257,7 @@ pub fn preflight_on(roots: &Roots) -> Vec<String> {
         task::info(task::FOLDER, task::AGENT),
         task::AGENT,
         format!(
-            "An agent installed with `ak820 install` is registered ({}\\{}). Remove it first: \
+            "An agent installed with ak820 install is registered ({}\\{}). Remove it first: \
              \"%LOCALAPPDATA%\\ak820pro\\bin\\ak820.exe\" uninstall",
             task::FOLDER,
             task::AGENT
@@ -281,16 +281,22 @@ pub fn preflight_on(roots: &Roots) -> Vec<String> {
         }
     };
     let held = |name: &str| clock_lock::mutex_exists(name);
-    match held(instance::AGENT) {
-        Ok(true) if !ours => found.push(
-            "Another AK820 agent is running (an older install, or another user's): only one may run on this PC."
-                .into(),
-        ),
-        Ok(_) => {}
-        Err(e) => found.push(e),
+    // A registered older agent already explains a held name; say it once.
+    let explained = !found.is_empty();
+    let agent_held = match held(instance::AGENT) {
+        Ok(h) => h,
+        Err(e) => {
+            found.push(e);
+            true
+        }
+    };
+    if agent_held && !ours && !explained {
+        found.push("Another AK820 agent is running (an older install, or another user's): only one may run on this PC.".into());
     }
+    // Every agent holds the now-playing name too: on its own it is the
+    // Python agent.
     match held(instance::NOWPLAYING) {
-        Ok(true) if !ours => found.push("The Python now-playing agent is running.".into()),
+        Ok(true) if !ours && !agent_held => found.push("The Python now-playing agent is running.".into()),
         Ok(_) => {}
         Err(e) => found.push(e),
     }

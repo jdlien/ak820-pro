@@ -1,0 +1,76 @@
+[package]
+name = "ak820-agent-app"
+# The app's version is the Velopack package's; it moves with the agent's.
+version = "0.5.0"
+edition = "2021"
+description = "AK820 Agent for Windows: the window that switches the agent on and off and keeps it updated"
+publish = false
+
+# Its own crate, outside the agent's one-dependency rule
+# (plans/WINDOWS-INSTALLER-PLAN.md, "Decided"): Velopack and the update
+# manifest's check live here only; the daemon and the CLI it bundles keep
+# their one dependency.
+[dependencies]
+ak820-agent = { path = ".." }
+velopack = "=0.0.70"
+# Velopack's own versions and features, so nothing is built twice.
+anyhow = "1"
+ureq = { version = "=2.12.1", default-features = false, features = ["native-tls", "gzip"] }
+native-tls = "0.2"
+zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+# The update manifest: Ed25519 over its bytes, SHA-256 over the package and
+# every member.
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }
+sha2 = "0.10"
+# Direct2D's points and the brushes' geometry, as windows 0.62 spells them.
+windows-numerics = "=0.3.1"
+windows-core = "=0.62.2"
+
+[dependencies.windows]
+version = "=0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Controls",
+]
+
+[[bin]]
+name = "ak820-agent-app"
+path = "src/main.rs"
+
+# The release's helper: the update key, and the signed manifest built from
+# the final bytes (scripts/release-windows.ps1).
+[[bin]]
+name = "ak820-release-tool"
+path = "src/bin/ak820-release-tool.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

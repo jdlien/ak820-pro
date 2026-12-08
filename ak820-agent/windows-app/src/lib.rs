@@ -1,0 +1,12 @@
+//! AK820 Agent for Windows: the window app's library half, shared with the
+//! release tool (the signed update manifest) and testable on its own.
+#![cfg(windows)]
+
+pub mod app;
+pub mod dialog;
+pub mod log;
+pub mod manifest;
+pub mod model;
+pub mod trust;
+pub mod ui;
+pub mod update;

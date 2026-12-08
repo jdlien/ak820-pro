@@ -1,0 +1,210 @@
+//! AK820 Agent for Windows (plans/WINDOWS-INSTALLER-PLAN.md): the window
+//! that switches the agent on and off, shows what it's doing, and keeps it
+//! updated. Velopack installs it per user as `AK820 Agent.exe`.
+//!
+//! ```text
+//! AK820 Agent.exe                  the window
+//! AK820 Agent.exe --update-check   the weekly task's check: a prompt only for an update
+//! AK820 Agent.exe --veloapp-*      Velopack's install, update and uninstall hooks
+//! ```
+#![windows_subsystem = "windows"]
+
+use std::time::Duration;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+
+use ak820_agent::platform::windows::identity::{self, Roots, Verdict};
+use ak820_agent::platform::windows::lifecycle;
+use ak820_agent_app::{app, dialog, log, ui, update};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+
+    // Velopack's hooks, matched first: before its own startup and before the
+    // single-instance mutex (the plan's "Velopack's hooks").
+    match args.get(1).map(|a| a.to_ascii_lowercase()).as_deref() {
+        Some("--veloapp-install") => {
+            hook_install();
+            std::process::exit(0)
+        }
+        Some("--veloapp-updated") | Some("--veloapp-obsolete") => std::process::exit(0),
+        Some("--veloapp-uninstall") => {
+            hook_uninstall();
+            std::process::exit(0)
+        }
+        _ => {}
+    }
+    velopack::VelopackApp::build().run();
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let weekly = args.iter().any(|a| a == "--update-check");
+    // One window or check per user; a second launch brings the window forward.
+    let Some(_instance) = single_instance() else {
+        if !weekly {
+            ui::activate_existing();
+        }
+        return;
+    };
+    if weekly {
+        weekly_check();
+    } else {
+        window();
+    }
+}
+
+struct Held(HANDLE);
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0).ok() };
+    }
+}
+
+fn single_instance() -> Option<Held> {
+    let sid = identity::user_sid().unwrap_or_default();
+    let name: Vec<u16> = format!("Global\\ak820pro-app-{sid}").encode_utf16().chain(Some(0)).collect();
+    let h = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(h).ok() };
+        return None;
+    }
+    Some(Held(h))
+}
+
+fn window() {
+    let hwnd = match ui::create(Box::new(|e| {
+        let hwnd = unsafe { FindWindowW(ui::CLASS, None) }.unwrap_or_default();
+        match e {
+            ui::Event::Hit(h) => app::on_hit(hwnd, h),
+            ui::Event::Refresh => ui::set_view(hwnd, app::view()),
+        }
+    })) {
+        Ok(h) => h,
+        Err(e) => {
+            log::line(&format!("the window: {e}"));
+            dialog::info(None, "AK820 Agent couldn't open its window", &e.to_string());
+            return;
+        }
+    };
+    // A debug build's design preview: sample rows, the switch on, nothing
+    // observed or done.
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|a| a == "--preview") {
+        ui::set_view(
+            hwnd,
+            ui::View {
+                status: "Running".into(),
+                on: true,
+                toggle_enabled: true,
+                keyboard: "USB".into(),
+                now_playing: Some((true, "Time Passing By".into(), "Timecop1983".into())),
+                clock: "In sync (2 ms)".into(),
+                firmware: "v0.5.0 · healthy".into(),
+                healthy: true,
+                bluetooth: "Not in use".into(),
+                updates: "Up to date (0.6.0)".into(),
+                update_button: Some(("Check", ui::Hit::Check)),
+                ..Default::default()
+            },
+        );
+        ui::show(hwnd);
+        ui::run();
+        return;
+    }
+    app::set_window(hwnd);
+    ui::set_view(hwnd, app::view());
+    app::start_observer();
+    app::start_launch_duties();
+    if update::own_version().is_some() {
+        app::check_updates();
+    }
+    ui::show(hwnd);
+    ui::run();
+}
+
+/// The weekly task: a check bounded to 30 s, a prompt only for an update,
+/// and an exit on a decline or nothing new.
+fn weekly_check() {
+    if !matches!(app::installed_root(), Ok(true)) {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(update::check());
+    });
+    let offer = match rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(Ok(Some(o))) => o,
+        Ok(Ok(None)) => return,
+        Ok(Err(e)) => {
+            log::line(&format!("weekly update check: {e}"));
+            return;
+        }
+        Err(_) => {
+            log::line("weekly update check: no answer in 30 s");
+            return;
+        }
+    };
+    if !dialog::confirm_update(None, &offer.version, &offer.notes) {
+        log::line(&format!("weekly update check: {} declined", offer.version));
+        return;
+    }
+    match update::download(&offer, |_| {}).and_then(|f| update::hand_off(&offer, &f).map(|_| ())) {
+        Ok(()) => {}
+        Err(e) => {
+            log::line(&format!("weekly update: {e}"));
+            dialog::info(None, "AK820 Agent couldn't update", &e);
+        }
+    }
+}
+
+/// `--veloapp-install`: the weekly update task. The first normal launch
+/// then switches the agent on.
+fn hook_install() {
+    let me = std::env::current_exe().unwrap_or_default();
+    match lifecycle::register_update_task(&me) {
+        Ok(()) => log::line("installed: the weekly update check is registered"),
+        Err(e) => log::line(&format!("install hook: the update task: {e}")),
+    }
+}
+
+/// `--veloapp-uninstall`: close the other windows and checks of ours, then
+/// the tasks, the agent, a running bundled CLI, the copy; exit 0 whatever
+/// happens (Velopack goes on regardless).
+fn hook_uninstall() {
+    log::line("uninstalling");
+    close_other_instances();
+    lifecycle::uninstall_cleanup(&|m| log::line(&format!("uninstall: {m}")));
+    let proofs = update::proof_dir();
+    let _ = std::fs::remove_dir_all(&proofs);
+    if let Ok(r) = Roots::get() {
+        let _ = std::fs::remove_dir_all(r.app.join("verify"));
+        let _ = std::fs::remove_dir(&r.app);
+    }
+    app::forget_settings();
+    log::line("uninstalled");
+}
+
+fn close_other_instances() {
+    if let Ok(h) = unsafe { FindWindowW(ui::CLASS, None) } {
+        if !h.is_invalid() {
+            unsafe {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    let Ok(roots) = Roots::get() else { return };
+    let Ok(found) = identity::find(&[lifecycle::APP_EXE], &roots) else { return };
+    for (_, v) in found {
+        if let Verdict::Ours(p, _) = v {
+            if !p.wait(Duration::from_secs(3)) {
+                let _ = p.terminate();
+                p.wait(Duration::from_secs(2));
+            }
+        }
+    }
+}

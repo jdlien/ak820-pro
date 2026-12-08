@@ -1,0 +1,369 @@
+//! The app's behaviour behind the window: what it observes every two
+//! seconds (on a worker, since the Task Scheduler's COM wants its own
+//! apartment), what the switch and Repair do (on a worker, under the
+//! lifecycle lock), the first launch's On, the refresh after an update, and
+//! the updates (plans/WINDOWS-INSTALLER-PLAN.md, "Operations", "Updates").
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use ak820_agent::platform::windows::identity::{self, Roots};
+use ak820_agent::platform::windows::lifecycle::{self, Failure, Names, Observed};
+
+use crate::model::{self, AgentStatus};
+use crate::ui::{self, Hit, View};
+use crate::{log, trust, update};
+
+/// What the observer saw last.
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    pub status: AgentStatus,
+    pub observed: Option<Observed>,
+    pub observe_error: Option<String>,
+    /// Why On would be refused (only looked for while the agent is off).
+    pub findings: Vec<String>,
+}
+
+#[derive(Clone)]
+pub enum Updates {
+    Idle,
+    Unavailable(String),
+    Checking,
+    UpToDate,
+    Available(update::Offer),
+    Downloading(i16),
+    Failed(String),
+}
+
+pub struct Shared {
+    pub snap: Snapshot,
+    pub busy: Option<&'static str>,
+    pub failure: Option<String>,
+    pub updates: Updates,
+}
+
+static SHARED: OnceLock<Arc<Mutex<Shared>>> = OnceLock::new();
+static HWND_RAW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn shared() -> Arc<Mutex<Shared>> {
+    SHARED
+        .get_or_init(|| {
+            Arc::new(Mutex::new(Shared { snap: Snapshot::default(), busy: None, failure: None, updates: Updates::Idle }))
+        })
+        .clone()
+}
+
+/// Ask the UI thread to rebuild the view.
+pub fn poke() {
+    let h = HWND_RAW.load(std::sync::atomic::Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), ui::WM_APP_REFRESH, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Is this copy Velopack's installed one (`%LOCALAPPDATA%\AK820Agent\current\`)?
+/// Only that copy may switch the agent on (the Mac's `6db1915`).
+pub fn installed_root() -> Result<bool, String> {
+    let roots = Roots::get()?;
+    let me = identity::final_path(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+    Ok(identity::is_under(&me, &roots.velopack.join("current")))
+}
+
+/// The daemon's source: `ak820-agent.exe` beside this app.
+pub fn daemon_source() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(lifecycle::DAEMON_EXE))).unwrap_or_default()
+}
+
+fn observe() -> Snapshot {
+    let status = AgentStatus::read();
+    let (observed, observe_error) = match Roots::get().and_then(|r| Names::get().and_then(|n| lifecycle::observe(&r, &n))) {
+        Ok(o) => (Some(o), None),
+        Err(e) => (None, Some(e)),
+    };
+    let findings = match &observed {
+        Some(o) if o.task.is_none() && o.daemons.is_empty() => Roots::get().map(|r| lifecycle::preflight_on(&r)).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    Snapshot { status, observed, observe_error, findings }
+}
+
+/// The observer: every two seconds, then a poke.
+pub fn start_observer() {
+    std::thread::Builder::new()
+        .name("observer".into())
+        .spawn(|| loop {
+            let snap = observe();
+            shared().lock().unwrap().snap = snap;
+            poke();
+            std::thread::sleep(Duration::from_secs(2));
+        })
+        .ok();
+}
+
+/// The first launch switches the agent on (the Mac's `84b77dd`): once, from
+/// the installed copy, if nothing refuses. After that the switch is the
+/// owner's. And after an update, a registered agent whose copy differs from
+/// this version's is refreshed.
+pub fn start_launch_duties() {
+    std::thread::Builder::new()
+        .name("launch".into())
+        .spawn(|| {
+            if !matches!(installed_root(), Ok(true)) {
+                return;
+            }
+            let snap = observe();
+            let Some(o) = snap.observed else { return };
+            if !decided() && o.task.is_none() && o.daemons.is_empty() && snap.findings.is_empty() {
+                log::line("first launch: switching the agent on");
+                set_decided();
+                switch(true);
+                return;
+            }
+            if o.task.is_some() && copy_differs() {
+                log::line("this version's agent differs from the running copy: refreshing it");
+                switch(true);
+            }
+        })
+        .ok();
+}
+
+fn copy_differs() -> bool {
+    let (Ok(roots), src) = (Roots::get(), daemon_source()) else { return false };
+    let copy = lifecycle::copy_path(&roots);
+    match (crate::manifest::sha256_file(&src), crate::manifest::sha256_file(&copy)) {
+        (Ok(a), Ok(b)) => a != b,
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    }
+}
+
+const DECIDED_KEY: &str = "Software\\AK820Agent";
+const DECIDED_VALUE: &str = "AgentSwitchDecided";
+
+fn decided() -> bool {
+    ui::read_dword(DECIDED_KEY, DECIDED_VALUE) == Some(1)
+}
+
+fn set_decided() {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD};
+    let k: Vec<u16> = DECIDED_KEY.encode_utf16().chain(Some(0)).collect();
+    let v: Vec<u16> = DECIDED_VALUE.encode_utf16().chain(Some(0)).collect();
+    let one = 1u32;
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), REG_DWORD.0, Some(&one as *const u32 as *const _), 4);
+    }
+}
+
+/// Forget the app's own settings (the uninstall hook).
+pub fn forget_settings() {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+    let k: Vec<u16> = DECIDED_KEY.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()));
+    }
+}
+
+/// The check On applies to the staged copy: the signature as this app's
+/// own (`trust::require_like_me`), and the kept signed manifest's hash for
+/// this version when there is one.
+fn verify(staged: &std::path::Path) -> Result<(), String> {
+    trust::require_like_me(staged)?;
+    match update::daemon_matches_proof(staged)? {
+        true => Ok(()),
+        false => {
+            log::line("no kept manifest for this version (a first install): the agent's signature alone");
+            Ok(())
+        }
+    }
+}
+
+/// Switch on (or Repair) or off, on a worker.
+pub fn switch(on: bool) {
+    {
+        let s = shared();
+        let mut s = s.lock().unwrap();
+        if s.busy.is_some() {
+            return;
+        }
+        s.busy = Some(if on { "Switching on…" } else { "Switching off…" });
+        s.failure = None;
+    }
+    poke();
+    let work = move || {
+        let say = |m: &str| log::line(m);
+        let result = if on {
+            lifecycle::switch_on(&daemon_source(), &verify, &say).map(|_| ())
+        } else {
+            lifecycle::switch_off(&say)
+        };
+        let snap = observe();
+        let s = shared();
+        let mut s = s.lock().unwrap();
+        s.busy = None;
+        s.snap = snap;
+        if let Err(f) = result {
+            log::line(&format!("{}: {f}", if on { "switching on" } else { "switching off" }));
+            s.failure = Some(match f {
+                Failure::Refused(why) => why.join("\n"),
+                other => other.to_string(),
+            });
+        }
+        drop(s);
+        poke();
+    };
+    std::thread::Builder::new().name("switch".into()).spawn(work).ok();
+}
+
+pub fn check_updates() {
+    {
+        let s = shared();
+        let mut s = s.lock().unwrap();
+        if matches!(s.updates, Updates::Checking | Updates::Downloading(_)) {
+            return;
+        }
+        s.updates = Updates::Checking;
+    }
+    poke();
+    std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(|| {
+            let r = update::check();
+            let s = shared();
+            let mut s = s.lock().unwrap();
+            s.updates = match r {
+                Ok(Some(offer)) => Updates::Available(offer),
+                Ok(None) => Updates::UpToDate,
+                Err(e) if update::own_version().is_none() => Updates::Unavailable(e),
+                Err(e) => {
+                    log::line(&format!("update check: {e}"));
+                    Updates::Failed(e)
+                }
+            };
+            drop(s);
+            poke();
+        })
+        .ok();
+}
+
+/// Ask, then download, authenticate and hand off (the app exits).
+pub fn offer_install(owner: Option<HWND>) {
+    let offer = match &shared().lock().unwrap().updates {
+        Updates::Available(o) => o.clone(),
+        _ => return,
+    };
+    if !crate::dialog::confirm_update(owner, &offer.version, &offer.notes) {
+        return;
+    }
+    shared().lock().unwrap().updates = Updates::Downloading(0);
+    poke();
+    std::thread::Builder::new()
+        .name("update".into())
+        .spawn(move || {
+            let r = update::download(&offer, |p| {
+                shared().lock().unwrap().updates = Updates::Downloading(p);
+                poke();
+            });
+            match r.and_then(|file| update::hand_off(&offer, &file).map(|_| ())) {
+                Ok(()) => {}
+                Err(e) => {
+                    log::line(&format!("update: {e}"));
+                    shared().lock().unwrap().updates = Updates::Failed(e);
+                    poke();
+                }
+            }
+        })
+        .ok();
+}
+
+/// The view, from the shared state.
+pub fn view() -> View {
+    let s = shared();
+    let s = s.lock().unwrap();
+    let snap = &s.snap;
+    let installed = matches!(installed_root(), Ok(true));
+    let empty = Observed { task: None, daemons: Vec::new(), copy: false };
+    let o = snap.observed.as_ref().unwrap_or(&empty);
+    let t = model::texts(&snap.status, o);
+    let fresh = snap.status.fresh(o);
+    let clean = lifecycle::clean(o);
+    let on = o.task.is_some();
+    let mut warnings = Vec::new();
+    if !installed {
+        warnings.push(
+            "This copy of AK820 Agent isn't installed, so it can't switch the agent on. Install it with AK820Agent-win-Setup.exe."
+                .to_string(),
+        );
+    }
+    if let Some(e) = &snap.observe_error {
+        warnings.push(format!("Can't see the agent's state: {e}"));
+    }
+    if !on {
+        warnings.extend(snap.findings.iter().cloned());
+    }
+    if let Some(f) = &s.failure {
+        warnings.push(f.clone());
+    }
+    let status = match (s.busy, on, clean) {
+        (Some(b), _, _) => b.to_string(),
+        (None, _, None) if snap.observed.is_some() => "Needs repair".into(),
+        (None, true, _) if fresh => "Running".into(),
+        (None, true, _) => match lifecycle::last_log_line() {
+            Some(l) if l.contains("waiting for the clock") => "Waiting for the clock: held by another program".into(),
+            Some(l) if l.contains("not starting") => "Not starting (see the log)".into(),
+            _ => "Starting…".into(),
+        },
+        (None, false, _) => "Off".into(),
+    };
+    let toggle_enabled = installed && s.busy.is_none() && snap.observed.is_some() && (on || snap.findings.is_empty());
+    let (updates, update_button) = match &s.updates {
+        Updates::Idle => (update::own_version().map(|v| format!("Version {v}")).unwrap_or_else(|| "Development build".into()), Some(("Check", Hit::Check))),
+        Updates::Unavailable(_) => ("Development build".into(), None),
+        Updates::Checking => ("Checking…".into(), None),
+        Updates::UpToDate => (update::own_version().map(|v| format!("Up to date ({v})")).unwrap_or_else(|| "Up to date".into()), Some(("Check", Hit::Check))),
+        Updates::Available(o) => (format!("Version {} is ready", o.version), Some(("Install", Hit::Install))),
+        Updates::Downloading(p) => (format!("Downloading… {p}%"), None),
+        Updates::Failed(e) => (format!("Couldn't check: {}", e.chars().take(60).collect::<String>()), Some(("Check", Hit::Check))),
+    };
+    View {
+        status,
+        on,
+        toggle_enabled,
+        repair: installed && s.busy.is_none() && snap.observed.is_some() && clean.is_none(),
+        warnings,
+        keyboard: t.keyboard,
+        now_playing: t.now_playing,
+        clock: t.clock,
+        firmware: t.firmware,
+        healthy: t.healthy,
+        bluetooth: t.bluetooth,
+        updates,
+        update_button,
+    }
+}
+
+pub fn on_hit(hwnd: HWND, h: Hit) {
+    match h {
+        Hit::Toggle => {
+            let on = shared().lock().unwrap().snap.observed.as_ref().is_some_and(|o| o.task.is_some());
+            set_decided();
+            switch(!on);
+        }
+        Hit::Repair => switch(true),
+        Hit::Check => check_updates(),
+        Hit::Install => offer_install(Some(hwnd)),
+        Hit::OpenLog => crate::dialog::open(&model::log_path().to_string_lossy()),
+        Hit::Help => crate::dialog::open("https://github.com/jdlien/ak820-pro#readme"),
+    }
+}
+
+pub fn set_window(hwnd: HWND) {
+    HWND_RAW.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+}

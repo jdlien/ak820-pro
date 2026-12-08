@@ -34,3 +34,8 @@ ak820-agent/target/
 # Spike crates build on their own, outside the main crate.
 ak820-agent/spikes/*/target/
 ak820-agent/spikes/*/dist/
+# AK820 Agent for Windows: the app crate's build and the release script's output
+ak820-agent/windows-app/target/
+ak820-agent/windows-app/dist/
+# Signing credentials and the update key (scripts/release-windows.ps1); never committed
+.env.release
