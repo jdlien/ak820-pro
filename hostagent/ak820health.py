@@ -122,7 +122,7 @@ def open_device(tries=12, delay=0.25):
         time.sleep(delay)
     raise SystemExit(f"raw HID busy after {tries} tries: {last}\n"
                      "  something is holding it exclusively -- check "
-                     "`ak820 status`, `hostagent/install-agents.sh --status` and `pgrep -fl qmk`")
+                     "`ak820 status` and `pgrep -fl qmk`")
 
 
 def read_health(h=None, timeout_ms=500):

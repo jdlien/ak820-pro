@@ -231,14 +231,18 @@ final class Model: ObservableObject {
 
     // MARK: - Older agents
 
-    /// An agent installed by hand from the repository: the app won't run
-    /// beside it (plans/MAC-APP-PLAN.md, the review's P0 1).
+    /// An agent installed by hand from the repository, or a leftover of the
+    /// retired bash and Python agents: the app won't run beside any of them
+    /// (plans/MAC-APP-PLAN.md, the review's P0 1). The command named is this
+    /// app's own copy of ak820: an older installed copy's uninstall starts the
+    /// retired agents again.
     static func olderAgent() -> String? {
         let agents = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")
-        let manual = agents.appendingPathComponent("com.jdlien.ak820pro.agent.plist")
-        if FileManager.default.fileExists(atPath: manual.path) {
-            return "An agent installed from the repository is running. Remove it first: ak820 uninstall"
-        }
-        return nil
+        let labels = ["com.jdlien.ak820pro.agent", "com.jdlien.ak820pro.nowplaying", "com.jdlien.ak820pro.timekeeper"]
+        let found = labels.contains { FileManager.default.fileExists(atPath: agents.appendingPathComponent("\($0).plist").path) }
+        guard found else { return nil }
+        let cli = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ak820").path
+        let quoted = "'" + cli.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return "An agent installed from the repository is still there. Remove it first: \(quoted) uninstall"
     }
 }

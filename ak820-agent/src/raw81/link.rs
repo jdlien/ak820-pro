@@ -134,12 +134,14 @@ pub const CLOCK_RESULT: usize = 26;
 pub const BUILD_FRESH: Duration = Duration::from_millis(5);
 pub const BUILD_TRIES: u8 = 3;
 
-/// What the board did with a clock frame (the reply's `[26..29]`).
+/// What the board did with a clock frame (the reply's `[26..31]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockResult {
     /// Set: the offset before (target minus board, ms; 0 when the board
-    /// had no time to compare) and `RTC_SET_*`.
-    Applied { offset_ms: i16, status: u8 },
+    /// had no time to compare), `RTC_SET_*`, and the board's frame trims
+    /// since its boot (RADIO-CLOCK-PLAN revision 3; 0 from a firmware before
+    /// it, whose reply leaves the request's zero padding there).
+    Applied { offset_ms: i16, status: u8, trims: u16 },
     /// The board's clock busy: it retries for up to 2 s on its own.
     Pending,
     /// Another owner has the clock (a raw-HID set within 10 min).
@@ -159,6 +161,7 @@ impl ClockResult {
             0 => ClockResult::Applied {
                 offset_ms: i16::from_le_bytes([reply[CLOCK_RESULT + 1], reply[CLOCK_RESULT + 2]]),
                 status: reply[CLOCK_RESULT + 3],
+                trims: u16::from_le_bytes([reply[CLOCK_RESULT + 4], reply[CLOCK_RESULT + 5]]),
             },
             1 => ClockResult::Pending,
             2 => ClockResult::Refused,
@@ -546,6 +549,15 @@ mod tests {
     const LINE: &[u8] = b"\x00\x01Radio title";
 
     #[test]
+    fn an_applied_reply_carries_the_boards_frame_trims() {
+        let mut r = [0u8; PAYLOAD];
+        r[CLOCK_RESULT + 1..CLOCK_RESULT + 3].copy_from_slice(&(-7i16).to_le_bytes());
+        r[CLOCK_RESULT + 3] = 1;
+        r[CLOCK_RESULT + 4..CLOCK_RESULT + 6].copy_from_slice(&513u16.to_le_bytes());
+        assert_eq!(ClockResult::parse(&r), ClockResult::Applied { offset_ms: -7, status: 1, trims: 513 });
+    }
+
+    #[test]
     fn a_clock_frame_is_built_after_the_drain_and_its_result_read() {
         let clock = FakeClock::new();
         let f = Fake::new(&clock, &[Board::ClockAnswer([0, 0xF6, 0xFF, 1])]);
@@ -560,7 +572,7 @@ mod tests {
             Some([26, 12, 7, 1, 13, 59, 30, 0x34, 0x02, 0, 0xFF, 0x7F])
         });
         let sent = r.unwrap();
-        assert_eq!(sent.result, ClockResult::Applied { offset_ms: -10, status: 1 });
+        assert_eq!(sent.result, ClockResult::Applied { offset_ms: -10, status: 1, trims: 0 });
         assert_eq!(anchors.borrow().len(), 1);
         assert!(anchors.borrow()[0] >= asked, "the anchor is the build's instant, after the drain");
         assert_eq!(sent.built, anchors.borrow()[0]);

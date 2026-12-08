@@ -420,17 +420,12 @@ EOF
 
       Which apps the now-playing agent can see is a property of Windows, not of
       the agent -- ask it:  ak820 probe
-      The older Python agents (the fallback) install with
-        powershell -ExecutionPolicy Bypass -File hostagent\install-agents-windows.ps1
 EOF
   else
     cat <<'EOF'
 
   Host agent (clock sync + now-playing on the LCD): the Rust daemon, built
   from ak820-agent/ and installed with `ak820 install --clock` -- see README.md.
-  The older agents (the fallback):
-
-    hostagent/install-agents.sh
 EOF
   fi
 else

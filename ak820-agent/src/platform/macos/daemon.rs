@@ -159,7 +159,9 @@ pub fn clock_is_ours() -> Result<(), String> {
         Ok(None) => {}
         Ok(Some(_)) => {
             return Err(format!(
-                "the Python timekeeper {TIMEKEEPER} is loaded; `ak820 install --clock` retires it, or run without --clock"
+                "{TIMEKEEPER}, a leftover of the retired Python timekeeper, is loaded. Remove it with \
+                 `ak820 install --clock`, or beside AK820 Agent with its own copy: \
+                 /Applications/AK820\\ Agent.app/Contents/MacOS/ak820 uninstall"
             ))
         }
         Err(e) => return Err(format!("cannot establish whether {TIMEKEEPER} is loaded ({e})")),
@@ -169,8 +171,9 @@ pub fn clock_is_ours() -> Result<(), String> {
             Ok(true) => {}
             Ok(false) => {
                 return Err(format!(
-                    "{TIMEKEEPER} is not disabled, so launchd starts it at the next login beside this; \
-                     `ak820 install --clock` disables it"
+                    "{TIMEKEEPER}, a leftover of the retired Python timekeeper, is not disabled, so launchd \
+                     starts it at the next login beside this. Remove it with `ak820 install --clock`, or \
+                     beside AK820 Agent with its own copy: /Applications/AK820\\ Agent.app/Contents/MacOS/ak820 uninstall"
                 ))
             }
             Err(e) => return Err(format!("cannot establish whether {TIMEKEEPER} is disabled ({e})")),

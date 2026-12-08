@@ -788,8 +788,10 @@ a 2-pin connector to a gutted-switch plug.
   each time, once only at the hub end. Unproven between a short under the
   perfboard (above) and back-power from the sensors over the STEMMA bus.
   Each unplug restarts the drain's charge count (`history/current-status-to-20261126.md`).
-- **The keymap, since 02:16 11-03:** (0,13) is F19 and (3,14) F20 on
-  both base layers. F19 is what the Mac's F19 listener and
+- **The keymap, from 02:16 11-03 to 12-07:** (0,13) was F19 and (3,14) F20
+  on both base layers. ⚠️ By white's 12-07 dump they are Play and End again,
+  and the default keymap has Play on (0,13) since `8e10d62e13`: remap them
+  before a presser run. F19 is what the Mac's F19 listener and
   `keydrop_test.py` watch. With the plugs in, JD can only press these keys
   with tweezers, so the agents may remap them as the tests need. His
   keymap before is `~/Documents/ak820pro-keymap-before-presser-20261103.json`

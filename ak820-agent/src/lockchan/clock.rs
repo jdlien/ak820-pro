@@ -34,6 +34,32 @@ use crate::clock::host::LocalTime;
 pub const EVERY: Duration = Duration::from_secs(600);
 /// No two frames closer than this but for an offset change or a step.
 pub const MIN_GAP: Duration = Duration::from_secs(300);
+
+/// How often a sender's frames go: [`EVERY`] and [`MIN_GAP`] for Bluetooth's
+/// lock-LED channel, whose frames are slow and whose latency is wide; the
+/// dongle's own (`radio::CADENCE`, RADIO-CLOCK-PLAN revision 3) is a minute,
+/// so the board's fine trim tracks an ILRC whose rate moves in minutes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Cadence {
+    pub every: Duration,
+    pub min_gap: Duration,
+    /// A discontinuity's STEPPED ends at the first STEPPED frame the board
+    /// confirms, not at [`QUARANTINE`]: the dongle's windows are a minute,
+    /// so the one the STEPPED frame opens is the only one that spans the
+    /// discontinuity, and the board writes its PCF at each STEPPED frame
+    /// (RADIO-CLOCK-PLAN R3-4/R3-5; codex, revision 3's second verify).
+    /// The confirmation counts only for the target that gave it
+    /// ([`ClockSched::set_target`]), and a USB set doesn't end it: either
+    /// could be another keyboard's (its third and fourth verifies).
+    /// Bluetooth's windows reach an hour: it keeps the quarantine.
+    pub one_step: bool,
+}
+
+impl Default for Cadence {
+    fn default() -> Self {
+        Cadence { every: EVERY, min_gap: MIN_GAP, one_step: false }
+    }
+}
 /// After a failed write.
 pub const RETRY: Duration = Duration::from_secs(30);
 /// The board refuses a clock frame this long after raw HID set its clock
@@ -184,10 +210,29 @@ pub struct ClockSched {
     /// board's window) or [`QUARANTINE`] passes (no window that long trims),
     /// not cleared by a refused or pending one (codex, the implementation's
     /// review, 5).
-    taint: Option<Instant>,
+    /// And the target it was for: only that target's confirmation clears it
+    /// (codex, revision 3's fifth verify); BT's target is always 0.
+    taint: Option<(Instant, u64)>,
+    cadence: Cadence,
+    /// When a STEPPED frame was last confirmed applied, and to which target
+    /// ([`Cadence::one_step`]).
+    stepped_applied: Option<(Instant, u64)>,
+    /// The keyboard frames go to now, as the sender knows it (the radio:
+    /// its acquisition and the link's session); 0 for one that can't tell.
+    target: u64,
 }
 
 impl ClockSched {
+    /// A scheduler for a sender with its own [`Cadence`].
+    pub fn with_cadence(cadence: Cadence) -> Self {
+        ClockSched { cadence, ..Default::default() }
+    }
+
+    /// The target the next frames go to (see `target`).
+    pub fn set_target(&mut self, target: u64) {
+        self.target = target;
+    }
+
     pub fn due(&self) -> Option<Instant> {
         self.due.map(|d| self.floor.map_or(d, |f| d.max(f)))
     }
@@ -200,11 +245,14 @@ impl ClockSched {
     /// within the quarantine of a discontinuity no acknowledged USB set has
     /// followed, or before any observation.
     pub fn host_stepped(&self, now: Instant) -> bool {
-        if self.taint.is_some_and(|t| now < t + QUARANTINE) {
+        if self.taint.is_some_and(|(t, _)| now < t + QUARANTINE) {
             return true;
         }
         match self.stepped_at {
             None => true,
+            Some(s) if self.cadence.one_step => {
+                now < s + QUARANTINE && !self.stepped_applied.is_some_and(|(a, t)| a >= s && t == self.target)
+            }
             Some(s) => now < s + QUARANTINE && self.usb_set.is_none_or(|u| u < s),
         }
     }
@@ -241,7 +289,7 @@ impl ClockSched {
     pub fn reacquired(&mut self, not_before: Instant, usb_clock_last: Option<Instant>) {
         self.acquired(not_before, usb_clock_last);
         if let Some(s) = self.last_sent {
-            let gap = s + MIN_GAP;
+            let gap = s + self.cadence.min_gap;
             self.floor = self.floor.map(|f| f.max(gap));
             self.due = self.floor;
         }
@@ -249,14 +297,17 @@ impl ClockSched {
 
     /// Frames carry STEPPED from `at` (see `taint`).
     pub fn taint_next(&mut self, at: Instant) {
-        self.taint = Some(at);
+        self.taint = Some((at, self.target));
     }
 
     /// A frame the board confirmed it applied: one that carried STEPPED
     /// restarted the board's trim window, so the taint has done its work.
     pub fn applied(&mut self, carried_stepped: bool) {
         if carried_stepped {
-            self.taint = None;
+            if self.taint.is_some_and(|(_, t)| t == self.target) {
+                self.taint = None;
+            }
+            self.stepped_applied = self.last_sent.map(|a| (a, self.target));
         }
     }
 
@@ -265,14 +316,18 @@ impl ClockSched {
     pub fn maybe_sent(&mut self, done: Instant) {
         self.last_sent = Some(done);
         if self.due.is_some() {
-            self.due = Some(done + MIN_GAP);
+            self.due = Some(done + self.cadence.min_gap);
         }
     }
 
     /// The channel was revoked: nothing is due until the next acquisition.
+    /// A STEPPED frame's confirmation is forgotten: the next acquisition may
+    /// be another keyboard, whose window still spans the discontinuity
+    /// (codex, revision 3's third verify).
     pub fn revoked(&mut self) {
         self.due = None;
         self.floor = None;
+        self.stepped_applied = None;
     }
 
     /// The wake guess fired at `now`.
@@ -282,7 +337,7 @@ impl ClockSched {
         }
         let mut t = now + super::sender::WAKE_DELAY;
         if let Some(s) = self.last_sent {
-            t = t.max(s + MIN_GAP);
+            t = t.max(s + self.cadence.min_gap);
         }
         // The wake's delay is a lower bound whatever was due (codex, the
         // clock's second verify, 2): one held back by the idle gate, or due
@@ -323,7 +378,7 @@ impl ClockSched {
     pub fn sent(&mut self, done: Instant) {
         self.last_sent = Some(done);
         if self.due.is_some() {
-            self.due = Some(done + EVERY);
+            self.due = Some(done + self.cadence.every);
         }
     }
 
@@ -475,6 +530,91 @@ mod tests {
         c.sent(floor + s(1));
         c.woke(floor + s(400));
         assert_eq!(c.due(), Some(floor + s(400) + crate::lockchan::sender::WAKE_DELAY));
+    }
+
+    #[test]
+    fn a_cadence_sets_the_period_and_the_gap() {
+        let t0 = Instant::now();
+        let s = |n: u64| Duration::from_secs(n);
+        let minute = Cadence { every: s(60), min_gap: s(60), one_step: true };
+        let mut c = ClockSched::with_cadence(minute);
+        c.acquired(t0, None);
+        c.sent(t0);
+        assert_eq!(c.due(), Some(t0 + s(60)));
+        // Possibly applied: the next after its gap.
+        c.maybe_sent(t0 + s(10));
+        assert_eq!(c.due(), Some(t0 + s(70)));
+        // A requalification within the gap waits it out; past it, at once.
+        c.revoked();
+        c.reacquired(t0 + s(30), None);
+        assert_eq!(c.due(), Some(t0 + s(70)));
+        c.revoked();
+        c.reacquired(t0 + s(200), None);
+        assert_eq!(c.due(), Some(t0 + s(200)));
+        // Bluetooth's, the default, unchanged.
+        let mut b = ClockSched::default();
+        b.acquired(t0, None);
+        b.sent(t0);
+        assert_eq!(b.due(), Some(t0 + EVERY));
+        assert_eq!(Cadence::default(), Cadence { every: EVERY, min_gap: MIN_GAP, one_step: false });
+    }
+
+    #[test]
+    fn one_step_ends_a_discontinuitys_stepped_at_its_first_confirmed_frame() {
+        let t0 = Instant::now();
+        let s = |n: u64| Duration::from_secs(n);
+        for one_step in [true, false] {
+            let mut c = ClockSched::with_cadence(Cadence { every: s(60), min_gap: s(60), one_step });
+            c.acquired(t0, None);
+            c.observe(t0, 1_000_000, 0); // the first observation: a discontinuity
+            assert!(c.host_stepped(t0 + s(1)));
+            // A STEPPED frame sent and confirmed.
+            c.sent(t0 + s(2));
+            c.applied(true);
+            assert_eq!(c.host_stepped(t0 + s(62)), !one_step, "one_step {one_step}");
+            // A plain frame confirmed changes nothing; a new step starts again.
+            c.applied(false);
+            assert_eq!(c.host_stepped(t0 + s(63)), !one_step);
+            c.observe(t0 + s(100), 1_000_000 + 100_000 + 5_000, 0); // the wall clock jumped 5 s
+            assert!(c.host_stepped(t0 + s(101)));
+            c.sent(t0 + s(102));
+            c.applied(true);
+            assert_eq!(c.host_stepped(t0 + s(160)), !one_step);
+            // A release forgets the confirmation: the next acquisition may be
+            // another keyboard, so within the quarantine it marks one frame
+            // again.
+            c.revoked();
+            c.reacquired(t0 + s(200), None);
+            assert!(c.host_stepped(t0 + s(200)));
+            if one_step {
+                // A taint for target 3 outlives target 4's confirmation and
+                // ends at its own (codex, revision 3's fifth verify).
+                c.set_target(3);
+                c.taint_next(t0 + s(200));
+                c.set_target(4);
+                c.sent(t0 + s(201));
+                c.applied(true);
+                assert!(c.host_stepped(t0 + s(202)), "another keyboard's confirmation");
+                c.set_target(3);
+                c.sent(t0 + s(203));
+                c.applied(true);
+                assert!(!c.host_stepped(t0 + s(204)));
+                // Confirmed on target 1; another target (a swapped dongle's
+                // new session) marks again, and a USB set doesn't end it.
+                c.set_target(1);
+                c.sent(t0 + s(201));
+                c.applied(true);
+                assert!(!c.host_stepped(t0 + s(210)));
+                c.set_target(2);
+                assert!(c.host_stepped(t0 + s(211)));
+                c.usb_set(t0 + s(212));
+                assert!(c.host_stepped(t0 + s(213)), "a USB set may be another keyboard's");
+                c.set_target(1);
+                assert!(!c.host_stepped(t0 + s(214)));
+            }
+            // Bluetooth's quarantine still ends on its own.
+            assert!(!c.host_stepped(t0 + s(100) + QUARANTINE));
+        }
     }
 
     #[test]

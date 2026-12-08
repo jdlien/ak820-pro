@@ -107,8 +107,10 @@ AK820 Agent.app/Contents/
   and links there.
 - **Older agents:** if `~/Library/LaunchAgents/com.jdlien.ak820pro.agent.plist`,
   the bash now-playing agent or the Python timekeeper is installed, the
-  switch stays off and the window shows `ak820 uninstall` (and
-  `hostagent/install-agents.sh --uninstall` for the old two).
+  switch stays off and the window shows `ak820 uninstall`. The old two are
+  retired (12-08): their installer is deleted, and the bundled CLI's
+  `uninstall` (the app's `Contents/MacOS/ak820`) removes a leftover of
+  either. An older installed CLI's `uninstall` would start them again.
 - **Fences** (review P0 2): the bundled CLI's `install` refuses while the
   app's job is registered; the daemon takes a machine-wide clock lock, so a
   second user's agent, or the Python timekeeper started by
@@ -251,10 +253,13 @@ resident but the agent.
 
 - **Sparkle 2** through SwiftPM, as in Blaze Viewer; asks before
   installing. `CFBundleVersion` increases with every release.
-- **The feed is published last and stays put:** `site/appcast.xml`, read
-  straight from the repository
-  (`https://raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml`),
-  committed only after the release's disk image is uploaded, so it never
+- **The feed is published last and stays put:** `site/appcast.xml` on
+  main, read through JD's own domain
+  (`https://downloads.jdlien.com/ak820-agent/mac/appcast.xml`, the URL
+  compiled into every copy from v0.6.0: a Caddy reverse proxy on JD's
+  droplet to `raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml`,
+  byte for byte, set up 12-08; if the repository ever moves, that one line is
+  re-pointed, never redirected), committed only after the release's disk image is uploaded, so it never
   points at a missing file; `release-macos.sh --check-feed` then waits until
   it offers the new version at the signed length. Not the Pages site
   (12-07): its one workflow gates on the power page's checks, so a failing

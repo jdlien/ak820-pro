@@ -69,7 +69,8 @@ the user's).
     the look could drop the computer you're typing on. A slot that won't
     connect would also leave a load half done (P3's failure cases).
 12. **Two keys, Next profile and Previous profile, not one per slot.**
-    They're custom keycodes, assignable in VIA and unbound by default ("Next
+    They're custom keycodes, assignable in VIA, unbound by default until the
+    default keymap put them on `Fn`+`A` and `Fn`+`S` (12-07) ("Next
     and previous profile keys", below). JD's Fn+1-4 are F1-F4 (the 65%
     habit), and a key per slot would use four. He may later move the pair
     onto his hue or speed hotkeys, since the menu now changes those.

@@ -52,10 +52,12 @@ Uninstalling
   them by hand if you want them gone.
 
 If you installed the agent from the repository by hand before
-  (ak820 install, or hostagent/install-agents.sh), the app won't switch on beside
-  it: two agents would fight over the clock. Remove the old one first:
-    ~/Library/Application\ Support/ak820pro/bin/ak820 uninstall
-  and, if you ran the older scripts, hostagent/install-agents.sh --uninstall.
+  (ak820 install), the app won't switch on beside it: two agents would fight
+  over the clock. Remove the old one first, with the app's own copy of ak820:
+    /Applications/AK820\ Agent.app/Contents/MacOS/ak820 uninstall
+  That also removes anything left of the older scripts (the bash now-playing
+  agent and the Python timekeeper, retired since). Not the older copy in
+  ~/Library/Application Support/ak820pro/bin: that one starts them again.
 
 Known limits
   Now playing reads macOS's private now-playing service through a small helper

@@ -62,6 +62,69 @@ static bool rejects(lockchan_frame_t f) {
     return !ok;
 }
 
+/* One simulated dongle run for the fine rule (RADIO-CLOCK-PLAN revision 3):
+ * the board's period from `per`, the ILRC's true one `truth`; a frame every
+ * 60 s with latency noise up to +-2.5 ms (G1, the Mac: p10..p90 5.0..7.5
+ * around 6.2); frames 20-29 drift `ramp` ppm/s; frame 150 a sudden 1,000 ppm;
+ * late frames the host can't see (gremlin's G1 tail): 71.1 ms at 40, and the
+ * run 18.6, 10.2, 13.8 ms at 90-92. A frame's set leaves the board behind by
+ * its delay; the next frame's offset is that delay minus its own, minus what
+ * the board gained. */
+typedef struct { double worst, step_worst; int bad, jumps, settled_by, outliers; } sim_t;
+static sim_t sim_fine(uint32_t per, double truth, double ramp, uint32_t seed) {
+    sim_t o = {0};
+    double d_prev = 0;
+    rtc_ft_rec_t prev = {0};
+    enum { N = 240 };
+    int32_t offs[N];
+    bool moved[N];
+    for (int k = 0; k < N; k++) {
+        seed = seed * 1103515245u + 12345u;
+        double d = (double)((int)((seed >> 16) % 51) - 25) / 10.0;
+        if (k == 40) d += 71.1;
+        if (k == 90) d += 18.6;
+        if (k == 91) d += 10.2;
+        if (k == 92) d += 13.8;
+        if (k >= 20 && k < 30) truth += truth * ramp * 60.0 / 1e6;
+        if (k == 150) truth += truth * 1000.0 / 1e6;
+        double gained = 60000.0 * (truth - (double)per) / ((double)per + 1.0);
+        offs[k] = (int32_t)(d_prev - d - gained);   /* what the board reports and the agent logs */
+        uint32_t was = per;
+        per = rtc_frame_trim_fine(per, offs[k], 60, prev, &prev);
+        moved[k] = per != was;
+        d_prev = d;
+    }
+    /* Scored as G2 scores the log: a delivery outlier is an offset past 50
+     * ms answered on the next frame by one of the other sign at least half
+     * its size; such a pair is counted apart, and the period must not move
+     * across it. Everything else from the fourth frame, but the step's five,
+     * must stay within 50 ms (codex, revision 3's fourth verify). */
+    int quiet = 0;
+    for (int k = 0; k < N; k++) {
+        int32_t a = offs[k], m = a < 0 ? -a : a;
+        bool pair = false;
+        if (k + 1 < N && m > 50) {
+            int32_t b = offs[k + 1], mb = b < 0 ? -b : b;
+            pair = (a > 0) != (b > 0) && 2 * (mb < m ? mb : m) >= (mb > m ? mb : m);
+        }
+        if (pair) {
+            o.outliers++;
+            if (moved[k] || moved[k + 1]) o.jumps++;
+            quiet = 0;
+            k++;
+            continue;
+        }
+        bool step = k >= 150 && k < 155;
+        if (step && m > o.step_worst) o.step_worst = m;
+        if (k >= 3 && !step && m > 50) o.bad++;
+        if (k >= 3 && !step && m > o.worst) o.worst = m;
+        if (k >= 155 && k < 160 && m > 15) o.bad++;
+        quiet = m < 50 ? quiet + 1 : 0;   /* settled: three frames running under 50 ms */
+        if (!o.settled_by && quiet == 3) o.settled_by = k - 2;
+    }
+    return o;
+}
+
 int main(void) {
     lockchan_media_t m;
 
@@ -491,32 +554,33 @@ int main(void) {
      * published. */
     {
         rtc_ft_t w = {0};
+        rtc_ft_rec_t rec;
         const rtc_ft_snap_t a = { .secs = 1000, .credit = 7, .p = 32463, .gen = 5, .sleeps = 3 };
         rtc_ft_snap_t n = a;
         n.secs = 1601;
         int8_t sg = 9;
         /* Never opened: nothing, and the window's sign handed back. */
-        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, &sg) == 32463 && sg == 0);
-        rtc_ft_open(&w, &a);
-        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, &sg) == 32506 && sg == 1);
+        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, false, &sg, &rec) == 32463 && sg == 0);
+        rtc_ft_open(&w, &a, false, (rtc_ft_rec_t){0});
+        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, false, &sg, &rec) == 32506 && sg == 1);
         CHECK(w.sign == 0 && w.trims == 0 && w.period == 0);              /* a rejected set leaves it so */
         /* Not under SOF, nor while a slew runs. */
-        CHECK(rtc_ft_propose(&w, &n, true, false, -1616, &sg) == 32463);
-        CHECK(rtc_ft_propose(&w, &n, false, true, -1616, &sg) == 32463);
+        CHECK(rtc_ft_propose(&w, &n, true, false, -1616, false, &sg, &rec) == 32463);
+        CHECK(rtc_ft_propose(&w, &n, false, true, -1616, false, &sg, &rec) == 32463);
         /* Anything that moved the clock or its rate since the open. */
         rtc_ft_snap_t m;
-        m = n; m.gen++;    CHECK(rtc_ft_propose(&w, &m, false, false, -1616, &sg) == 32463);
-        m = n; m.sleeps++; CHECK(rtc_ft_propose(&w, &m, false, false, -1616, &sg) == 32463);
-        m = n; m.credit++; CHECK(rtc_ft_propose(&w, &m, false, false, -1616, &sg) == 32463);
-        m = n; m.p = 32470; CHECK(rtc_ft_propose(&w, &m, false, false, -1616, &sg) == 32470);
+        m = n; m.gen++;    CHECK(rtc_ft_propose(&w, &m, false, false, -1616, false, &sg, &rec) == 32463);
+        m = n; m.sleeps++; CHECK(rtc_ft_propose(&w, &m, false, false, -1616, false, &sg, &rec) == 32463);
+        m = n; m.credit++; CHECK(rtc_ft_propose(&w, &m, false, false, -1616, false, &sg, &rec) == 32463);
+        m = n; m.p = 32470; CHECK(rtc_ft_propose(&w, &m, false, false, -1616, false, &sg, &rec) == 32470);
         /* Wraps: the seconds count across its end. */
         rtc_ft_t ww = {0};
         rtc_ft_snap_t aw = a; aw.secs = 0xFFFFFF00u;
-        rtc_ft_open(&ww, &aw);
+        rtc_ft_open(&ww, &aw, false, (rtc_ft_rec_t){0});
         rtc_ft_snap_t nw = aw; nw.secs = 0xFFFFFF00u + 601u;
-        CHECK(rtc_ft_propose(&ww, &nw, false, false, -1616, &sg) == 32506);
+        CHECK(rtc_ft_propose(&ww, &nw, false, false, -1616, false, &sg, &rec) == 32506);
         /* Published: counted, the sign kept for the next. */
-        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, &sg) == 32506);
+        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, false, &sg, &rec) == 32506);
         rtc_ft_publish(&w, 32463, 32506, sg);
         CHECK(w.trims == 1 && w.period == 32506 && w.sign == 1);
         /* A set with nothing to trim keeps the count; its sign is kept. */
@@ -524,12 +588,245 @@ int main(void) {
         CHECK(w.trims == 1 && w.period == 32506 && w.sign == 0);
         /* Dropped (the legacy set, SOF's exit): nothing until reopened. */
         rtc_ft_drop(&w);
-        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, &sg) == 32463);
+        CHECK(rtc_ft_propose(&w, &n, false, false, -1616, false, &sg, &rec) == 32463);
         rtc_ft_snap_t b = n; b.p = 32506;
-        rtc_ft_open(&w, &b);
+        rtc_ft_open(&w, &b, false, (rtc_ft_rec_t){0});
         rtc_ft_snap_t c = b; c.secs += 600;
         w.sign = 1;
-        CHECK(rtc_ft_propose(&w, &c, false, false, -800, &sg) == 32549 && sg == 1);   /* agreed: all of it */
+        CHECK(rtc_ft_propose(&w, &c, false, false, -800, false, &sg, &rec) == 32549 && sg == 1);   /* agreed: all of it */
+    }
+
+
+    /* Revision 3's fine rule (rtc_frame_trim_fine; RADIO-CLOCK-PLAN R3-3). */
+    {
+        rtc_ft_rec_t r, none = {0}, up = {.ok = true, .ppm = 2500}, down = {.ok = true, .ppm = -2500};
+        /* The window: 45 .. 3600 s. */
+        CHECK(rtc_frame_trim_fine(32500, -150, 44, up, &r) == 32500 && !r.ok);
+        CHECK(rtc_frame_trim_fine(32500, -150, 3601, up, &r) == 32500 && !r.ok);
+        CHECK(rtc_frame_trim_fine(32500, -150, 45, none, &r) == 32500 && r.ok && r.ppm == 3333);
+        /* The floor is an offset: 7 ms is nothing, 8 ms is a measure. */
+        CHECK(rtc_frame_trim_fine(32500, -7, 60, up, &r) == 32500 && !r.ok);
+        CHECK(rtc_frame_trim_fine(32500, 7, 60, down, &r) == 32500 && !r.ok);
+        CHECK(rtc_frame_trim_fine(32500, -8, 60, none, &r) == 32500 && r.ok && r.ppm == 133);
+        /* The first window measures and doesn't trim; agreeing, it does. */
+        CHECK(rtc_frame_trim_fine(32500, -150, 60, none, &r) == 32500 && r.ok && r.ppm == 2500);
+        CHECK(rtc_frame_trim_fine(32500, -150, 60, up, &r) == 32581);                        /* 32501 * 2500 ppm */
+        CHECK(!r.ok && r.ppm == 8);           /* what's left: 81 counts are 2492 ppm, 0.5 ms a minute: under the floor */
+        CHECK(rtc_frame_trim_fine(32500, 150, 60, down, &r) == 32419 && !r.ok && r.ppm == -8);
+        /* Disagreeing: nothing, the measure kept. */
+        CHECK(rtc_frame_trim_fine(32500, 150, 60, up, &r) == 32500 && r.ok && r.ppm == -2500);
+        /* A previous window under the floor or not measured: nothing. */
+        CHECK(rtc_frame_trim_fine(32500, -150, 60, (rtc_ft_rec_t){.ok = false, .ppm = 2500}, &r) == 32500);
+        CHECK(rtc_frame_trim_fine(32500, -150, 60, (rtc_ft_rec_t){.ok = true, .ppm = 0}, &r) == 32500);
+        /* By the smaller rate, either way round. */
+        CHECK(rtc_frame_trim_fine(32500, -89, 60, (rtc_ft_rec_t){.ok = true, .ppm = 300}, &r) == 32509);   /* 1483 vs 300 */
+        CHECK(rtc_frame_trim_fine(32500, -18, 60, up, &r) == 32509);                                       /* 300 vs 2500 */
+        CHECK(rtc_frame_trim_fine(32500, 18, 60, down, &r) == 32491);
+        /* Settled after a large correction, then one frame 65 ms late:
+         * what the trim left is all it agrees with, so nothing moves (codex,
+         * revision 3's review: the raw rate kept, it trimmed 35 counts). */
+        {
+            rtc_ft_rec_t a, b, c2;
+            uint32_t q = rtc_frame_trim_fine(32500, -150, 60, none, &a);    /* 2500 ppm, measured */
+            q = rtc_frame_trim_fine(q, -150, 60, a, &b);                    /* agreed: 81 counts */
+            CHECK(q == 32581 && b.ppm == 8 && !b.ok);
+            q = rtc_frame_trim_fine(q, -65, 60, b, &c2);                    /* late: 1083 ppm */
+            CHECK(q == 32581 && c2.ok && c2.ppm == 1083);
+            q = rtc_frame_trim_fine(q, 65, 60, c2, &c2);                    /* its set's delay, back */
+            CHECK(q == 32581 && c2.ppm == -1083);
+            q = rtc_frame_trim_fine(q, 2, 60, c2, &c2);
+            CHECK(q == 32581 && !c2.ok);
+        }
+        /* A remainder under the floor is no evidence (codex, revision 3's
+         * verify, must-fix 1): -144 then -150 trims 78 counts and leaves
+         * 101 ppm, 6 ms a minute; a 65 ms late frame then trims nothing.
+         * And the same reversed. */
+        {
+            rtc_ft_rec_t a, b, c2;
+            uint32_t q = rtc_frame_trim_fine(32500, -144, 60, none, &a);
+            q = rtc_frame_trim_fine(q, -150, 60, a, &b);
+            CHECK(q == 32578 && !b.ok);
+            CHECK(rtc_frame_trim_fine(q, -65, 60, b, &c2) == 32578 && c2.ok);
+            q = rtc_frame_trim_fine(32500, 144, 60, none, &a);
+            q = rtc_frame_trim_fine(q, 150, 60, a, &b);
+            CHECK(q == 32422 && !b.ok);
+            CHECK(rtc_frame_trim_fine(q, 65, 60, b, &c2) == 32422 && c2.ok);
+        }
+        /* The floor's check is exact, before rounding to ppm (codex,
+         * revision 3's second verify): at 32550, -95 then -102 trims 51
+         * counts and leaves 7.99 ms, which must not count. */
+        {
+            rtc_ft_rec_t a, b, c2;
+            uint32_t q = rtc_frame_trim_fine(32550, -95, 60, none, &a);
+            q = rtc_frame_trim_fine(q, -102, 60, a, &b);
+            CHECK(q == 32601 && !b.ok);
+            CHECK(rtc_frame_trim_fine(q, -65, 60, b, &c2) == 32601);
+            q = rtc_frame_trim_fine(32550, 95, 60, none, &a);
+            q = rtc_frame_trim_fine(q, 102, 60, a, &b);
+            CHECK(q == 32499 && !b.ok);
+            CHECK(rtc_frame_trim_fine(q, 65, 60, b, &c2) == 32499);
+        }
+        /* Outside the clamp (the legacy trim's bounds are wider): recovery to
+         * it, the evidence discarded. */
+        CHECK(rtc_frame_trim_fine(41000, -150, 60, up, &r) == 40000 && !r.ok);
+        CHECK(rtc_frame_trim_fine(27000, 150, 60, down, &r) == 28000 && !r.ok);
+        /* A trim the clamp cut short leaves the rest to agree with. */
+        CHECK(rtc_frame_trim_fine(39990, -600, 60, (rtc_ft_rec_t){.ok = true, .ppm = 10000}, &r) == 40000 && r.ok && r.ppm > 9000);
+        /* Past the cap: one window alone is a measure, not a trim (a host's
+         * step); two agreeing are followed at the cap (codex, must-fix 4). */
+        CHECK(rtc_frame_trim_fine(32500, -601, 60, none, &r) == 32500 && r.ok && r.ppm == 10016);
+        CHECK(rtc_frame_trim_fine(32500, 601, 60, up, &r) == 32500 && r.ok && r.ppm == -10016);
+        CHECK(rtc_frame_trim_fine(32500, -1200, 60, (rtc_ft_rec_t){.ok = true, .ppm = 20000}, &r) == 32825);
+        CHECK(r.ok && r.ppm == 10001);
+        CHECK(rtc_frame_trim_fine(32500, -600, 60, (rtc_ft_rec_t){.ok = true, .ppm = 10000}, &r) == 32825 && !r.ok);
+        CHECK(rtc_frame_trim_fine(32500, (int64_t)1 << 40, 60, up, &r) == 32500 && !r.ok);
+        /* Any record, the extremes too: no negation to overflow (codex,
+         * revision 3's fourth verify). */
+        CHECK(rtc_frame_trim_fine(32500, 150, 60, (rtc_ft_rec_t){.ok = true, .ppm = INT32_MIN}, &r) == 32419 && !r.ok && r.ppm == -8);
+        CHECK(rtc_frame_trim_fine(32500, -150, 60, (rtc_ft_rec_t){.ok = true, .ppm = INT32_MAX}, &r) == 32581 && !r.ok && r.ppm == 8);
+        /* The 32-bit bound: 2,000 s of offset is still a measure, past it none. */
+        CHECK(rtc_frame_trim_fine(32500, -2000000, 3600, none, &r) == 32500 && r.ok && r.ppm == 555555);
+        CHECK(rtc_frame_trim_fine(32500, 2000000, 3600, none, &r) == 32500 && r.ok && r.ppm == -555555);
+        CHECK(rtc_frame_trim_fine(32500, -2000001, 3600, up, &r) == 32500 && !r.ok);
+        CHECK(rtc_frame_trim_fine(40000, -2000000, 45, (rtc_ft_rec_t){.ok = true, .ppm = 44444444}, &r) == 40000);
+        /* The clamp. */
+        CHECK(rtc_frame_trim_fine(39990, -600, 60, (rtc_ft_rec_t){.ok = true, .ppm = 10000}, &r) == 40000);
+        CHECK(rtc_frame_trim_fine(28010, 600, 60, (rtc_ft_rec_t){.ok = true, .ppm = -10000}, &r) == 28000);
+
+        /* Simulated boards on the dongle (sim_fine above): a frame every
+         * 60 s with G1's latency noise and gremlin's late frames, a warm-up
+         * drifting 4 ppm/s either way, a sudden 1,000 ppm step. From the
+         * fourth frame the offset each frame reports stays under 50 ms (G2's
+         * steady gate) but at a late frame and the one after it, a delivery
+         * outlier counted apart (gremlin's 71 ms reads about -67 then +65),
+         * across which the period doesn't move at all; the
+         * warm-up's worst is about 40 ms (the smaller rate lags a window,
+         * and a remainder under the floor waits a window more: codex's
+         * replay through the real setter gave -40 and +39). The step is gone
+         * within five frames. */
+        sim_t up4 = sim_fine(32463, 32550, 4.0, 777), down4 = sim_fine(32463, 32550, -4.0, 4242);
+        CHECK(up4.bad == 0 && up4.jumps == 0 && up4.step_worst < 130 && up4.outliers >= 1);
+        CHECK(down4.bad == 0 && down4.jumps == 0 && down4.step_worst < 130 && down4.outliers >= 1);
+        printf("fine rule simulation: worst %.1f / %.1f ms from the fourth frame (ramps up / down), %.1f / %.1f ms through a 1,000 ppm step\n",
+               up4.worst, down4.worst, up4.step_worst, down4.step_worst);
+        /* A cold start from the fresh flash's seed, never on USB (codex,
+         * must-fix 4): the board 3.4% slow, a 2 s offset a minute, the
+         * coarse path at the cap; within ten frames under 50 ms. */
+        sim_t cold = sim_fine(33600, 32483, 0.0, 99);
+        CHECK(cold.settled_by > 0 && cold.settled_by <= 10);
+        printf("fine rule simulation: a cold start from 33600 settles by frame %d\n", cold.settled_by);
+    }
+
+    /* Revision 3's window (R3-2): fine only from a fine opening to a fine
+     * close; anything else keeps today's rules, and clears the record. */
+    {
+        rtc_ft_t w = {0};
+        rtc_ft_rec_t rec, up = {.ok = true, .ppm = 2500};
+        int8_t sg = 0;
+        const rtc_ft_snap_t a = { .secs = 1000, .credit = 7, .p = 32500, .gen = 5, .sleeps = 3 };
+        rtc_ft_snap_t n = a; n.secs = 1060;
+        /* Fine at both ends, the previous window agreeing: trims. */
+        rtc_ft_open(&w, &a, true, up);
+        CHECK(w.fine_open && w.prev.ok && w.prev.ppm == 2500);
+        CHECK(rtc_ft_propose(&w, &n, false, false, -150, true, &sg, &rec) == 32581 && !rec.ok && rec.ppm == 8);
+        /* A BT frame closing the same window: today's rules, 60 s is short. */
+        CHECK(rtc_ft_propose(&w, &n, false, false, -150, false, &sg, &rec) == 32500 && !rec.ok);
+        /* Not while a slew runs, nor anything that moved the clock: no measure. */
+        CHECK(rtc_ft_propose(&w, &n, false, true, -150, true, &sg, &rec) == 32500 && !rec.ok);
+        rtc_ft_snap_t m = n; m.sleeps++;
+        CHECK(rtc_ft_propose(&w, &m, false, false, -150, true, &sg, &rec) == 32500 && !rec.ok);
+        /* A window a BT set (or USB's, or a STEPPED frame's) opened: a fine
+         * frame closes it by today's rules, and the record is gone. */
+        rtc_ft_open(&w, &a, false, up);
+        CHECK(!w.fine_open && !w.prev.ok);
+        CHECK(rtc_ft_propose(&w, &n, false, false, -150, true, &sg, &rec) == 32500 && !rec.ok);
+        rtc_ft_snap_t far = a; far.secs = 1600;
+        sg = 0;
+        CHECK(rtc_ft_propose(&w, &far, false, false, -1500, true, &sg, &rec) == 32540 && !rec.ok);   /* 2500 ppm, halved */
+        /* A fine trim is the coarse rule's last trim too (codex, revision
+         * 3's verify): negative, then a BT close agreeing with neither is
+         * halved. */
+        {
+            rtc_ft_t h = {0};
+            rtc_ft_rec_t hr, down = {.ok = true, .ppm = -2500};
+            int8_t hs = 0;
+            h.sign = 1;
+            rtc_ft_open(&h, &a, true, down);
+            uint32_t np = rtc_ft_propose(&h, &n, false, false, 150, true, &hs, &hr);
+            CHECK(np == 32419 && hs == -1);
+            rtc_ft_publish(&h, 32500, np, hs);
+            CHECK(h.sign == -1);
+            rtc_ft_snap_t b2 = a; b2.p = 32419;
+            rtc_ft_open(&h, &b2, false, (rtc_ft_rec_t){0});
+            rtc_ft_snap_t c2 = b2; c2.secs += 600;
+            CHECK(rtc_ft_propose(&h, &c2, false, false, -1500, false, &hs, &hr) == 32459 && hs == 1);   /* 81, halved */
+        }
+        /* Dropped: no window, no record. */
+        rtc_ft_open(&w, &a, true, up);
+        rtc_ft_drop(&w);
+        CHECK(!w.valid && !w.fine_open && !w.prev.ok);
+        CHECK(rtc_ft_propose(&w, &n, false, false, -150, true, &sg, &rec) == 32500 && !rec.ok);
+    }
+
+    /* Revision 3's mark (R3-1): the dongle's commit is fine, through a retry;
+     * a BT commit isn't; the body can't say. */
+    {
+#define CLK(yy, mo, dd, wd, hh, mi, ss, ms) \
+        {yy, mo, dd, wd, hh, mi, ss, (uint8_t)((ms) & 0xFF), (uint8_t)((ms) >> 8), 0, 0xFF, 0x7F}
+        uint8_t now12[12] = CLK(26, 12, 7, 1, 22, 0, 0, 0);
+        lockchan_frame_t fc = frame(4, now12, 12);
+        fc.anchor_ms = 1000;
+        fc.commit_ms = 1000;
+        lockchan_clock_state_t st = LOCKCHAN_CLOCK_STATE_INIT;
+        fk_owned = false; fk_status = 1; fk_sets = 0;
+        lockchan_clock_commit_fine(&st, &fc, 1000, &fk_hooks);
+        CHECK(st.applied == 1 && fk_at.fine && !fk_at.stepped);
+        lockchan_clock_commit(&st, &fc, 1000, &fk_hooks);
+        CHECK(st.applied == 2 && !fk_at.fine);
+        st = (lockchan_clock_state_t)LOCKCHAN_CLOCK_STATE_INIT;
+        fk_status = LOCKCHAN_SET_RETRY;
+        lockchan_clock_commit_fine(&st, &fc, 1000, &fk_hooks);
+        CHECK(st.pending && fk_at.fine);
+        fk_status = 1;
+        lockchan_clock_poll(&st, 1500, &fk_hooks);
+        CHECK(!st.pending && st.applied == 1 && fk_at.fine && fk_at.ms == 500);
+        /* A BT frame replacing a pending fine one, and the other way: each
+         * sets with its own mark. An invalid replacement leaves the pending
+         * one, mark and all; a link loss drops it. */
+        st = (lockchan_clock_state_t)LOCKCHAN_CLOCK_STATE_INIT;
+        fk_status = LOCKCHAN_SET_RETRY;
+        lockchan_clock_commit_fine(&st, &fc, 1000, &fk_hooks);
+        lockchan_clock_commit(&st, &fc, 1100, &fk_hooks);
+        CHECK(st.pending && st.dropped == 1 && !fk_at.fine);
+        fk_status = 1;
+        lockchan_clock_poll(&st, 1200, &fk_hooks);
+        CHECK(!st.pending && !fk_at.fine);
+        st = (lockchan_clock_state_t)LOCKCHAN_CLOCK_STATE_INIT;
+        fk_status = LOCKCHAN_SET_RETRY;
+        lockchan_clock_commit(&st, &fc, 1000, &fk_hooks);
+        lockchan_clock_commit_fine(&st, &fc, 1100, &fk_hooks);
+        CHECK(st.pending && st.dropped == 1 && fk_at.fine);
+        uint8_t junk12[12] = CLK(26, 13, 7, 1, 22, 0, 0, 0);   /* month 13 */
+        lockchan_frame_t fj = frame(4, junk12, 12);
+        lockchan_clock_commit(&st, &fj, 1150, &fk_hooks);
+        CHECK(st.pending && st.rejected == 1 && st.t.fine);
+        fk_status = 1;
+        lockchan_clock_poll(&st, 1200, &fk_hooks);
+        CHECK(!st.pending && st.applied == 1 && fk_at.fine);
+        st = (lockchan_clock_state_t)LOCKCHAN_CLOCK_STATE_INIT;
+        fk_status = LOCKCHAN_SET_RETRY; fk_sets = 0;
+        lockchan_clock_commit_fine(&st, &fc, 1000, &fk_hooks);
+        lockchan_clock_drop(&st);
+        fk_status = 1;
+        lockchan_clock_poll(&st, 1200, &fk_hooks);
+        CHECK(!st.pending && st.dropped == 1 && st.applied == 0 && fk_sets == 1);
+        /* The body's bit 1 is still refused: the mark isn't the host's. */
+        uint8_t bad12[12] = CLK(26, 12, 7, 1, 22, 0, 0, 0);
+        bad12[9] = 0x02;
+        lockchan_frame_t fb = frame(4, bad12, 12);
+        lockchan_clock_t c;
+        CHECK(!lockchan_clock_parse(&fb, &c));
+#undef CLK
     }
 
     printf(fails ? "%d FAILED\n" : "lockchan_media: all passed\n", fails);

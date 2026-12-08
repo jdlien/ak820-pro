@@ -70,8 +70,11 @@ list:
 - **Indicators:** how bright the lock lights and the charging light are.
 - **Clock:** 24 h or 12 h, with or without seconds, the date, or off.
 - **Battery:** show the percentage, the hours left, or both.
-- **Profiles**, **Font**, **Reset settings**, **Diagnostics** (system info
-  and the health counters) and **Help** (the controls, the shortcuts, and a
+- **Music:** how the dashboard shows a song: the time into it, the time
+  left, the song with the clock kept in its place, or no song at all. A
+  preview under the choices shows each one.
+- **Profiles**, **Font**, **Reset settings**, **Diagnostics** (system info,
+  the health counters and the bootloader) and **Help** (the shortcuts, and a
   QR code back to this page).
 
 Typing still works with the menu open, and it closes itself after a minute
@@ -80,9 +83,9 @@ idle. Screenshots are the firmware's own frames, rendered by its host test.
 ### Profiles
 
 Save up to seven sets of settings: the lighting, the screen's level, the
-indicators, the clock, the battery readout and the font. Resting on a
+indicators, the clock, the battery readout, the font and the Music setting. Resting on a
 profile for 0.3 s previews it, and a profile can be renamed by typing on the
-keyboard. Bind **Prof+** and **Prof-** in VIA to step through them with a key.
+keyboard. `Fn`+`A` and `Fn`+`S` step to the previous and next one.
 
 **Each side of the Win/Mac switch remembers its own settings.** Flip the
 switch and the other side comes back as you left it, saved as a profile or
@@ -312,9 +315,15 @@ The menu covers all of these. They are here for speed.
 | `Fn`+`PgUp` / `PgDn` | Screen brightness |
 | `Fn`+`Home` | Screen on/off |
 | `Fn`+`C` | Clock format |
+| `Fn`+`M` | Music: the time into the song, the time left, Music+clock, or off |
+| `Fn`+`A` / `S` | Previous / next settings profile |
 | `Fn`+`B` | Power mode |
 | `Fn`+`D` | Health page (hold to reset its counters) |
 | `Fn`+`Esc` | Bootloader |
+
+A board updated with `flash.sh` keeps its own VIA keymap, where `Fn`+`M`,
+`Fn`+`A` and `Fn`+`S` may do nothing yet: bind VIA's **Music**, **Prof-** and
+**Prof+** keys (among its custom keycodes) on both Fn layers.
 
 ## Before you flash
 

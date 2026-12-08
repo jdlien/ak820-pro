@@ -1,15 +1,32 @@
 # How the dashboard shows what's playing: a Music setting (plan, revision 4, 2026-12-07)
 
-**Status: built and host-tested; revision 3's build on black through Warren
-since 12-07, revision 4 not yet on a board.** Revision 3 answers
+**Status: on the mainline since 12-07, for v0.6.0** (`ak820pro-jdlien`
+fast-forwarded from `0d8da8b797` to `45ffe4f400`, revision 4, with the
+dongle clock's `radio-clock` under it, then to `8e10d62e13`, the VIA keymap
+regenerated with `Fn`+`M`). On 12-08 the dongle clock's tracking fix
+(`clock-tracking`: main's agent sends dongle frames every 60 s, which only
+that fix trims) was merged on top, `b4e2960b4f`, the release's source; its
+G2 run 2 is deferred to after the release. The merge touches none of the
+Music setting's files. Its builds: daily 26,720 B below the settings store
+(heap gap 1,768 B), dev 356 B (heap gap 256 B).
+Revision 4 passed on black (`history/music-black-20261207/`): the board
+walk, Bootloader from Diagnostics, the flash round trip, the cable-out cases
+and JD's eye; not run there, the same-pass stress with a track over an hour.
+White has run it since 23:14 12-07 in `clock-tracking` (`db2499171c`); the
+daemon's health read at 12:10 12-08: no stall >= 25 ms, the loop's widest
+gap 10 ms. **The same-pass stress passed on white at ~12:20 12-08**: a DJ mix
+over an hour with a two-line title, Elapsed in the small face from the start
+(`0:mm:ss/1:mm:ss`, 15 characters against the big face's 12); `Fn`+`M` then
+Caps Lock at the play time's second edges, twice around the four values (each
+owner change and Elapsed to Remaining past an hour among them); `Fn`+`D`'s
+`stall>25` 0 before and after (`stall>10` 4 before). Revision 3
+answers
 codex's review of revision 2, and its review of the code after
 ([`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md),
 every finding of both dispositioned). It's built on `music-setting`
 (qmk_firmware-ak820pro, from `radio-clock` `066ba5e215`) while the dongle
 clock's accuracy gate runs
-(`plans/RADIO-CLOCK-PLAN.md`, G2). Nothing is flashed to white until G2 has
-passed and JD says so. Black (Warren's, on gremlin) can take it sooner, on
-Warren's word. It goes in a release after the dongle clock.
+(`plans/RADIO-CLOCK-PLAN.md`, G2), which it then joined on the mainline.
 
 **Revision 4** (after the page was seen on a board): the Music page shows
 a preview under its options, the dashboard's song and band as the value
@@ -208,12 +225,14 @@ characters at most, the overlay's limit).
   in a copy of an `ak820keymap.py dump`, edited and restored (the tool has no
   bind of its own). A fresh board gets it. The release notes say so.
 - **The VIA keymap is generated** (`scripts/keymap_to_c.py` from the board's
-  dump, never edited by hand), but white's dump of 12-07 differs from
-  `keymaps/via/keymap.c` in more than `Fn`+`M` (Play/Pause where the file has
-  F19; the profile keys on `Fn`+`A` and `Fn`+`S`), and a regeneration would
-  carry those too. Until JD decides, `MUSIC_MODE` is added at `Fn`+`M` on both
-  Fn layers by hand. The `default` keymap is the stock layout, with no
-  `Fn`+`C` either, and is left alone.
+  dump, never edited by hand). `MUSIC_MODE` went in at `Fn`+`M` by hand until
+  JD's call (12-07): `Fn`+`M` the default on both boards, and the file
+  regenerated from white's dump of 12-07 23:22, which has it on both Fn
+  layers (`8e10d62e13`). The regeneration carried white's two other changes
+  too: Play/Pause where the file had F19 (the bench presser's key) on both
+  base layers, and the profile keys on `Fn`+`A` and `Fn`+`S`. Black has
+  `Fn`+`M` bound on layers 1 and 3 as well. The `default` keymap is the stock
+  layout, with no `Fn`+`C` either, and is left alone.
 - Help's Shortcuts gains the line (`Fn+M      music`; Large: `Fn+M    music`),
   and `Fn+Esc` stays listed there for the bootloader.
 
@@ -482,9 +501,36 @@ Diagnostics, Help's two rows and Shortcuts) and
 [docs/display.md](../docs/display.md) ("The Music setting: who draws the
 song", marked as the branch's).
 
-**At the merge, not before** (they describe what boards run): the README
-(the menu's list gains Music and Diagnostics' bootloader, Help loses its
-controls; Profiles names the Music setting; the shortcut table gains
-`Fn`+`M`), `CLAUDE.md`'s "Stock Fn shortcuts" (`Fn`+`M`; Bootloader in
-Diagnostics; Help's two rows), and the release notes (the `Fn`+`M` binding
-for existing boards, the downgrade).
+**At the merge** (12-07): the README (the menu's list gains Music and
+Diagnostics' bootloader, Help loses its controls; Profiles names the Music
+setting; the shortcut table gains `Fn`+`M` and how to bind it), done;
+`CLAUDE.md`'s "Stock Fn shortcuts" (`Fn`+`M`; Bootloader in Diagnostics;
+Help's two rows), done on JD's word.
+
+**For v0.6.0's release notes**, ready to paste under the firmware's heading:
+
+> - **Music: how the dashboard shows a song.** A new **Music** row in the
+>   menu, in Bootloader's old place (Bootloader moves into Diagnostics),
+>   picks what the dashboard shows while a track plays: **Elapsed**, the time
+>   into the song as before; **Remaining**, the time left; **Music+clock**,
+>   the artist and title with the clock kept in its place; or **Off**, no
+>   song at all, just the clock. A preview under the choices shows each one,
+>   with the clock live in your format. `Fn`+`M` cycles them and names the
+>   new one on screen. The choice is saved, kept through a flash, and kept in
+>   profiles.
+> - **Help** has two rows now, Shortcuts (with `Fn`+`M`) and More info.
+>
+> - **The default keymap** (a board flashed fresh, or with `--no-backup`):
+>   Play/Pause on the top row's Delete key (it was F19, for the test bench),
+>   and the previous and next settings profile on `Fn`+`A` and `Fn`+`S`.
+>
+> **Upgrading from v0.5.0:** `flash.sh` restores your own VIA keymap, which
+> has nothing on `Fn`+`M` yet. Bind VIA's **Music** key on both Fn layers:
+> load this release's `via.json` (Settings, Show Design tab, Load Draft
+> Definition), then pick **Music** among the custom keycodes for `M` on
+> layers 1 and 3 (and, if you want them, **Prof-** and **Prof+** for `A`
+> and `S`). **Going back to v0.5.0:** an older firmware doesn't know
+> the Music setting; `flash.sh` restores your settings and profiles onto it
+> with Music back at Elapsed, and keeps your clock format.
+
+(`via.json` changes in v0.6.0: the Music key. The screen's assets don't.)

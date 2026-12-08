@@ -101,8 +101,15 @@ pub const LOCK_ERROR_BACKOFF: Duration = Duration::from_secs(60);
 
 /// A clock frame's write completing this long after its build: the board's
 /// time may be off by the difference, so the next frame carries STEPPED and
-/// closes no trim window (RADIO-CLOCK-PLAN A5).
-pub const WRITE_LATE: Duration = Duration::from_millis(25);
+/// closes no trim window (RADIO-CLOCK-PLAN A5). 10 ms since revision 3: the
+/// board trims from 60 s windows, and G1's build-to-write never passed 2.2 ms.
+pub const WRITE_LATE: Duration = Duration::from_millis(10);
+
+/// The dongle's clock cadence (RADIO-CLOCK-PLAN revision 3, R3-4): a frame a
+/// minute while qualified, so the board's fine trim tracks the ILRC, whose
+/// rate moved up to ~2,300 ppm between 10-minute windows in G2's first run.
+pub const CADENCE: clk::Cadence =
+    clk::Cadence { every: Duration::from_secs(60), min_gap: Duration::from_secs(60), one_step: true };
 
 /// The clock over the radio (`plans/RADIO-CLOCK-PLAN.md`, A2-A5): type 4's
 /// body on raw81's one clock command, with the dongle path's measured
@@ -126,6 +133,10 @@ pub struct RadioClock {
     /// Why not, for this acquisition: the board's firmware refuses the
     /// command.
     off: Option<&'static str>,
+    /// When the last applied frame finished: the log's interval.
+    applied_at: Option<Instant>,
+    /// Acquisitions so far: with the link's sessions, the scheduler's target.
+    acquisitions: u64,
     pub status: RadioClockStatus,
 }
 
@@ -141,10 +152,12 @@ impl RadioClock {
             always_stepped,
             wall_ms_at,
             local,
-            sched: ClockSched::default(),
+            sched: ClockSched::with_cadence(CADENCE),
             usb_last: None,
             eligible: false,
             off: None,
+            applied_at: None,
+            acquisitions: 0,
             status: RadioClockStatus { latency_ms, ..RadioClockStatus::default() },
         }
     }
@@ -176,6 +189,7 @@ impl RadioClock {
     fn acquired(&mut self, now: Instant) {
         self.eligible = true;
         self.off = None;
+        self.acquisitions += 1;
         self.status.off = None;
         self.sched.reacquired(now, self.usb_last);
     }
@@ -729,6 +743,11 @@ impl Radio {
         }
         let idle_at = self.idle_at;
         let (Some((link, _)), Some(c)) = (self.link.as_mut(), self.clock.as_mut()) else { return };
+        // The target: this acquisition's link and its session. A swapped
+        // dongle's keyboard answers Stale and the link starts a new session,
+        // so a STEPPED confirmation never carries to it (codex, revision 3's
+        // fourth verify).
+        c.sched.set_target((c.acquisitions << 32) | (link.sessions & 0xFFFF_FFFF));
         let stepped = c.always_stepped || c.sched.host_stepped(now);
         let (wall_ref, offset_ref) = c.sched.wall_ref();
         let built: std::cell::Cell<Option<(Instant, clk::Body)>> = std::cell::Cell::new(None);
@@ -788,7 +807,7 @@ impl Radio {
                 c.status.last = Some(stamp());
                 let what = described.unwrap_or_default();
                 match sent.result {
-                    ClockResult::Applied { offset_ms, .. } => {
+                    ClockResult::Applied { offset_ms, trims, .. } => {
                         c.sched.sent(done);
                         c.sched.applied(carried_stepped);
                         if let Some((anchor, b)) = &built {
@@ -797,7 +816,14 @@ impl Radio {
                         c.status.applied += 1;
                         c.status.correction_ms = Some(offset_ms);
                         c.status.correction_at = Some(stamp());
-                        log.line(&format!("radio: clock set to {what} (the board was {offset_ms:+} ms off; latency {latency:+} ms)"));
+                        // Every one, with its interval and mark: G2's trace
+                        // (codex, revision 3's review, 6).
+                        let since = c.applied_at.map_or(String::new(), |t| format!("; {} s since the last", done.saturating_duration_since(t).as_secs()));
+                        let mark = if carried_stepped { "; stepped" } else { "" };
+                        c.applied_at = Some(done);
+                        log.line(&format!(
+                            "radio: clock set to {what} (the board was {offset_ms:+} ms off; latency {latency:+} ms{since}{mark}; trims {trims})"
+                        ));
                     }
                     ClockResult::Pending => {
                         c.sched.sent(done);
@@ -848,9 +874,16 @@ impl Radio {
                 // STEPPED until one is applied (A5). Not submitted (a dirty
                 // drain, a quiet, a busy board, a refused CRC twice): still
                 // due, nothing spent (codex, the implementation's review, 5).
-                if attempt.submitted {
+                // A negative receipt (a bad CRC, a stale or busy session) says
+                // the board didn't run it: still due, no taint, which would
+                // now cost a PCF write (codex, revision 3's third verify).
+                let refused = matches!(f, Failure::BadCrc | Failure::Stale | Failure::Busy);
+                if attempt.submitted && !refused {
                     c.sched.maybe_sent(done);
                     c.sched.taint_next(done);
+                    // Named in the trace: G2 scores around a possibly applied
+                    // frame (codex, revision 3's second verify).
+                    log.line(&format!("radio: clock frame unanswered ({f:?}): possibly applied; the next waits a minute and carries STEPPED"));
                 }
                 self.fail_in_tick(f, now, clock, stamp, log);
             }
@@ -1099,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_goes_after_the_text_then_alone_every_ten_minutes() {
+    fn the_clock_goes_after_the_text_then_every_minute() {
         let c = FakeClock::new();
         let mut g = Rig::new(&c, &[]);
         with_clock(&mut g, 7);
@@ -1113,11 +1146,17 @@ mod tests {
         assert_eq!((b[0], b[1], b[2], b[4], b[5]), (26, 12, 7, 20, 0));
         assert_eq!(b[9], 1, "STEPPED within the start's quarantine");
         assert_eq!((b[10], b[11]), (0xFF, 0x7F));
-        // Ten minutes of plain ticks: one more frame, on a tick of its own.
+        // Ten minutes of plain ticks: a frame a minute (revision 3, R3-4).
         let got = g.ticks(200, |_| snap());
         let clocks: Vec<usize> = sending(&got).into_iter().filter(|(_, s)| s.contains(&CLOCK)).map(|(i, _)| i).collect();
-        assert_eq!(clocks.len(), 1, "{:?}", sending(&got));
-        assert!(g.log.iter().any(|l| l.starts_with("radio: clock set to 2026-12-07 20:")), "{:?}", g.log);
+        assert_eq!(clocks.len(), 10, "{:?}", sending(&got));
+        assert_eq!(clock_bodies(&g)[1][9], 0, "one STEPPED frame per discontinuity on the dongle (R3-4)");
+        // Every one logged, with its interval and the first's mark.
+        let set: Vec<&String> = g.log.iter().filter(|l| l.starts_with("radio: clock set to 2026-12-07 20:")).collect();
+        assert_eq!(set.len(), 11, "{:?}", g.log);
+        assert!(set[0].ends_with("latency +7 ms; stepped; trims 0)"), "{}", set[0]);
+        assert!(set[1].contains("; 60 s since the last"), "{}", set[1]);
+        assert_eq!(g.r.status_now().clock.unwrap().applied, 11);
     }
 
     #[test]
@@ -1128,9 +1167,9 @@ mod tests {
         g.r.interval = Duration::from_secs(3600);
         g.qualify(&snap());
         assert_eq!(clock_bodies(&g).len(), 1);
-        // The next frame is due in 600 s: the tick is no later than that.
+        // The next frame is due in a minute: the tick is no later than that.
         let next = g.r.next_tick(c.now());
-        assert!(next <= clk::EVERY && next >= clk::EVERY - Duration::from_secs(1), "{next:?}");
+        assert!(next <= CADENCE.every && next >= CADENCE.every - Duration::from_secs(1), "{next:?}");
         c.advance(next);
         g.tick(&snap());
         assert_eq!(clock_bodies(&g).len(), 2, "a clock-only tick");
@@ -1145,7 +1184,7 @@ mod tests {
         g.qualify(&snap());
         assert_eq!(clock_bodies(&g).len(), 1);
         // Idle past the hold, through the next frame's due time: nothing.
-        c.advance(clk::EVERY + HOLD_IDLE);
+        c.advance(CADENCE.every + HOLD_IDLE);
         g.tick(&snap());
         assert_eq!(g.r.state(), State::Held);
         assert_eq!(clock_bodies(&g).len(), 1);
@@ -1155,7 +1194,10 @@ mod tests {
         c.advance(QUIET);
         g.tick(&snap());
         assert_eq!(clock_bodies(&g).len(), 2);
-        // Held and back within a minute: the gap holds the next frame.
+        // Held and back: the radio's gap (a minute) is shorter than the hold
+        // (HOLD_IDLE), so the new session's frame goes at once too; the gap
+        // itself is the scheduler's (lockchan::clock's cadence test).
+        assert!(CADENCE.min_gap < HOLD_IDLE);
         c.advance(HOLD_IDLE);
         g.tick(&snap());
         assert_eq!(g.r.state(), State::Held);
@@ -1163,7 +1205,7 @@ mod tests {
         g.tick(&snap());
         c.advance(QUIET);
         g.tick(&snap());
-        assert_eq!(clock_bodies(&g).len(), 2, "not before MIN_GAP after the last");
+        assert_eq!(clock_bodies(&g).len(), 3);
     }
 
     #[test]
@@ -1222,10 +1264,35 @@ mod tests {
         assert!(g.r.status_now().clock.unwrap().off.is_some());
         // A new track still goes; no clock frame follows it.
         let n = g.sent().len();
-        c.advance(clk::EVERY);
+        c.advance(CADENCE.every);
         g.tick(&Snapshot { title: "Next".into(), ..snap() });
         assert!(g.sent()[n..].contains(&LINE));
         assert!(!g.sent()[n..].contains(&CLOCK));
+    }
+
+    #[test]
+    fn a_negative_receipt_leaves_the_clock_due_and_untainted() {
+        let c = FakeClock::new();
+        let mut g = Rig::new(&c, &[]);
+        with_clock(&mut g, 0);
+        g.qualify(&snap());
+        assert_eq!(clock_bodies(&g).len(), 1);
+        g.r.clock.as_mut().unwrap().usb_set(c.now()); // out of the start's quarantine
+        // The next frame twice refused by CRC (the link retries once): the
+        // board says it ran neither.
+        g.f.nak_clocks.set(2);
+        c.advance(CADENCE.every);
+        g.tick(&snap());
+        assert_eq!(clock_bodies(&g).len(), 3);
+        assert!(!g.log.iter().any(|l| l.contains("unanswered")), "{:?}", g.log);
+        // Due again now, not after the possibly-applied gap.
+        let due = g.r.clock.as_ref().unwrap().sched.due().unwrap();
+        assert!(due <= c.now(), "due at once: {:?}", due.saturating_duration_since(c.now()));
+        // Still due, and plain: no taint (it would cost the board a PCF write).
+        g.ticks(40, |_| snap());
+        let b = clock_bodies(&g);
+        assert!(b.len() >= 4, "still due");
+        assert_eq!(b[3][9], 0, "no taint from a negative receipt");
     }
 
     #[test]
@@ -1238,17 +1305,18 @@ mod tests {
         // Out of the start's quarantine (an acknowledged USB set ends it),
         // and the next frame due.
         g.r.clock.as_mut().unwrap().usb_set(c.now());
-        c.advance(clk::EVERY);
+        c.advance(CADENCE.every);
         g.tick(&snap());
         assert_eq!(clock_bodies(&g).len(), 2);
         assert_eq!(clock_bodies(&g)[1][9], 0, "plain, past the quarantine");
         // The next one gets no answer: not retried at once.
         g.f.drop_clocks.set(1);
-        c.advance(clk::EVERY);
+        c.advance(CADENCE.every);
         g.tick(&snap());
         assert_eq!(clock_bodies(&g).len(), 3);
         assert_eq!(g.r.state(), State::Silent);
-        let got = g.ticks(((clk::MIN_GAP.as_secs() - 30) / INTERVAL.as_secs()) as usize, |_| snap());
+        assert!(g.log.iter().any(|l| l.starts_with("radio: clock frame unanswered")), "{:?}", g.log);
+        let got = g.ticks(((CADENCE.min_gap.as_secs() - 30) / INTERVAL.as_secs()) as usize, |_| snap());
         assert_eq!(clock_bodies(&g).len(), 3, "the gap after a possibly applied frame: {:?}", sending(&got));
         g.ticks(20, |_| snap());
         let b = clock_bodies(&g);

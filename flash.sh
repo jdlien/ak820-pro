@@ -35,8 +35,7 @@ cd "$(dirname "$0")" || exit 1
 source ./env.sh || exit 1                # must be sourced from the repo root
 
 # `hid` lives in the venv only. env.sh puts the venv's bin on PATH, but pin it
-# the way nowplaying-macos.sh does so this still works if PATH is not what we
-# expect. $AK820_VENV, not a literal "venv": the directory name is
+# so this still works if PATH is not what we expect. $AK820_VENV, not a literal "venv": the directory name is
 # platform-specific (see env.sh).
 PY="${PY:-$AK820_VENV/bin/python}"
 [ -x "$PY" ] || PY=python3

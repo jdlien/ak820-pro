@@ -93,6 +93,9 @@ uint32_t timer_read32(void) { return 0; }
 uint32_t timer_elapsed32(uint32_t t) { (void)t; return 0; }
 void wait_us(uint32_t us) { (void)us; }
 bool sn32f2xx_led_committed_dark(void) { return false; }
+/* rgb/rowisr.h's hold around a PCF transaction (the row ISR rewrite, 11-03). */
+uint8_t sn32f2xx_row_irq_hold(void) { return 0; }
+uint8_t sn32f2xx_row_irq_release(void) { return 0; }
 bool display_splash_done(void) { return true; }
 bool display_bus_idle(void) { return true; }
 void display_defer_pass(void) {}
@@ -181,6 +184,89 @@ static result_t run(uint32_t P, int off_ms, uint32_t L) {
     return res;
 }
 
+#ifdef RTC_FINE_PCF_KEEP_MS
+/* RADIO-CLOCK-PLAN revision 3, R3-5 (codex, the verify's notes): when a
+ * dongle frame's correction leaves the PCF as it is, the predicate's every
+ * state and boundary, then through the real setter. */
+static uint8_t set_off(int off_ms, uint8_t flags) {
+    sim_rtc.SECCNT = 10000;
+    rtc_stamp_t s;
+    if (!rtc_now(&s)) { printf("rtc_now failed\n"); exit(2); }
+    int64_t frac_ms = 1000 - (int64_t)(s.period_active + 1 - s.cnt) * 1000 / (int64_t)(P_nom + 1);
+    int64_t total   = frac_ms + off_ms;
+    int64_t whole   = total >= 0 ? total / 1000 : -((-total + 999) / 1000);
+    time_t e_t = sim_time + (time_t)whole;
+    uint16_t ms = (uint16_t)(total - whole * 1000);
+    struct tm tm_t; localtime_r(&e_t, &tm_t);
+    rtc_time_t tgt = { .seconds = (uint8_t)tm_t.tm_sec, .minutes = (uint8_t)tm_t.tm_min,
+                       .hours = (uint8_t)tm_t.tm_hour, .day = (uint8_t)tm_t.tm_mday,
+                       .weekday = (uint8_t)tm_t.tm_wday, .month = (uint8_t)(tm_t.tm_mon + 1),
+                       .year = (uint16_t)(tm_t.tm_year + 1900) };
+    int16_t before = 0;
+    uint8_t st = rtc_set_time_ms(&tgt, ms, flags, 0x7FFF, &before);
+    for (int i = 0; i < 40; i++) tick(0);   /* past the slew */
+    return st;
+}
+
+static void keep_fresh(void) {
+    pcfs = (pcf_sync_t){0};
+    ps_state = PS_IDLE; pcf_maybe_stopped = false;
+    pcf_verified = true; pcf_verified_s = rtc_seconds_count;
+}
+
+static int pcf_keep_tests(void) {
+    int k = 0;
+#define KEEP(c) do { if (!(c)) { printf("pcf_keep FAIL line %d: %s\n", __LINE__, #c); k++; } } while (0)
+    const uint8_t F = RTC_SETF_FRAME | RTC_SETF_FRAME_FINE, S = RTC_SETF_FRAME_FINE;
+    /* The predicate. */
+    keep_fresh();
+    uint32_t now = rtc_seconds_count;
+    KEEP(pcf_keep(F, true, 0));
+    KEEP(!pcf_keep(S, true, 0));                                  /* FINE alone: not a frame lcc_set sends */
+    KEEP(pcf_keep(F, true, 249) && pcf_keep(F, true, -249));
+    KEEP(!pcf_keep(F, true, 250) && !pcf_keep(F, true, -250));
+    KEEP(!pcf_keep(RTC_SETF_FRAME, true, 0));                     /* BT's */
+    KEEP(!pcf_keep(0, true, 0));                                  /* USB's, a wire-STEPPED BT frame's */
+    KEEP(!pcf_keep(F | RTC_SETF_FORCE_STEP, true, 0));
+    KEEP(!pcf_keep(F, false, 0));                                 /* no board time to compare */
+    pcf_verified_s = now - 599u; KEEP(pcf_keep(F, true, 0));
+    pcf_verified_s = now - 600u; KEEP(!pcf_keep(F, true, 0));     /* the deadline */
+    pcf_verified_s = 0xFFFFFFFFu;                                 /* across the counter's wrap */
+    rtc_seconds_count = 598u; KEEP(pcf_keep(F, true, 0));         /* 599 s */
+    rtc_seconds_count = 599u; KEEP(!pcf_keep(F, true, 0));        /* 600 s */
+    rtc_seconds_count = now; keep_fresh();
+    pcfs.stale = true;        KEEP(!pcf_keep(F, true, 0)); pcfs.stale = false;
+    pcfs.pending = true;      KEEP(!pcf_keep(F, true, 0)); pcfs.pending = false;
+    ps_state = PS_BRACKET;    KEEP(!pcf_keep(F, true, 0)); ps_state = PS_IDLE;
+    ps_state = PS_VERIFY;     KEEP(!pcf_keep(F, true, 0)); ps_state = PS_IDLE;
+    pcf_maybe_stopped = true; KEEP(!pcf_keep(F, true, 0)); pcf_maybe_stopped = false;
+    pcf_verified = false;     KEEP(!pcf_keep(F, true, 0));
+
+    /* Through the real setter, a synced board in steady state. */
+    P_nom = 33500; rtc_lld_set_period(&RTCD1, 33500);
+    RTCD1.callback = rtc_second_cb;
+    slew_state = SLEW_IDLE; reload_pending = false;
+    rtc_valid = true; host_synced = true; usb_active_mirror = 0;
+    for (int i = 0; i < 3; i++) tick(0);
+    keep_fresh();
+    uint32_t gen = host_sync_gen;
+    KEEP(set_off(20, F) == RTC_SET_SLEWING);
+    KEEP(!pcfs.stale && !pcfs.pending && host_sync_gen != gen);   /* kept; the host's acceptance still counted */
+    KEEP(set_off(-20, 0) == RTC_SET_SLEWING && pcfs.stale && pcfs.pending);              /* a STEPPED dongle frame: written */
+    keep_fresh();
+    KEEP(set_off(20, RTC_SETF_FRAME) == RTC_SET_SLEWING && pcfs.stale && pcfs.pending);   /* BT's: written */
+    keep_fresh();
+    KEEP(set_off(300, F) == RTC_SET_SLEWING && pcfs.stale && pcfs.pending);              /* too large */
+    keep_fresh(); pcf_verified_s = rtc_seconds_count - 600u;
+    KEEP(set_off(20, F) == RTC_SET_SLEWING && pcfs.stale && pcfs.pending);               /* too old */
+    keep_fresh(); pcf_verified = false;
+    KEEP(set_off(20, F) == RTC_SET_SLEWING && pcfs.stale && pcfs.pending);               /* never measured */
+    printf(k ? "pcf_keep: %d FAILED\n" : "pcf_keep: all passed\n", k);
+#undef KEEP
+    return k;
+}
+#endif
+
 int main(void) {
     setenv("TZ", "UTC", 1); tzset();
     const uint32_t P = 33500;
@@ -200,6 +286,9 @@ int main(void) {
             if (r.err != want) fails++;
         }
     }
+#ifdef RTC_FINE_PCF_KEEP_MS
+    fails += pcf_keep_tests();
+#endif
     printf("firmware interval_cycles vs model: %d mismatches\n", model_mismatch);
     if (model_mismatch) fails++;
     printf(fails ? "RESULT: FAIL (%d)\n" : "RESULT: PASS (every slew ends within two latencies, whatever its length)\n", fails);

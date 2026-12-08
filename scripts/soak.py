@@ -38,8 +38,6 @@ Wired mode only (replies). Stop the host agent first. On the Mac that is the
 Rust daemon (it owns the clock too, so syncs pause while it is out):
   launchctl bootout gui/$(id -u)/com.jdlien.ak820pro.agent
   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jdlien.ak820pro.agent.plist   # afterwards
-or, if the older bash agent is the one installed:
-  launchctl unload ~/Library/LaunchAgents/com.jdlien.ak820pro.nowplaying.plist
 Usage: soak.py [--seconds 300]
 """
 import argparse, os, random, string, subprocess, sys, time

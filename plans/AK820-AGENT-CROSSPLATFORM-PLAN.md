@@ -5,6 +5,12 @@ built the same day and running on JD's Mac since, not released.** The daemon
 owns now-playing (Phase 4a, installed 2026-09-16 20:01) and the clock (Phase
 4b, `d548e3f`, installed 21:48) as the LaunchAgent `com.jdlien.ak820pro.agent`;
 the bash now-playing agent and the Python timekeeper are disabled there.
+**Both retired on 12-08**: the bash agent's script, both LaunchAgent
+templates and `install-agents.sh` are deleted; `ak820-timekeeper.py` stays as
+the oracle and refuses to start on either platform (Warren's
+`warren/windows-app` `fd9936e`, with the Windows app); `ak820 install` and
+`uninstall` remove a leftover of either, and AK820 Agent will not switch on
+beside one.
 Phases 0, 2 and 5a are met. 4a and 4b are installed and running, with
 logout/login and a real sleep still owed; 1 and 3 are built with hardware
 checks still owed; S1b's live half and 5b are open. Each row in

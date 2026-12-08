@@ -43,7 +43,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 VERSION="${TAG#v}"
-FEED="https://raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml"
+# The URL compiled into every copy (Info.plist's SUFeedURL): JD's own domain,
+# a Caddy reverse proxy to site/appcast.xml on main, byte for byte, so the
+# repository can move without stranding an installed copy.
+FEED="https://downloads.jdlien.com/ak820-agent/mac/appcast.xml"
 PROFILE="${NOTARY_PROFILE:-photoblaze-notary}"
 APPSRC="$ROOT/ak820-agent/macos-app"
 APP="$APPSRC/build/AK820 Agent.app"
