@@ -11,6 +11,7 @@
 //! still trust what it says about itself.
 
 pub mod backup;
+pub mod feed;
 pub mod keymap;
 pub mod lighting;
 pub mod profiles;
