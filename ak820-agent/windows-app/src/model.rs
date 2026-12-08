@@ -234,6 +234,12 @@ pub fn texts(s: &AgentStatus, o: &Observed) -> Texts {
             None => "Waiting for a sync".into(),
         }
     };
+    // the latest attempt beside the last success (codex, the code's verify, 15)
+    let clock = if fresh && s.get("clock_last_line").is_some_and(|l| l.contains("[rc=")) {
+        format!("{clock} · last try failed")
+    } else {
+        clock
+    };
     let stall = s.get("health_stall_ge_25ms_nonflash").or(s.get("health_stall_ge_25ms")).unwrap_or("0");
     let sampled = fresh && s.current_build_token().is_some();
     let healthy = sampled.then(|| stall == "0" && s.get("health_wdt_consecutive_resets").unwrap_or("0") == "0");

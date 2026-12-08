@@ -203,7 +203,7 @@ fn hook_uninstall() {
     // the app's own files, only under a root that resolves where it reads
     if let Ok(r) = Roots::get() {
         if Roots::check(&r.app).is_ok() {
-            let _ = std::fs::remove_dir_all(update::proof_dir());
+            let _ = std::fs::remove_dir_all(r.app.join("manifests"));
             let _ = std::fs::remove_dir_all(r.app.join("verify"));
             let _ = std::fs::remove_dir(&r.app);
         } else {

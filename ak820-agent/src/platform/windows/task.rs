@@ -394,6 +394,102 @@ pub fn command_of(xml: &str) -> Option<String> {
     between(xml, "<Command>", "</Command>").map(xml_unescape).map(|c| c.trim_matches('"').to_string())
 }
 
+/// A registered task as the scheduler holds it, through its own objects
+/// rather than its XML's text (codex, the code's verify, 1: a second
+/// `<Exec id=...>` slipped past a count of the literal tag).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    /// The principal's user, as a SID (resolved when the scheduler gives a
+    /// name).
+    pub user_sid: Option<String>,
+    pub actions: Vec<Action>,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Exec { path: String, arguments: String },
+    /// Any other kind of action (COM handler, mail, message).
+    Other,
+}
+
+pub fn facts(folder: &str, name: &str) -> Result<Option<Facts>, String> {
+    use windows::core::Interface;
+    use windows::Win32::System::TaskScheduler::{IExecAction, TASK_ACTION_EXEC};
+    with_service(|service| {
+        let Some(task) = get_task(service, folder, name)? else {
+            return Ok(None);
+        };
+        let err = |e: windows::core::Error| format!("the definition of {name}: {e}");
+        let def = unsafe { task.Definition() }.map_err(err)?;
+        let principal = unsafe { def.Principal() }.map_err(err)?;
+        let mut user = BSTR::new();
+        unsafe { principal.UserId(&mut user) }.map_err(err)?;
+        let user = user.to_string();
+        let coll = unsafe { def.Actions() }.map_err(err)?;
+        let mut n = 0i32;
+        unsafe { coll.Count(&mut n) }.map_err(err)?;
+        let mut actions = Vec::new();
+        for i in 1..=n {
+            let a = unsafe { coll.get_Item(i) }.map_err(err)?;
+            let mut kind = Default::default();
+            unsafe { a.Type(&mut kind) }.map_err(err)?;
+            if kind == TASK_ACTION_EXEC {
+                let e: IExecAction = a.cast().map_err(err)?;
+                let (mut path, mut arguments) = (BSTR::new(), BSTR::new());
+                unsafe { e.Path(&mut path) }.map_err(err)?;
+                unsafe { e.Arguments(&mut arguments) }.map_err(err)?;
+                actions.push(Action::Exec { path: path.to_string(), arguments: arguments.to_string() });
+            } else {
+                actions.push(Action::Other);
+            }
+        }
+        let enabled = unsafe { task.Enabled() }.map_err(err)?.as_bool();
+        Ok(Some(Facts { user_sid: sid_of_account(&user), actions, enabled }))
+    })
+}
+
+/// A principal's user as a SID string: itself when it is one, else the
+/// account name looked up.
+fn sid_of_account(user: &str) -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{LookupAccountNameW, PSID, SID_NAME_USE};
+    let user = user.trim();
+    if user.len() > 4 && user[..4].eq_ignore_ascii_case("S-1-") {
+        return Some(user.to_string());
+    }
+    let w: Vec<u16> = user.encode_utf16().chain(Some(0)).collect();
+    let (mut sid_len, mut dom_len) = (0u32, 0u32);
+    let mut use_ = SID_NAME_USE::default();
+    unsafe {
+        let _ = LookupAccountNameW(None, windows::core::PCWSTR(w.as_ptr()), None, &mut sid_len, None, &mut dom_len, &mut use_);
+    }
+    if sid_len == 0 {
+        return None;
+    }
+    let mut sid = vec![0u8; sid_len as usize];
+    let mut dom = vec![0u16; dom_len.max(1) as usize];
+    unsafe {
+        LookupAccountNameW(
+            None,
+            windows::core::PCWSTR(w.as_ptr()),
+            Some(PSID(sid.as_mut_ptr() as *mut _)),
+            &mut sid_len,
+            Some(windows::core::PWSTR(dom.as_mut_ptr())),
+            &mut dom_len,
+            &mut use_,
+        )
+    }
+    .ok()?;
+    let mut s = windows::core::PWSTR::null();
+    unsafe { ConvertSidToStringSidW(PSID(sid.as_mut_ptr() as *mut _), &mut s) }.ok()?;
+    let out = unsafe { s.to_string() }.ok();
+    unsafe {
+        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(s.0 as *mut _)));
+    }
+    out
+}
+
 /// The `<Arguments>` of a definition's (first) action, unescaped.
 pub fn arguments_of(xml: &str) -> Option<String> {
     between(xml, "<Arguments>", "</Arguments>").map(xml_unescape)

@@ -85,17 +85,29 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{out}: {} package(s), newest {}", m.packages.len(), m.packages.first().map(|p| p.version.as_str()).unwrap_or("-"));
             Ok(())
         }
-        ["sign", file, sig] => {
+        ["sign", file, sig, carry @ ..] if carry.len() <= 1 => {
             let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
             Manifest::parse(&bytes)?;
             let seeds = seeds_from_env()?;
-            let lines: Vec<String> = seeds.iter().map(|s| manifest::sign_line(&bytes, s)).collect();
+            let mut lines: Vec<String> = seeds.iter().map(|s| manifest::sign_line(&bytes, s)).collect();
             // each line verifies by its own key before anything is written
             for (seed, line) in seeds.iter().zip(&lines) {
                 manifest::verify(&bytes, line, &manifest::trusted_keys(&manifest::public_of(seed)))?;
             }
+            // The published manifest's own signatures, carried: the new
+            // signature file goes up before the new manifest, so whichever of
+            // the two a client meets mid-publication, a line verifies it
+            // (codex, the code's verify, 6).
+            if let [carry] = carry {
+                let old = std::fs::read_to_string(carry).map_err(|e| format!("{carry}: {e}"))?;
+                for l in old.lines().map(str::trim).filter(|l| l.starts_with("ed25519 ")) {
+                    if !lines.iter().any(|x| x == l) {
+                        lines.push(l.to_string());
+                    }
+                }
+            }
             std::fs::write(sig, lines.join("\n") + "\n").map_err(|e| format!("{sig}: {e}"))?;
-            println!("{sig}: signed by {} key(s)", lines.len());
+            println!("{sig}: signed by {} key(s), {} line(s) in all", seeds.len(), lines.len());
             Ok(())
         }
         ["verify", file, sig, key @ ..] => {

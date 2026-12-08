@@ -103,31 +103,102 @@ function Get-AppInstall {
     return $found
 }
 
-# Stop the Python agents' processes (by their command lines) and the
-# ak820ctl.exe children each started (by parent pid, created after it), and
-# confirm they are gone. A child that outlives its parent finishes by setting
-# the clock, so it is waited for too.
+# The Python agents' own processes, exactly: python.exe or pythonw.exe, this
+# user's, whose script argument is one of the two agents' scripts in this
+# repository (codex, the code's verify, 3: a command line merely mentioning a
+# name is not one of them). A process whose command line or owner can't be
+# read is an error, not a miss.
+$Scripts = $Agents | ForEach-Object { $_.Script }
+function Get-PythonAgents {
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'")) {
+        if (-not $p.CommandLine) {
+            $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+            if ($owner -and $owner.Sid -and $owner.Sid -ne $Sid) { continue }   # another account's
+            if (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue) {
+                throw "can't read the command line of $($p.Name) (pid $($p.ProcessId)); not guessing whether it is a Python agent"
+            }
+            continue
+        }
+        $words = [Management.Automation.PSParser]::Tokenize($p.CommandLine, [ref]$null) |
+            Where-Object { $_.Type -in 'CommandArgument', 'String', 'Command' } | ForEach-Object { $_.Content }
+        if (-not ($words | Where-Object { $_ -in $Scripts })) { continue }
+        $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid
+        if ($owner.Sid -ne $Sid) { continue }
+        $p
+    }
+}
+
+# Hold a process by handle, verified as the one listed (its start time), so
+# its pid can't be reused before it is stopped. $null if it already exited.
+function Get-HeldProcess($cim) {
+    $h = Get-Process -Id $cim.ProcessId -ErrorAction SilentlyContinue
+    if (-not $h) { return $null }
+    $null = $h.Handle
+    if ([Math]::Abs(($h.StartTime - $cim.CreationDate).TotalSeconds) -gt 1) { return $null }   # not the one listed
+    return $h
+}
+
+# Stop the Python agents: their tasks' instances first (nothing respawns them:
+# the caller has disabled the tasks), then each process under a held handle,
+# then the ak820ctl.exe children they started (by parent pid, created after
+# the parent), found again after the parents are gone so one started late is
+# not missed, and waited for: a child that outlives its parent finishes by
+# setting the clock. The postcondition is checked.
 function Stop-PythonAgents {
-    $procs = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.CommandLine -and ($_.CommandLine -match 'ak820-timekeeper\.py|nowplaying-windows\.py') })
-    $children = @(foreach ($p in $procs) {
-        Get-CimInstance Win32_Process -Filter "Name='ak820ctl.exe' AND ParentProcessId=$($p.ProcessId)" |
-            Where-Object { $_.CreationDate -ge $p.CreationDate }
-    })
-    foreach ($p in $procs + $children) {
-        $h = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+    foreach ($a in $Agents) {
+        if (Get-TaskOrNull $Folder $a.Name) { Stop-ScheduledTask -TaskPath $Folder -TaskName $a.Name -ErrorAction SilentlyContinue }
+    }
+    $parents = @(Get-PythonAgents)
+    foreach ($p in $parents) {
+        $h = Get-HeldProcess $p
         if ($h) {
-            $null = $h.Handle   # hold the process: its pid can't be reused while this lives
             Stop-Process -InputObject $h -Force -ErrorAction SilentlyContinue
             if (-not $h.WaitForExit(10000)) { throw "$($p.Name) (pid $($p.ProcessId)) did not exit" }
             "stopped $($p.Name) (pid $($p.ProcessId))"
         }
     }
+    for ($round = 0; $round -lt 5; $round++) {
+        $children = @(foreach ($p in $parents) {
+            Get-CimInstance Win32_Process -Filter "Name='ak820ctl.exe' AND ParentProcessId=$($p.ProcessId)" |
+                Where-Object { $_.CreationDate -ge $p.CreationDate }
+        })
+        if (-not $children) { break }
+        foreach ($c in $children) {
+            $h = Get-HeldProcess $c
+            if ($h -and -not $h.WaitForExit(30000)) {
+                Stop-Process -InputObject $h -Force -ErrorAction SilentlyContinue
+                $null = $h.WaitForExit(5000)
+            }
+            "an ak820ctl.exe of theirs (pid $($c.ProcessId)) is gone"
+        }
+    }
+    if (@(Get-PythonAgents).Count) { throw "a Python agent is still running after being stopped" }
+    foreach ($a in $Agents) {
+        $t = Get-TaskOrNull $Folder $a.Name
+        if ($t -and $t.State -eq 4) { throw "$($a.Name) is still running after being stopped" }   # 4 = TASK_STATE_RUNNING
+    }
+}
+
+# The lifecycle mutex with the same security the Rust side gives it: this
+# user and SYSTEM, no one else, whoever creates it first (codex, the verify's
+# object security).
+function New-LifecycleMutex([string]$name) {
+    $security = New-Object Security.AccessControl.MutexSecurity
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($who in $Sid, 'S-1-5-18') {
+        $id = New-Object Security.Principal.SecurityIdentifier $who
+        $security.AddAccessRule((New-Object Security.AccessControl.MutexAccessRule $id, 'FullControl', 'Allow'))
+    }
+    $created = $false
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        return New-Object Threading.Mutex $false, $name, ([ref]$created), $security
+    }
+    return [Threading.MutexAcl]::Create($false, $name, [ref]$created, $security)
 }
 
 $Lifecycle = $null
 if (-not $Status) {
-    $Lifecycle = [Threading.Mutex]::new($false, "Global\ak820pro-lifecycle-$Sid")
+    $Lifecycle = New-LifecycleMutex "Global\ak820pro-lifecycle-$Sid"
     try {
         if (-not $Lifecycle.WaitOne(2000)) {
             throw "busy: AK820 Agent, ak820 install or another installer is switching the agent right now"
@@ -211,6 +282,17 @@ if (-not (Test-Path $PythonW)) {
     throw "no pythonw.exe at $PythonW -- run ./setup.sh from the MSYS2 MinGW 64-bit shell first."
 }
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+# A reinstall: our own Python agents' tasks disabled, their processes stopped
+# and confirmed, first. Then the clock must be free: anything else holding it
+# is another clock owner.
+foreach ($a in $Agents) {
+    if (Get-TaskOrNull $Folder $a.Name) { Disable-ScheduledTask -TaskPath $Folder -TaskName $a.Name | Out-Null }
+}
+Stop-PythonAgents
+if (Test-NamedMutex 'Global\ak820pro-clock-owner') {
+    throw "another program holds the keyboard's clock (an AK820 agent with --clock, or an ak820 clock read): not registering the Python timekeeper beside it"
+}
 
 foreach ($a in $Agents) {
     if (-not (Test-Path $a.Script)) { throw "missing agent script: $($a.Script)" }

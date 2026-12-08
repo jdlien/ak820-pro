@@ -323,8 +323,44 @@ def take_clock_lock_windows():
         log("waiting for the clock: another program holds the keyboard's clock "
             "(an AK820 agent, an `ak820 clock` read, or another timekeeper); exiting")
         sys.exit(2)
+    # What the lock can't see (codex, the code's verify, 4): an ak820ctl.exe
+    # still running (an orphan of a killed timekeeper finishes by setting the
+    # clock), or an older timekeeper that takes no lock. Fails closed.
+    found = clock_entry_findings()
+    if found:
+        log("waiting for the clock: " + "; ".join(found) + "; exiting")
+        sys.exit(2)
     time.sleep(RESYNC_SETTLE_S)
     return h
+
+
+def clock_entry_findings():
+    """Other clock participants the lock can't see, from the process list
+    (Win32_Process through PowerShell: the command lines need it). Any
+    failure to look is itself a finding."""
+    ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'ak820ctl.exe' -or "
+          "($_.Name -match '^pythonw?\\.exe$' -and $_.CommandLine -match 'ak820-timekeeper\\.py') } | "
+          "ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.Name }")
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                           capture_output=True, text=True, timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:
+        return [f"could not list processes ({e})"]
+    if r.returncode != 0:
+        return [f"could not list processes (exit {r.returncode})"]
+    me = os.getpid()
+    out = []
+    for line in r.stdout.splitlines():
+        parts = line.split(maxsplit=1)
+        # ourselves, and the venv launcher that started us (on Windows a venv's
+        # pythonw.exe runs the real interpreter as its child, same command line)
+        if len(parts) != 2 or not parts[0].isdigit() or int(parts[0]) in (me, os.getppid()):
+            continue
+        what = "an ak820ctl.exe is talking to the clock" if parts[1].lower() == "ak820ctl.exe" \
+            else "another timekeeper is running"
+        out.append(f"{what} (pid {parts[0]})")
+    return out
 
 
 def main():

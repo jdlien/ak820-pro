@@ -135,7 +135,6 @@ pub fn entry_checks() -> Vec<String> {
         Ok(l) => l,
         Err(e) => return vec![format!("could not list processes ({e})")],
     };
-    let my_session = identity::session_of(me);
     let mut findings = Vec::new();
     for e in list.iter().filter(|e| e.pid != me) {
         let exe = e.exe.to_ascii_lowercase();
@@ -149,15 +148,13 @@ pub fn entry_checks() -> Vec<String> {
             continue;
         }
         // Another account's process is covered by the lock (revised) or not
-        // at all (legacy, documented); but only a process proven to be
-        // another account's, by its token or by running in another session,
-        // is passed over. An elevated process of this user's that can't be
-        // read is a finding (codex, the code's review, 3).
-        let other_session = || identity::session_of(e.pid).zip(my_session).is_some_and(|(a, b)| a != b);
+        // at all (legacy, documented); but only a process its token proves
+        // to be another account's is passed over. A session is no proof (the
+        // same user runs tasks in session 0; codex, the code's verify, 3):
+        // anything that can't be read is a finding.
         let p = match Proc::try_open(e.pid) {
             Ok(p) => p,
             Err(OpenError::Gone) => continue,
-            Err(_) if other_session() => continue,
             Err(err) => {
                 findings.push(format!("could not open {} (pid {}) to read its command line ({err})", e.exe, e.pid));
                 continue;
@@ -166,7 +163,7 @@ pub fn entry_checks() -> Vec<String> {
         match p.user_is_mine() {
             Ok(true) => {}
             Ok(false) => continue,
-            Err(_) if p.exited() || other_session() => continue,
+            Err(_) if p.exited() => continue,
             Err(err) => {
                 findings.push(format!("could not tell whose {} (pid {}) is ({err})", e.exe, e.pid));
                 continue;

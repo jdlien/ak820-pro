@@ -50,6 +50,8 @@ pub struct Shared {
     /// The window asked to close during a switch or an update: it closes
     /// when that is done.
     pub close_pending: bool,
+    /// The window is going: no new work starts (codex, the code's verify, 6).
+    pub closing: bool,
     /// When the agent was last switched (or the app started): a start that
     /// hasn't reported 90 s after it wants Repair.
     pub since: std::time::Instant,
@@ -70,6 +72,7 @@ pub fn shared() -> Arc<Mutex<Shared>> {
                 failure: None,
                 updates: Updates::Idle,
                 close_pending: false,
+                closing: false,
                 since: std::time::Instant::now(),
                 proof_note: None,
             }))
@@ -223,7 +226,7 @@ pub fn switch(on: bool) {
         let mut s = s.lock().unwrap();
         // never beside another switch or an update's download and handoff
         // (codex, the code's review, 6)
-        if s.busy.is_some() || matches!(s.updates, Updates::Downloading(_)) {
+        if s.closing || s.busy.is_some() || matches!(s.updates, Updates::Downloading(_)) {
             return;
         }
         s.busy = Some(if on { "Switching on…" } else { "Switching off…" });
@@ -260,7 +263,7 @@ pub fn check_updates() {
     {
         let s = shared();
         let mut s = s.lock().unwrap();
-        if matches!(s.updates, Updates::Checking | Updates::Downloading(_)) {
+        if s.closing || matches!(s.updates, Updates::Checking | Updates::Downloading(_)) {
             return;
         }
         s.updates = Updates::Checking;
@@ -293,7 +296,7 @@ pub fn offer_install(owner: Option<HWND>) {
     let offer = {
         let s = shared();
         let s = s.lock().unwrap();
-        if s.busy.is_some() {
+        if s.closing || s.busy.is_some() {
             return;
         }
         match &s.updates {
@@ -307,7 +310,7 @@ pub fn offer_install(owner: Option<HWND>) {
     {
         let s = shared();
         let mut s = s.lock().unwrap();
-        if s.busy.is_some() {
+        if s.closing || s.busy.is_some() {
             return;
         }
         s.updates = Updates::Downloading(0);
@@ -446,6 +449,7 @@ pub fn on_close(hwnd: HWND) {
         poke();
         return;
     }
+    s.closing = true;
     drop(s);
     ui::destroy(hwnd);
 }
@@ -455,6 +459,10 @@ pub fn close_if_due(hwnd: HWND) {
     let s = shared();
     let s = s.lock().unwrap();
     let due = s.close_pending && s.busy.is_none() && !matches!(s.updates, Updates::Downloading(_));
+    let mut s = s;
+    if due {
+        s.closing = true;
+    }
     drop(s);
     if due {
         ui::destroy(hwnd);

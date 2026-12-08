@@ -191,7 +191,11 @@ pub fn check() -> Result<Option<Offer>, String> {
 
 /// The proof kept for a version: `%LOCALAPPDATA%\ak820pro\app\manifests\`.
 pub fn proof_dir() -> PathBuf {
-    ak820_agent::platform::windows::default_dir().join("app").join("manifests")
+    // from the checked root, not the environment (codex, the code's verify, 4)
+    match ak820_agent::platform::windows::identity::Roots::get() {
+        Ok(r) => r.app.join("manifests"),
+        Err(_) => ak820_agent::platform::windows::default_dir().join("app").join("manifests"),
+    }
 }
 
 fn keep_proof(version: &str, bytes: &[u8], sig: &str) -> Result<(), String> {

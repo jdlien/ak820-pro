@@ -207,69 +207,102 @@ pub fn update_task_xml(names: &Names, app_exe: &Path) -> String {
     )
 }
 
-fn same_place(a: &Path, b: &Path) -> bool {
-    match (identity::final_path(a), identity::final_path(b)) {
-        (Ok(x), Ok(y)) => identity::same_path(&x, &y),
-        _ => identity::same_path(a, b),
+/// Where a task's program points (codex, the code's verify, 1): its final
+/// path when it exists; its own form when it is confirmed missing, and only
+/// a plain absolute path with no `.` or `..` components; otherwise not
+/// judged, which never counts as ours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    Found(PathBuf),
+    Missing(PathBuf),
+    Unknown,
+}
+
+pub fn place(program: &str) -> Place {
+    let raw = program.trim().trim_matches('"');
+    let p = Path::new(raw);
+    // the text itself, not `components()`, which drops a `.` mid-path
+    if !p.is_absolute() || raw.split(['\\', '/']).any(|c| c == "." || c == "..") {
+        return Place::Unknown;
+    }
+    match std::fs::metadata(p) {
+        Ok(_) => identity::final_path(p).map(Place::Found).unwrap_or(Place::Unknown),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Place::Missing(p.to_path_buf()),
+        Err(_) => Place::Unknown,
     }
 }
 
-/// A registered definition, judged: this user's principal, exactly one
-/// action, that action's program and arguments as expected (codex, 1: a
-/// name with the SID in it proves neither).
-pub fn definition_is(xml: &str, names: &Names, program: &dyn Fn(&Path) -> bool, args: &str) -> bool {
-    let user_ok = task::user_of(xml).is_some_and(|u| u.eq_ignore_ascii_case(&names.sid));
-    let one_action = xml.matches("<Exec>").count() == 1 && !xml.contains("<ComHandler>") && !xml.contains("<SendEmail>") && !xml.contains("<ShowMessage>");
-    let cmd_ok = task::command_of(xml).is_some_and(|c| program(Path::new(&c)));
-    let args_ok = task::arguments_of(xml).unwrap_or_default().trim() == args;
-    user_ok && one_action && cmd_ok && args_ok
+/// A registered task, judged from the scheduler's own objects: this user's
+/// principal, exactly one action, an executable, its program where it
+/// should be and its arguments as expected. A name with the SID in it
+/// proves none of that.
+pub fn facts_are(f: &task::Facts, names: &Names, program: &dyn Fn(&Place) -> bool, args: &str) -> bool {
+    let user_ok = f.user_sid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&names.sid));
+    match f.actions.as_slice() {
+        [task::Action::Exec { path, arguments }] => user_ok && arguments.trim() == args && program(&place(path)),
+        _ => false,
+    }
 }
 
-/// Is a registered definition the app task as this user's, running `copy`?
-pub fn definition_is_ours(xml: &str, names: &Names, copy: &Path) -> bool {
-    definition_is(xml, names, &|c| same_place(c, copy), DAEMON_ARGS)
+/// The app task's program: this copy.
+fn is_copy(roots: &Roots) -> impl Fn(&Place) -> bool + '_ {
+    move |pl| {
+        let copy = copy_path(roots);
+        match pl {
+            Place::Found(f) => identity::final_path(&copy).is_ok_and(|c| identity::same_path(f, &c)),
+            Place::Missing(l) => identity::same_path(l, &copy),
+            Place::Unknown => false,
+        }
+    }
+}
+
+/// The update task's program: an `AK820 Agent.exe` under Velopack's root.
+fn is_update_check(roots: &Roots) -> impl Fn(&Place) -> bool + '_ {
+    move |pl| match pl {
+        Place::Found(p) | Place::Missing(p) => {
+            identity::is_under(p, &roots.velopack) && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(APP_EXE))
+        }
+        Place::Unknown => false,
+    }
 }
 
 /// What a task's name holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskCheck {
     Absent,
-    /// Ours, with its definition and whether it's enabled.
-    Ours { xml: String, enabled: bool },
+    /// Ours: its definition (to put back as it was), its facts, enabled.
+    Ours { xml: String, facts: task::Facts, enabled: bool },
     /// Something else under our name: never touched.
     Foreign(String),
 }
 
+fn check_task(
+    name: &str,
+    names: &Names,
+    program: &dyn Fn(&Place) -> bool,
+    args: &str,
+    what: &str,
+) -> Result<TaskCheck, String> {
+    let Some(facts) = task::facts(task::ROOT, name)? else { return Ok(TaskCheck::Absent) };
+    if !facts_are(&facts, names, program, args) {
+        return Ok(TaskCheck::Foreign(format!(
+            "the task \\{name} runs something other than {what}; it is left alone (remove it in Task Scheduler)"
+        )));
+    }
+    let Some(xml) = task::xml(task::ROOT, name)? else { return Ok(TaskCheck::Absent) };
+    let enabled = facts.enabled;
+    Ok(TaskCheck::Ours { xml, facts, enabled })
+}
+
 /// The app task, checked.
 pub fn check_app_task(names: &Names, roots: &Roots) -> Result<TaskCheck, String> {
-    let copy = copy_path(roots);
-    match task::xml(task::ROOT, &names.app_task)? {
-        None => Ok(TaskCheck::Absent),
-        Some(xml) if definition_is_ours(&xml, names, &copy) => {
-            let enabled = task::enabled(task::ROOT, &names.app_task)?.unwrap_or(false);
-            Ok(TaskCheck::Ours { xml, enabled })
-        }
-        Some(_) => Ok(TaskCheck::Foreign(format!(
-            "the task \\{} runs something other than AK820 Agent's own copy; it is left alone (remove it in Task Scheduler)",
-            names.app_task
-        ))),
-    }
+    check_task(&names.app_task, names, &is_copy(roots), DAEMON_ARGS, "AK820 Agent's own copy of the agent")
 }
 
 /// The update task, checked: this user's, `--update-check` of an
 /// `AK820 Agent.exe` under Velopack's root.
 pub fn check_update_task(names: &Names, roots: &Roots) -> Result<TaskCheck, String> {
-    let ours = |c: &Path| {
-        identity::is_under(c, &roots.velopack) && c.file_name().is_some_and(|n| n.eq_ignore_ascii_case(APP_EXE))
-    };
-    match task::xml(task::ROOT, &names.update_task)? {
-        None => Ok(TaskCheck::Absent),
-        Some(xml) if definition_is(&xml, names, &ours, "--update-check") => Ok(TaskCheck::Ours { xml, enabled: true }),
-        Some(_) => Ok(TaskCheck::Foreign(format!(
-            "the task \\{} runs something other than AK820 Agent's update check; it is left alone",
-            names.update_task
-        ))),
-    }
+    check_task(&names.update_task, names, &is_update_check(roots), "--update-check", "AK820 Agent's update check")
 }
 
 /// What the window shows about the agent, observed.
@@ -478,12 +511,102 @@ fn status_path() -> PathBuf {
 }
 
 /// What was there before an operation changed anything: what a restore
-/// must prove back.
+/// must prove back (codex, the code's verify, 2: the exact executable, the
+/// complete definition, the enabled state, whether it ran).
 struct Before {
     xml: Option<String>,
-    enabled: bool,
+    facts: Option<task::Facts>,
     running: bool,
-    had_copy: bool,
+    /// The copy's bytes, by hash, when there was one.
+    copy_sha: Option<[u8; 32]>,
+}
+
+/// What this operation has done so far: a restore undoes exactly that.
+#[derive(Default)]
+struct Done {
+    /// The copy was moved to `.old` by this operation.
+    backed_up: bool,
+    /// The task's registration was touched (fenced, replaced or deleted).
+    task_touched: bool,
+}
+
+fn sha_of(p: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    Some(sha256(&buf))
+}
+
+/// SHA-256, for telling copies apart (FIPS 180-4; the agent has no hash
+/// crate, and this needs none).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] =
+        [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for i in 0..8 {
+            h[i] = h[i].wrapping_add(v[i]);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, x) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+    }
+    out
+}
+
+/// Before anything else, an earlier operation's leftovers settled under the
+/// lock: a `.old` beside a copy is stale and goes (it is never taken for
+/// this operation's backup); a `.old` with no copy is an interrupted
+/// replacement, and becomes the copy again.
+fn settle_leftovers(roots: &Roots, say: &dyn Fn(&str)) -> Result<(), String> {
+    let (copy, old, staged) = (copy_path(roots), sibling(roots, ".old"), sibling(roots, ".new"));
+    let _ = std::fs::remove_file(&staged);
+    if old.is_file() {
+        if copy.is_file() {
+            std::fs::remove_file(&old).map_err(|e| format!("removing a stale {}: {e}", old.display()))?;
+        } else {
+            std::fs::rename(&old, &copy).map_err(|e| format!("recovering {}: {e}", old.display()))?;
+            say("an interrupted switch's agent was put back in place");
+        }
+    }
+    Ok(())
 }
 
 /// Switch the agent on, or repair it: install the daemon's copy from
@@ -506,10 +629,10 @@ pub fn switch_on(
     if !found.is_empty() {
         return Err(Failure::Refused(found));
     }
-    let (before_xml, before_enabled) = match check_app_task(&names, &roots).map_err(refuse)? {
+    let (before_xml, before_facts) = match check_app_task(&names, &roots).map_err(refuse)? {
         TaskCheck::Foreign(why) => return Err(refuse(why)),
-        TaskCheck::Ours { xml, enabled } => (Some(xml), enabled),
-        TaskCheck::Absent => (None, false),
+        TaskCheck::Ours { xml, facts, .. } => (Some(xml), Some(facts)),
+        TaskCheck::Absent => (None, None),
     };
     let running = !managed_daemons(&roots).map_err(refuse)?.is_empty();
     if running && before_xml.is_none() {
@@ -521,39 +644,43 @@ pub fn switch_on(
     // 1. Stage and verify the copy: nothing running has been touched yet.
     std::fs::create_dir_all(&roots.app).map_err(|e| refuse(format!("{}: {e}", roots.app.display())))?;
     Roots::check(&roots.app).map_err(refuse)?;
+    settle_leftovers(&roots, say).map_err(refuse)?;
     let copy = copy_path(&roots);
     let staged = sibling(&roots, ".new");
     let old = sibling(&roots, ".old");
-    let _ = std::fs::remove_file(&staged);
     std::fs::copy(source, &staged).map_err(|e| refuse(format!("copying {}: {e}", source.display())))?;
     if let Err(e) = verify(&staged) {
         let _ = std::fs::remove_file(&staged);
         return Err(refuse(format!("the agent's executable failed its check: {e}")));
     }
+    let staged_sha = sha_of(&staged).ok_or_else(|| refuse("reading the staged agent".into()))?;
     say("the new agent copied and checked");
-    let before = Before { xml: before_xml, enabled: before_enabled, running, had_copy: copy.is_file() };
-    let started_at = identity::now_filetime();
+    let before = Before { xml: before_xml, facts: before_facts, running, copy_sha: sha_of(&copy) };
+    let started_at = OpStart::now();
+    let mut done = Done::default();
 
     // 2-6, any failure restored and proven, or Repair needed.
     let attempt = (|| -> Result<u32, String> {
         // 2. Fence.
         if before.xml.is_some() {
+            done.task_touched = true;
             task::set_enabled(task::ROOT, &names.app_task, false)?;
         }
         // 3. Stop ours.
         stop_managed(&roots, &names, say)?;
         // 4. Keep the old.
-        if before.had_copy {
-            let _ = std::fs::remove_file(&old);
+        if before.copy_sha.is_some() {
             std::fs::rename(&copy, &old).map_err(|e| format!("keeping the old agent: {e}"))?;
+            done.backed_up = true;
         }
         // 5. Replace.
         std::fs::rename(&staged, &copy).map_err(|e| format!("putting the new agent in place: {e}"))?;
+        done.task_touched = true;
         task::register_in(task::ROOT, &names.app_task, &app_task_xml(&names, &copy))?;
         say("registered the agent's task");
         // 6. Start and prove.
         task::start(task::ROOT, &names.app_task)?;
-        prove(&roots, &names, &copy, started_at, Duration::from_secs(20))
+        prove(&roots, &names, &copy, &staged_sha, &started_at, Duration::from_secs(20))
     })();
 
     match attempt {
@@ -565,24 +692,58 @@ pub fn switch_on(
         Err(why) => {
             let _ = std::fs::remove_file(&staged);
             say(&format!("switching on failed: {why}; putting back what was there"));
-            Err(restore(&roots, &names, &copy, &old, &before, why, say))
+            Err(restore(&roots, &names, &copy, &old, &before, &done, why, say))
         }
     }
 }
 
-/// Wait for the new generation: a process of ours running `copy`, started
-/// after `since`, named by a status file written since, with the task still
-/// ours and enabled.
-fn prove(roots: &Roots, names: &Names, copy: &Path, since: u64, within: Duration) -> Result<u32, String> {
+/// When an operation began: the system time (for process creation, with
+/// two seconds' grace for a clock that steps back) and the local stamp the
+/// status file's `started` is written in.
+struct OpStart {
+    filetime: u64,
+    stamp: i64,
+}
+
+impl OpStart {
+    fn now() -> OpStart {
+        OpStart {
+            filetime: identity::now_filetime().saturating_sub(2 * 10_000_000),
+            stamp: local_secs(&crate::logfile::stamp(&super::SystemHost)).unwrap_or(0) - 2,
+        }
+    }
+}
+
+/// "YYYY-MM-DD HH:MM:SS" as seconds since an arbitrary epoch.
+fn local_secs(t: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, s) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + s)
+}
+
+/// Wait for the new generation (codex, the code's verify, 5): a status file
+/// whose `started` is after the operation began, naming a pid that is a
+/// process of ours created after it began, running `copy`, whose bytes are
+/// still the ones staged and checked; with the task still ours and enabled.
+fn prove(roots: &Roots, names: &Names, copy: &Path, sha: &[u8; 32], since: &OpStart, within: Duration) -> Result<u32, String> {
     let until = Instant::now() + within;
     let copy_final = identity::final_path(copy)?;
     let status = status_path();
     loop {
-        if let Some((_, Some(pid), age)) = status_now(&status) {
-            if age < within + Duration::from_secs(5) {
+        if let Some((started, Some(pid), _)) = status_now(&status) {
+            let this_start = local_secs(&started).is_some_and(|s| s >= since.stamp);
+            if this_start {
                 if let Verdict::Ours(p, image) = identity::classify(pid, roots) {
-                    let new_generation = p.created().is_some_and(|c| c >= since);
+                    let new_generation = p.created().is_some_and(|c| c >= since.filetime);
                     if identity::same_path(&image, &copy_final) && new_generation && !p.exited() {
+                        if sha_of(copy).as_ref() != Some(sha) {
+                            return Err("the agent's executable changed while it started".into());
+                        }
                         match check_app_task(names, roots)? {
                             TaskCheck::Ours { enabled: true, .. } => return Ok(pid),
                             _ => return Err("the agent's task changed while it started".into()),
@@ -610,10 +771,14 @@ pub fn last_log_line() -> Option<String> {
     String::from_utf8_lossy(&tail).lines().last().map(str::to_string)
 }
 
-/// Put back what was there before a failed On, and prove it; anything less
-/// is Repair needed (codex, 7).
-fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Before, why: String, say: &dyn Fn(&str)) -> Failure {
-    let since = identity::now_filetime();
+/// Put back what was there before a failed On, undoing exactly what this
+/// operation did, and prove it: the executable by its hash, the complete
+/// definition by its facts, the enabled state, and a running agent running
+/// again as a new generation. Anything less is Repair needed (codex, the
+/// code's verify, 2).
+#[allow(clippy::too_many_arguments)]
+fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Before, done: &Done, why: String, say: &dyn Fn(&str)) -> Failure {
+    let since = OpStart::now();
     let result = (|| -> Result<(), String> {
         match check_app_task(names, roots)? {
             TaskCheck::Ours { .. } => task::set_enabled(task::ROOT, &names.app_task, false)?,
@@ -621,28 +786,44 @@ fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Befor
             TaskCheck::Absent => {}
         }
         stop_managed(roots, names, say)?;
-        if before.had_copy && old.is_file() {
+        // the executable: this operation's backup, and only that
+        if done.backed_up {
+            if sha_of(old) != before.copy_sha {
+                return Err("the old agent's backup isn't the agent that was there".into());
+            }
             let _ = std::fs::remove_file(copy);
             std::fs::rename(old, copy).map_err(|e| format!("putting the old agent back: {e}"))?;
-        } else if !before.had_copy {
+        } else if before.copy_sha.is_none() {
             let _ = std::fs::remove_file(copy);
         }
-        match &before.xml {
-            Some(xml) => {
-                task::register_in(task::ROOT, &names.app_task, xml)?;
-                task::set_enabled(task::ROOT, &names.app_task, before.enabled)?;
+        if sha_of(copy) != before.copy_sha {
+            return Err("the agent's executable isn't the one that was there".into());
+        }
+        // the registration, complete
+        if done.task_touched {
+            match &before.xml {
+                Some(xml) => task::register_in(task::ROOT, &names.app_task, xml)?,
+                None => task::delete(task::ROOT, &names.app_task)?,
             }
-            None => task::delete(task::ROOT, &names.app_task)?,
         }
-        // the registration as it was
-        match (check_app_task(names, roots)?, &before.xml) {
-            (TaskCheck::Ours { enabled, .. }, Some(_)) if enabled == before.enabled => {}
-            (TaskCheck::Absent, None) => {}
-            _ => return Err("the agent's task isn't as it was".into()),
+        match &before.facts {
+            Some(f) => {
+                task::set_enabled(task::ROOT, &names.app_task, f.enabled)?;
+                if task::facts(task::ROOT, &names.app_task)?.as_ref() != Some(f) {
+                    return Err("the agent's task isn't as it was".into());
+                }
+            }
+            None => {
+                if task::facts(task::ROOT, &names.app_task)?.is_some() {
+                    return Err("a task is registered that wasn't".into());
+                }
+            }
         }
+        // what ran, running again; what didn't, not running
         if before.running {
+            let sha = before.copy_sha.ok_or("an agent ran without its copy")?;
             task::start(task::ROOT, &names.app_task)?;
-            prove(roots, names, copy, since, Duration::from_secs(20)).map_err(|e| format!("the old agent: {e}"))?;
+            prove(roots, names, copy, &sha, &since, Duration::from_secs(20)).map_err(|e| format!("the old agent: {e}"))?;
         } else if !managed_daemons(roots)?.is_empty() {
             return Err("an agent is running that wasn't before".into());
         }
@@ -802,33 +983,26 @@ pub fn installed() -> Result<bool, String> {
     Err(format!("reading the uninstall entry: {}", windows::core::Error::from(r.to_hresult())))
 }
 
-/// Does a program path name a missing file? `None` when that can't be told
-/// (an error other than not-found): not a leftover then.
-fn missing(p: &Path) -> Option<bool> {
-    match std::fs::metadata(p) {
-        Ok(_) => Some(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(true),
-        Err(_) => None,
-    }
-}
-
 /// This user's app tasks whose program no longer exists: what a cut-short
-/// uninstall leaves. Each is verified as one of ours (principal, one
-/// action, the program's place under our roots and its arguments) before it
-/// counts. Inert (they start nothing), listed by `ak820 status`, removed by
-/// `ak820 uninstall --app-leftovers`.
+/// uninstall leaves. Each is verified as one of ours from the scheduler's
+/// own objects (principal, one action, its program confirmed missing in
+/// its place under our roots, its arguments) before it counts. Inert (they
+/// start nothing), listed by `ak820 status`, removed by `ak820 uninstall
+/// --app-leftovers`.
 pub fn leftovers(names: &Names) -> Result<Vec<String>, String> {
     let roots = Roots::get()?;
+    let gone_from = |root: &Path| {
+        let root = root.to_path_buf();
+        move |pl: &Place| matches!(pl, Place::Missing(p) if identity::is_under(p, &root))
+    };
     let mut out = Vec::new();
-    let app_prog = |c: &Path| identity::is_under(c, &roots.app) && missing(c) == Some(true);
-    let update_prog = |c: &Path| identity::is_under(c, &roots.velopack) && missing(c) == Some(true);
-    if let Some(xml) = task::xml(task::ROOT, &names.app_task)? {
-        if definition_is(&xml, names, &app_prog, DAEMON_ARGS) {
+    if let Some(f) = task::facts(task::ROOT, &names.app_task)? {
+        if facts_are(&f, names, &gone_from(&roots.app), DAEMON_ARGS) {
             out.push(names.app_task.clone());
         }
     }
-    if let Some(xml) = task::xml(task::ROOT, &names.update_task)? {
-        if definition_is(&xml, names, &update_prog, "--update-check") {
+    if let Some(f) = task::facts(task::ROOT, &names.update_task)? {
+        if facts_are(&f, names, &gone_from(&roots.velopack), "--update-check") {
             out.push(names.update_task.clone());
         }
     }
@@ -858,9 +1032,47 @@ mod tests {
         assert!(xml.contains("<Arguments>--clock --radio --lockchan</Arguments>"));
         assert!(xml.contains("<LogonTrigger>"));
         assert!(xml.contains("<Count>999</Count>"));
-        assert!(definition_is_ours(&xml, &n, copy));
-        assert!(!definition_is_ours(&xml, &Names::for_sid("S-1-5-21-8"), copy));
-        assert!(!definition_is_ours(&xml, &n, Path::new("C:\\elsewhere\\ak820-agent.exe")));
+        // judged from facts: the user, one exec action, its program, its arguments
+        let exec = |path: &str, args: &str| task::Action::Exec { path: path.into(), arguments: args.into() };
+        let facts = |sid: &str, actions: Vec<task::Action>| task::Facts { user_sid: Some(sid.into()), actions, enabled: true };
+        let here = |pl: &Place| matches!(pl, Place::Missing(p) if identity::same_path(p, copy));
+        let c = copy.to_str().unwrap();
+        assert!(facts_are(&facts("S-1-5-21-9", vec![exec(c, DAEMON_ARGS)]), &n, &here, DAEMON_ARGS));
+        assert!(!facts_are(&facts("S-1-5-21-8", vec![exec(c, DAEMON_ARGS)]), &n, &here, DAEMON_ARGS), "another user");
+        let two = facts("S-1-5-21-9", vec![exec(c, DAEMON_ARGS), exec(r"C:\x\evil.exe", "")]);
+        assert!(!facts_are(&two, &n, &here, DAEMON_ARGS), "a second action");
+        let com = facts("S-1-5-21-9", vec![exec(c, DAEMON_ARGS), task::Action::Other]);
+        assert!(!facts_are(&com, &n, &here, DAEMON_ARGS), "a COM handler beside it");
+        assert!(!facts_are(&facts("S-1-5-21-9", vec![exec(c, "--clock")]), &n, &here, DAEMON_ARGS), "other arguments");
+        let elsewhere = facts("S-1-5-21-9", vec![exec(r"C:\elsewhere\ak820-agent.exe", DAEMON_ARGS)]);
+        assert!(!facts_are(&elsewhere, &n, &here, DAEMON_ARGS), "another program");
+        let user_none = task::Facts { user_sid: None, actions: vec![exec(c, DAEMON_ARGS)], enabled: true };
+        assert!(!facts_are(&user_none, &n, &here, DAEMON_ARGS), "a principal that can't be resolved");
+    }
+
+    #[test]
+    fn a_program_path_is_judged_resolved_or_plainly_missing() {
+        assert_eq!(place(r"relative\x.exe"), Place::Unknown, "relative");
+        assert_eq!(place(r"C:\Users\x\AK820Agent\..\other\AK820 Agent.exe"), Place::Unknown, "a .. component");
+        assert_eq!(place(r"C:\Users\x\.\y.exe"), Place::Unknown, "a . component");
+        assert!(matches!(place(r"C:\ak820-no-such-dir-4f2a\x.exe"), Place::Missing(_)));
+        let me = std::env::current_exe().unwrap();
+        assert!(matches!(place(&format!("\"{}\"", me.display())), Place::Found(_)), "quoted, existing");
+    }
+
+    #[test]
+    fn sha256_known_answers() {
+        let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(hex(sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hex(sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let long = vec![b'a'; 1_000];
+        assert_eq!(hex(sha256(&long)), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+    }
+
+    #[test]
+    fn local_stamps_order() {
+        assert_eq!(local_secs("2026-12-08 00:00:00").unwrap() - local_secs("2026-12-07 23:59:58").unwrap(), 2);
+        assert!(local_secs("garbage").is_none());
     }
 
     #[test]

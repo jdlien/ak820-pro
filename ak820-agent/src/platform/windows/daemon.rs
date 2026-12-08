@@ -301,11 +301,10 @@ fn watch_installation(log: std::path::PathBuf, names: lifecycle::Names, image: s
                             l.line("AK820 Agent is no longer installed (its uninstall entry is gone): removing this agent's tasks and stopping");
                             // only what is verified as ours (codex, the code's review, 1)
                             if let Ok(roots) = identity::Roots::get() {
-                                if let Ok(Some(xml)) = task::xml(task::ROOT, &names.app_task) {
-                                    if lifecycle::definition_is_ours(&xml, &names, &image) {
-                                        if let Err(e) = task::delete(task::ROOT, &names.app_task) {
-                                            l.line(&format!("[warn] removing {}: {e}", names.app_task));
-                                        }
+                                let _ = &image;
+                                if let Ok(lifecycle::TaskCheck::Ours { .. }) = lifecycle::check_app_task(&names, &roots) {
+                                    if let Err(e) = task::delete(task::ROOT, &names.app_task) {
+                                        l.line(&format!("[warn] removing {}: {e}", names.app_task));
                                     }
                                 }
                                 if let Ok(lifecycle::TaskCheck::Ours { .. }) = lifecycle::check_update_task(&names, &roots) {

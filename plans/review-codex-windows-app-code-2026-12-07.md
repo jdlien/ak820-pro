@@ -197,3 +197,150 @@ On authentication, **I found no feed-only bypass of the normal package-to-apply 
 - **Release provenance: taken.** Every native step's exit code is checked, and both lockfiles are checked after the build.
 - **First-run guidance, the online firmware guard, the proof's absence: the proof's absence is taken.** The window says so when earlier versions kept a manifest and this one didn't. The first-run screen and the firmware guard are open, before the first release.
 - **The signer: taken.** The inventory compares the certificate's simple name exactly with "FullSpec Systems", the app's identity.
+
+## The verify of e937d6f, verbatim
+
+**Gremlin migration: NOT READY. First signed release: NOT READY.**
+
+The fixes close several important hazards, but task ownership, rollback, startup proof, and Python process handling remain incomplete.
+
+I read the repository guidance and dispositions. Command execution was unavailable, so I inspected the commit through the repository’s Git objects and confirmed that all 15 listed source files match `e937d6f`. I did not rerun the tests; I accept the reported 591 agent tests, 13 app tests, signing checks, and smoke tests as supplied evidence. All file inspection stayed inside this repository.
+
+The disposition of each original finding is:
+
+| # | Verdict | Evidence and remaining work |
+|---|---|---|
+| **1. Task ownership** | **Partly** | Controllers now consult ownership checks, but the checks can accept foreign actions. [`definition_is`](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:220) counts literal `<Exec>` strings: an additional `<Exec id="second">` is not counted. The update-task check uses an unresolved, lexical containment test at [line 261](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:261), so a path containing `..\` or traversing a junction can pass while executing outside the root. Parse the complete action collection and resolve executable locations before declaring ownership. |
+| **2. Python clock participation and installer** | **Partly** | The timekeeper now takes the shared Windows mutex at [timekeeper:306](C:/Users/jdlien/code/ak820-pro/hostagent/ak820-timekeeper.py:306). But the installer’s `Test-NamedMutex` is **never called**, and `Stop-PythonAgents` is called only by uninstall: [installer:89](C:/Users/jdlien/code/ak820-pro/hostagent/install-agents-windows.ps1:89), [169](C:/Users/jdlien/code/ak820-pro/hostagent/install-agents-windows.ps1:169), [238](C:/Users/jdlien/code/ak820-pro/hostagent/install-agents-windows.ps1:238). Installation still unregisters existing tasks without stopping their processes. Python also lacks the legacy-process checks after acquiring the clock reservation. More below. |
+| **3. Access denied means absence** | **Partly** | Query/synchronization rights are separated from termination, and managed-daemon identification now fails on unknown: [identity:375](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/identity.rs:375), [lifecycle:162](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:162). However, [clock_lock:156](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/clock_lock.rs:156) treats another **session** as proof of another **account** when inspection fails. The same SID can run a process in another session, including a noninteractive scheduled task. Require positive token ownership evidence; otherwise retain unknown. |
+| **4. Unchecked cleanup roots** | **Partly** | The original `app`-junction deletion of daemon binaries is blocked by [lifecycle:725](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:725) and [758](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:758). But [main:205](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:205) validates `Roots::app` and then deletes `update::proof_dir()`, which comes from environment-based `default_dir()`, not that checked root: [update:193](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:193), [windows/mod:131](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/mod.rs:131). Construct the deletion target from the checked root. |
+| **5. Unlocked uninstall cleanup** | **Resolved** | Lock acquisition failure returns before cleanup at [main:194](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:194); cleanup requires a held lock at [lifecycle:717](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:717). A timed-out hook still means incomplete cleanup, but it no longer authorizes unlocked mutations. |
+| **6. Closing during lifecycle work** | **Partly** | Active switches and update handoff now exclude each other, and close is deferred: [app:220](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:220), [292](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:292), [440](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:440). A remaining race exists with the detached launch worker: it can decide to start On after close has observed `busy == None`. There is no terminal “closing” state checked by `switch()`. See [app:137](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:137). |
+| **7. Unproved restoration** | **Partly** | Orphan-running state is refused, and rollback now checks registration and startup. However, [`restore`](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:615) cannot distinguish this operation’s backup from an older `.old`; it also accepts an existing copy when the expected backup is missing. Its registration check compares ownership/enabled state rather than the complete saved definition. The retained CLI’s acknowledged claims remain unchanged at [cli:804](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:804) and [880](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:880). |
+| **8. Missing signature resets history** | **Resolved** | Manifest and signature are fetched separately. An existing manifest with no signature aborts; bootstrap requires manifest 404 plus explicit `-FirstRelease`; that flag is rejected beside existing history: [release:292](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:292). |
+| **9. Closing an unverified window** | **Resolved** | The hook obtains the window PID, classifies its process, and requires the Velopack root before posting `WM_CLOSE`: [main:227](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:227). The development-copy case is excluded. |
+| **10. Interrupted publication** | **Partly** | `.uploading` followed by rename removes the ordinary half-upload-at-final-name problem: [release:345](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:345). But there is no publisher lock, staging names are shared, and verification occurs only after promotion. “Only gremlin” does not prevent two publishers on gremlin. Interrupted manifest/signature promotion also lacks a safe resume path. |
+| **11. Text read-back and missing sums** | **Resolved** | Downloads use `-OutFile`, hashes operate on raw files, and the sums file is uploaded and read back: [release:264](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:264), [318](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:318), [363](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:363). |
+| **12. Development trust in production helper** | **Resolved** | Production verification explicitly uses committed keys, independently of `update::keys()`: [release-tool:34](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/bin/ak820-release-tool.rs:34), [104](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/bin/ak820-release-tool.rs:104). The release script clears the test-key environment before building the helper at [release:117](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:117). |
+| **13. Multiple-signature publication** | **Resolved** | Each configured seed signs identical manifest bytes, each resulting signature is independently verified, and every active public key must be committed: [release-tool:88](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/bin/ak820-release-tool.rs:88), [release:136](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:136). |
+| **14. Mixed versions and Repair** | **Resolved for the reported hazard** | Copy/source hashes are recomputed, mismatches produce an older-agent warning and Repair, and prolonged missing reports produce Repair: [app:113](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:113), [354](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:354), [409](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:409). Numeric version comparison is still absent, but the restored-A/app-B failure is no longer silently clean. |
+| **15. Stale health and clock evidence** | **Partly** | Health now requires a current-board sample no more than ten minutes old; clock success older than fifteen minutes is aged; local time is corrected: [model:60](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/model.rs:60), [172](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/model.rs:172), [230](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/model.rs:230). The indefinite stale-green hazard is fixed. The promised **latest attempt/error alongside last success** is still absent from the clock row, so recent failed attempts can remain hidden behind “In sync.” |
+
+The contracts table needs the following dispositions:
+
+| Contract | Verdict | Evidence and remaining work |
+|---|---|---|
+| **Scheduler completion after caller death** | **Not resolved** | Abandonment is still immediately accepted at [lifecycle:134](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:134), with no operation identity/completion boundary around task mutations. This remains the explicitly deferred W1 release gate. |
+| **Off proves everything stopped** | **Resolved for the normal cooperating-controller path** | Off fences, stops, waits for Scheduler instances, deletes, then checks absence: [lifecycle:674](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:674). A subsequently dispatched daemon rejects a disabled or missing task before entering the agent loop: [daemon:227](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/daemon.rs:227). This does not close the separate caller-death completion contract. |
+| **Startup proof** | **Partly** | [`prove`](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:576) verifies process creation after a threshold, image path, liveness, and task ownership/enabled state. It does **not** bind the status contents to that process generation, require status publication after this start, or check expected version. |
+| **Busy-holder recovery** | **Partly** | [lifecycle:138](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:138) lists possible app-owned processes, not the actual mutex owner. Its root-based classification excludes ordinary PowerShell executables and the retained CLI under `bin`, despite listing their names. Force is absent. |
+| **Explicit object security** | **Partly** | Rust creates protected user/SYSTEM descriptors: [identity:273](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/identity.rs:273), [instance:124](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/instance.rs:124). But the PowerShell installer can create the lifecycle mutex first with default security at [installer:130](C:/Users/jdlien/code/ak820-pro/hostagent/install-agents-windows.ps1:130). Opening an existing object does not replace its DACL. Use the same descriptor in every creator and complete W1. |
+| **Bundled diagnostic-only CLI** | **Resolved** | The bundled fence precedes every uninstall variant: [cli:1058](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:1058). |
+| **Release provenance** | **Resolved for the cited omissions** | Metadata, status, `ls-files`, and public-key exits are checked; both lockfiles are checked after builds: [release:145](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:145), [159](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:159), [184](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:184). |
+| **First-run/firmware/proof presentation** | **Partly** | The missing-proof warning is displayed when verification discovers older kept proofs: [app:203](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:203), [372](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:372). The first-run guidance and online firmware guard remain absent, as dispositioned. |
+| **Signer policy, additionally noted in the review** | **Partly, a small mismatch** | The inventory now compares the certificate’s simple name instead of a subject prefix: [release:253](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:253). However, PowerShell `-ne` is case-insensitive while the app’s comparison is case-sensitive: [trust:100](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/trust.rs:100). Use `-cne` to implement the same literal policy. |
+
+The most consequential problems introduced or left by the fixes are these:
+
+1. **P1 — The new ownership predicate still permits acting on foreign tasks.**
+
+   A definition containing the expected `<Exec>` plus `<Exec id="second">…</Exec>` passes the literal count at [lifecycle:222](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:222). Likewise, the update executable can be spelled as `AK820Agent\..\other\AK820 Agent.exe`; `is_under()` compares components without resolving `..`, while the update check passes it an unresolved path.
+
+   These are executable counterexamples to the ownership claim, not merely missing defensive checks. Use Scheduler action/principal interfaces or a proper XML parser, and resolve paths. The fallback in [`same_place`](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:210) should also distinguish confirmed absence from inspection failure.
+
+2. **P1 — `restore()` can restore the wrong executable after an early failure.**
+
+   Every failure from the fence onward now enters restoration, but `Before` records only `had_copy`, not whether this operation successfully made the backup: [lifecycle:534](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:534), [568](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:568).
+
+   Concrete sequence: an interrupted earlier operation leaves current copy B and `.old` A. A new On fails while fencing, before its backup step. Restoration later succeeds in stopping B, sees `.old`, deletes B, and puts A back. A can start and satisfy `prove()`, producing **“back as it was” although B was the original state**.
+
+   Conversely, when a required backup has disappeared, [line 624](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:624) simply skips restoration and can prove whatever remains at `copy`.
+
+   Track completed mutation phases, record the original executable identity/hash, and require that exact backup when replacement occurred. Do not consume a pre-existing `.old` merely because it exists.
+
+3. **P1 — The new PowerShell stop routine can kill unrelated processes and miss surviving clock writers.**
+
+   [`Stop-PythonAgents`](C:/Users/jdlien/code/ak820-pro/hostagent/install-agents-windows.ps1:110) selects **any process whose command line contains either script name**. It checks neither Python executable identity, exact script argument, nor user SID. A shell or editor mentioning that filename can match.
+
+   It then opens a process by PID after the CIM snapshot without comparing the newly opened process’s creation time to the selected process. Holding the handle protects subsequent operations; it does not repair identification before that handle was acquired.
+
+   Children are collected while parents can still spawn more children. A new `ak820ctl` between that snapshot and parent termination is missed. Null command lines are silently excluded, and uninstall never verifies Scheduler instances or re-observes the process postcondition. Installation does not call this routine at all.
+
+   Identify exact processes under held handles, verify SID and creation time, fence and stop task instances, stop parents, and recheck surviving children before unregistering or starting replacements.
+
+4. **P1 — Python’s reservation does not protect against an already-running legacy participant or orphan child.**
+
+   The Windows mutex itself is correctly named and acquired without waiting. Its 250 ms delay is also before the first child starts: [timekeeper:320](C:/Users/jdlien/code/ak820-pro/hostagent/ak820-timekeeper.py:320).
+
+   But it performs no entry checks afterward. If the previous timekeeper dies with an `ak820ctl` child alive, the parent’s reservation disappears. The next Python process can acquire it, wait 250 ms, and start another transaction beside that child. [`run_ctl`](C:/Users/jdlien/code/ak820-pro/hostagent/ak820-timekeeper.py:139) allows subprocess work lasting up to 30 seconds; a short settle is not proof that a surviving writer exited.
+
+   Add the same fail-closed legacy-process checks used by Rust, and test the orphan-child handover. The revised-parent-versus-revised-daemon mutex exclusion is fixed; the full handover contract is not.
+
+5. **P2 — Creation time identifies the process, but not the status file’s authoring generation.**
+
+   The status PID is real: the agent assigns `std::process::id()` at [agent:300](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/agent.rs:300), and the renderer writes it at [status:213](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/status.rs:213). There is no missing-PID bug.
+
+   The problem is the relationship between that PID and the observed file. [`prove`](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:581) discards `started`, allows a file up to 25 seconds old, and compares only the *currently opened process’s* creation time to `since`. If a recently exited daemon’s PID is reused, its stale status can authenticate the replacement before the replacement writes anything.
+
+   Publish and compare a generation identifier—such as process creation time—in the status itself, require publication for this start, and verify expected executable/version identity. The current wall-clock threshold can also reject a legitimate new process if system time moves backward during the operation.
+
+6. **P2 — Publication is staged, but neither serialized nor fully resumable.**
+
+   Two invocations on gremlin can both pass the package-absence check and use the same `.uploading` names. Their package, manifest, signature, and index operations can interfere; the comment at [release:339](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:339) provides no exclusion.
+
+   There is also a concrete first-release interruption: the manifest rename succeeds, then publication stops before its signature is promoted. Every retry aborts at [release:293](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:293). Removing `-FirstRelease` does not repair it. A later release interrupted between manifest and signature promotion similarly leaves an unverifiable pair.
+
+   Keep the fail-closed history checks. Add publisher exclusion spanning history retrieval through publication, verify staged bytes before promotion, and provide a guarded resume path using the already prepared, authenticated publication set.
+
+For the specific lifecycle questions:
+
+- **`stop_managed`’s rounds:** the repeated snapshots catch processes appearing while earlier processes stop, but an empty first snapshot returns immediately at [lifecycle:399](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:399). Three rounds are not a settling interval or Scheduler completion proof. Off’s additional instance wait and final observation are therefore important; On and restore do not perform that same Scheduler-instance wait.
+- **The disabled-task refusal:** I found no inherent refusal of a normal first start after On or a normal restart-policy start. On registers the replacement definition before `Run`; the daemon reads the actual `Enabled` property, not the task’s running state: [task:361](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:361). An enabled restart should pass. Restoring an unusual “disabled but running” prior state cannot currently succeed and should report Repair needed.
+- **Hook/window deadlock:** I found no lock cycle in the normal path. A switch already holding lifecycle can finish without UI cooperation. A switch beginning after the hook acquired lifecycle waits only two seconds, fails, and can release deferred close. The hook’s process wait is bounded and followed by termination: [main:240](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:240). However, the hook’s 40-second acquisition timeout does not guarantee that a lengthy replacement-plus-rollback finishes; its timeout remains an incomplete-cleanup case.
+- **Ordinary close still needs a terminal state:** [`on_close`](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/app.rs:440) checks busy, unlocks, and destroys the window. The launch worker can begin `switch()` in that gap. Mark closing under the same mutex and make every work-start path respect it.
+
+For **gremlin’s migration**, the retained CLI binaries are still a useful recovery path, and the supplied uninstall test supports their isolation. But I would keep its working registration until task ownership and rollback/startup proof are corrected and the relevant replacement/failure paths have been exercised. The reported smoke tests did not exercise those paths with the managed daemon running.
+
+For a **first signed release**, those defects also need closure, together with the Python installer/handover and publication issues. W1’s completion-boundary measurement, W2, and the first-run and firmware-guard screens remain separate release gates. The passing build/signing inventory does not substitute for them.
+## Dispositions of the verify (Warren, 12-07 near midnight)
+
+- **Task ownership (1, and the verify's P1 1): taken.**
+  - `task::facts` reads the registration through the scheduler's own objects: the principal's user as a SID (a name is looked up), every action (exec path and arguments, or Other), and enabled.
+  - `facts_are` requires this user, exactly one exec action, the arguments, and the program's place.
+  - `place()` judges a program by its final path when it exists, or as confirmed missing in a plain absolute form (the text checked for `.` and `..` components: `components()` drops a mid-path `.`). Anything else is never ours.
+  - The app task must be the copy, and the update task an `AK820 Agent.exe` under Velopack's root, compared as resolved.
+  - The daemon's cleanup and the leftovers use the same checks.
+- **The Python installer and timekeeper (2; the verify's P1 3 and 4): taken.**
+  - `Get-PythonAgents` finds only python.exe or pythonw.exe of this user's (`GetOwnerSid`) whose tokenized arguments include one of the two scripts' exact paths. An unreadable command line or owner of a candidate throws.
+  - `Get-HeldProcess` holds each process and checks its start time against the listing.
+  - `Stop-PythonAgents` stops the tasks' instances first, then the parents under held handles. It finds the `ak820ctl.exe` children again after the parents are gone (up to five rounds, each waited for up to 30 s), then checks that no agent process or running instance is left.
+  - Install now disables, stops and confirms its own agents and refuses on a held clock lock. The earlier edit had not landed, as the verify found.
+  - The lifecycle mutex is created with a protected DACL for this user and SYSTEM (`MutexSecurity`; `MutexAcl` on PowerShell 7). This was checked on gremlin: S-1-5-18 and the user, protected.
+  - The timekeeper on Windows runs `clock_entry_findings()` after taking the lock (any `ak820ctl.exe`; any other timekeeper but itself and its venv launcher; a failed look is a finding) and exits 2 on any. It ran clean on gremlin.
+- **Access denied (3): taken.** A session is no proof: only a token showing another account passes a process over in the clock-entry checks. Anything unreadable is a finding.
+- **Roots (4): taken.** `update::proof_dir()` comes from `Roots::get()`, and the hook deletes `r.app\manifests` under the checked root.
+- **Close (6): taken.**
+  - `Shared::closing` is set under the mutex in the same step that sees nothing busy, and when a deferred close falls due.
+  - `switch`, `check_updates` and `offer_install` (both its checks) refuse once closing, so the launch worker can't start On in that gap.
+- **Restore (7; the verify's P1 2): taken.**
+  - A switch first settles leftovers under the lock: a `.old` beside a copy is deleted as stale, and a `.old` with no copy becomes the copy again (an interrupted replacement).
+  - `Done` records what this operation did: the backup made, the task touched.
+  - `restore` uses `.old` only when this operation made it and its hash is the original copy's. It requires the copy afterwards to be the original by hash, re-registers the saved definition only if the task was touched, and compares the complete facts (user, actions, enabled) with the saved ones. It proves a running agent as a new generation, by hash.
+  - A disabled-but-running prior state can't be reproduced and ends as Repair needed (the verify's note).
+- **Startup proof (contract; the verify's P2 5): taken.**
+  - `prove` requires the status file's `started` to be at or after the operation's start (local seconds, 2 s grace), its pid a process of ours created after the start (2 s grace for a clock stepping back), running the copy, and the copy's hash still the staged one.
+  - A stale file of a reused pid fails the `started` test.
+  - No new status key was added: `started` is written by each generation at its start.
+- **Publication (10; the verify's P2 6): taken.**
+  - A publisher mutex (`Global\ak820pro-publisher`) is held for the whole release run.
+  - Every file is put under `.uploading`, checked as served over HTTPS, then renamed. The order: package, Setup, sums, then the signature file (which carries the published manifest's lines, so the old manifest still verifies), then the manifest, then the index. Every moment between is consistent.
+  - `-Resume` uploads the prepared set without rebuilding (vpk's output isn't repeatable), checking it against its sums and the committed keys.
+  - The sign command takes the previous signature file to carry.
+- **The signer (contract): taken.** `-cne`.
+- **Clock (15): taken.** The row adds "· last try failed" when the latest attempt's line ends in `[rc=N]`.
+
+**Still open:**
+- the completion boundary (W1, a release gate);
+- Force for a stuck lifecycle holder;
+- the first-run screen and the online firmware guard (before the first release);
+- the CLI's own pre-existing restore claims.

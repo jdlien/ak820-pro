@@ -36,6 +36,10 @@ param(
     [switch]$Upload,
     # A release with no manifest published yet: the one time a new history may start.
     [switch]$FirstRelease,
+    # Upload the set an interrupted -Upload run prepared (dist\release\feed), without building or
+    # packing again: vpk's output isn't byte-for-byte repeatable, and a published package is
+    # never replaced.
+    [switch]$Resume,
     [string]$Endpoint = "https://wus.codesigning.azure.net/",
     [string]$AccountName = "jdlien-signing",
     [string]$ProfileName = "jdlien-public-trust",
@@ -115,7 +119,25 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 # The mode decides the environment before anything is built: a release never
 # carries a development key (codex, the code's review, 12).
 if (-not $Dev) { Remove-Item env:AK820_UPDATE_TEST_KEY -ErrorAction SilentlyContinue }
+if ($Dev -and $Resume) { throw "-Resume is for a release's upload" }
 $tool = Build-Tool
+# One publisher at a time on this PC, from the published history's read through the last
+# rename (codex, the code's verify, 6). Held until this process exits.
+if (-not $Dev) {
+    $Publisher = [Threading.Mutex]::new($false, 'Global\ak820pro-publisher')
+    if (-not $Publisher.WaitOne(0)) { throw "another release of AK820 Agent is running on this PC" }
+}
+# A file of the feed fetched raw to a path, or $null for a confirmed absence (404); any other
+# failure, a redirect included, throws.
+function Get-Remote([string]$name, [string]$dest) {
+    try {
+        Invoke-WebRequest "$FeedUrl$name" -OutFile $dest -MaximumRedirection 0 -UseBasicParsing | Out-Null
+        return $dest
+    } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
+        if ($_.Exception.Response.StatusCode.value__ -eq 404) { return $null }
+        throw
+    }
+}
 
 if ($Dev) {
     if ($Sign -and -not (Read-EnvRelease)) { throw "-Sign needs the Azure values in .env.release" }
@@ -168,6 +190,25 @@ if ($Dev) {
     }
 }
 Step "AK820 Agent $Version ($Mode)"
+
+$Package = Join-Path $Out "$PackId-$Version-full.nupkg"
+$Setup = Join-Path $Out "$PackId-win-Setup.exe"
+$Manifest = Join-Path $Out "releases.win.manifest.json"
+$Sig = Join-Path $Out "releases.win.manifest.sig"
+$Index = Join-Path $Out "releases.win.json"
+$Sums = Join-Path $Out "sha256sums-windows-installer.txt"
+if ($Resume) {
+    # The set an interrupted run prepared, checked as it was then: every file there, the
+    # manifest signed by the committed keys and listing this package, the sums matching.
+    foreach ($f in $Package, $Setup, $Manifest, $Sig, $Index, $Sums) { if (-not (Test-Path $f)) { throw "-Resume: no prepared $f" } }
+    Invoke-Checked "verifying the prepared manifest" { & $tool verify $Manifest $Sig }
+    foreach ($line in Get-Content $Sums) {
+        $hash, $name = $line -split '\s+', 2
+        if ((Get-FileHash (Join-Path $Out $name) -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw "-Resume: $name isn't what was prepared" }
+    }
+    $published = @($Package, $Setup, $Manifest, $Sig, $Index, $Sums)
+    Step "resuming the upload of $Version"
+} else {
 
 # ── 2. Test and build ──────────────────────────────────────────────────────
 $env:AK820_REQUIRE_RESOURCES = "1"
@@ -251,7 +292,7 @@ if (-not $Dev -or $Sign) {
         if ($s.Status -ne "Valid") { throw "$($f.Name): signature $($s.Status)" }
         # the same exact identity the app requires (trust.rs's EXPECTED_SIGNER)
         $name = $s.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-        if ($name -ne $SignerName) { throw "$($f.Name): signed by $name, not $SignerName" }
+        if ($name -cne $SignerName) { throw "$($f.Name): signed by $name, not $SignerName" }
         if (-not $s.TimeStamperCertificate) { throw "$($f.Name): no timestamp" }
     }
     Note "every executable signed by $SignerName, timestamped ($($signed.Count))"
@@ -259,17 +300,6 @@ if (-not $Dev -or $Sign) {
 }
 
 # ── 6. The signed update manifest, cumulative ──────────────────────────────
-# A file of the feed fetched raw to a path, or $null for a confirmed absence (404); any other
-# failure, a redirect included, throws.
-function Get-Remote([string]$name, [string]$dest) {
-    try {
-        Invoke-WebRequest "$FeedUrl$name" -OutFile $dest -MaximumRedirection 0 -UseBasicParsing | Out-Null
-        return $dest
-    } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
-        if ($_.Exception.Response.StatusCode.value__ -eq 404) { return $null }
-        throw
-    }
-}
 $Manifest = Join-Path $Out "releases.win.manifest.json"
 $Sig = Join-Path $Out "releases.win.manifest.sig"
 $Previous = Join-Path $Dist "previous.manifest.json"
@@ -303,7 +333,11 @@ $manifestArgs = @("manifest", $Manifest)
 if (Test-Path $Previous) { $manifestArgs += $Previous }
 $manifestArgs += $Package
 Invoke-Checked "the manifest" { & $tool @manifestArgs }
-Invoke-Checked "signing the manifest" { & $tool sign $Manifest $Sig }
+# The new signature file carries the published manifest's own lines (see the upload's order).
+$carry = @()
+if ($Dev) { if (Test-Path $keptSig) { $carry = @($keptSig) } }
+elseif (Test-Path $Previous) { $carry = @($prevSig) }
+Invoke-Checked "signing the manifest" { & $tool sign $Manifest $Sig @carry }
 if ($Dev) {
     Invoke-Checked "verifying the manifest" { & $tool verify $Manifest $Sig $TrustedKey }
     Copy-Item $Manifest $kept -Force
@@ -311,8 +345,6 @@ if ($Dev) {
 } else { Invoke-Checked "verifying the manifest" { & $tool verify $Manifest $Sig } }
 
 # ── 7. Sums ────────────────────────────────────────────────────────────────
-$Index = Join-Path $Out "releases.win.json"
-$Sums = Join-Path $Out "sha256sums-windows-installer.txt"
 $summed = @($Package, $Setup, $Manifest, $Sig, $Index)
 ($summed | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path -Leaf $_) }) | Set-Content $Sums -Encoding ascii
 $published = $summed + @($Sums)
@@ -323,6 +355,8 @@ if ($Dev) {
     Note "$(if ($Sign) { "signed" } else { "unsigned" }). To test an update offline, install this, pack a newer -DevVersion, then start the"
     Note "installed app with AK820_UPDATE_FEED=$Out"
 }
+
+}   # the build (or -Resume)
 
 # ── 8. Upload (a release, -Upload) ─────────────────────────────────────────
 if (-not $Upload) { exit 0 }
@@ -336,28 +370,32 @@ function Get-PublishedHash([string]$name) {
     Remove-Item $tmp
     return $h
 }
-# One publisher at a time: this script, from gremlin (the account is reachable from nowhere
-# else). Every file goes up under a fixed temporary name and is renamed into place, so a cut
-# upload never shows partial bytes under a real name and the next run's put overwrites the
-# leftover (the account can't delete). A package is immutable: absent, it is published; the
-# same bytes, skipped; other bytes, the run stops (codex, the code's review, 10).
-$batch = New-Object System.Collections.Generic.List[string]
-function Add-Put([string]$path) {
-    $n = Split-Path -Leaf $path
-    $batch.Add("put `"$path`" `"$n.uploading`"")
-    $batch.Add("rename `"$n.uploading`" `"$n`"")
+function Invoke-Sftp([string[]]$lines, [string]$what) {
+    $batchFile = Join-Path $Dist "upload.sftp"
+    $lines | Set-Content $batchFile -Encoding ascii
+    Invoke-Checked $what { sftp -F none -i $ReleaseKey -o IdentitiesOnly=yes -o User=ak820-release -b $batchFile jdlien.com:/win/ }
 }
+# A package is immutable: absent, it is published; the same bytes, skipped; other bytes, the
+# run stops. Everything goes up under a fixed temporary name first (a cut upload never shows
+# partial bytes under a real name, and the next run's put overwrites the leftover: the account
+# can't delete), is checked as served, and only then renamed into place (codex, the code's
+# review, 10, and its verify, 6). The order of the renames keeps every moment consistent: the
+# package, the installer and the sums; then the signature file, which also carries the old
+# manifest's lines, so the old manifest still verifies; then the manifest; the index last.
+$order = New-Object System.Collections.Generic.List[string]
 $pkgName = Split-Path -Leaf $Package
 $have = Get-PublishedHash $pkgName
-if ($null -eq $have) { Add-Put $Package }
+if ($null -eq $have) { $order.Add($Package) }
 elseif ($have -ne (Get-FileHash $Package -Algorithm SHA256).Hash) { throw "$pkgName is published with other bytes: never replaced" }
 else { Note "$pkgName is already published, the same bytes" }
-# then the installer and the sums, then the manifest and its signature, the index last
-foreach ($f in $Setup, $Sums, $Manifest, $Sig, $Index) { Add-Put $f }
-$batchFile = Join-Path $Dist "upload.sftp"
-$batch | Set-Content $batchFile -Encoding ascii
+foreach ($f in $Setup, $Sums, $Sig, $Manifest, $Index) { $order.Add($f) }
 Step "uploading"
-Invoke-Checked "sftp" { sftp -F none -i $ReleaseKey -o IdentitiesOnly=yes -o User=ak820-release -b $batchFile jdlien.com:/win/ }
+Invoke-Sftp @($order | ForEach-Object { "put `"$_`" `"$(Split-Path -Leaf $_).uploading`"" }) "sftp (staging)"
+foreach ($f in $order) {
+    $n = Split-Path -Leaf $f
+    if ((Get-PublishedHash "$n.uploading") -ne (Get-FileHash $f -Algorithm SHA256).Hash) { throw "$n.uploading as served isn't what was put: nothing renamed" }
+}
+Invoke-Sftp @($order | ForEach-Object { $n = Split-Path -Leaf $_; "rename `"$n.uploading`" `"$n`"" }) "sftp (publishing)"
 
 # ── 9. Fetched back ────────────────────────────────────────────────────────
 foreach ($f in $published) {
