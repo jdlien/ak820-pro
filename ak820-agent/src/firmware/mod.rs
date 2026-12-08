@@ -11,4 +11,5 @@
 //! still trust what it says about itself.
 
 pub mod keymap;
+pub mod lighting;
 pub mod via_rw;

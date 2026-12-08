@@ -33,7 +33,14 @@ pub fn frame(payload: &[u8]) -> [u8; WIRE_LEN] {
 /// Is `report` the answer to `payload`? Its first four bytes (or all of a
 /// shorter payload) must echo the request's.
 pub fn answers(report: &[u8], payload: &[u8]) -> bool {
-    let n = payload.len().min(4);
+    answers_on(report, payload, 4)
+}
+
+/// As [`answers`], on the first `key` bytes. VIA's custom values are keyed on
+/// three (`ak820lighting.py`): the id, the channel and the value id, so a set
+/// whose value the firmware clamped in its echo still matches.
+pub fn answers_on(report: &[u8], payload: &[u8], key: usize) -> bool {
+    let n = payload.len().min(key);
     report.len() >= n && report[..n] == payload[..n]
 }
 
@@ -41,6 +48,11 @@ pub fn answers(report: &[u8], payload: &[u8]) -> bool {
 /// first and must be empty, as [`crate::hid::exchange::exchange`] requires:
 /// a leftover report could answer this request perfectly.
 pub fn xfer(wire: &impl Wire, payload: &[u8], budget: Duration) -> Result<[u8; REPORT_LEN], Error> {
+    xfer_on(wire, payload, 4, budget)
+}
+
+/// As [`xfer`], the reply matched on its first `key` bytes ([`answers_on`]).
+pub fn xfer_on(wire: &impl Wire, payload: &[u8], key: usize, budget: Duration) -> Result<[u8; REPORT_LEN], Error> {
     let deadline = Instant::now()
         .checked_add(budget)
         .ok_or(Error::Timeout { drained: Vec::new() })?;
@@ -72,7 +84,7 @@ pub fn xfer(wire: &impl Wire, payload: &[u8], budget: Duration) -> Result<[u8; R
                 continue;
             }
         };
-        if answers(report, payload) {
+        if answers_on(report, payload, key) {
             let mut out = [0u8; REPORT_LEN];
             out.copy_from_slice(&report[..REPORT_LEN]);
             return Ok(out);
