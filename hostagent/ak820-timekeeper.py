@@ -299,76 +299,18 @@ def take_clock_lock():
     raise RuntimeError(f"{CLOCK_LOCK}: could not be opened")
 
 
-CLOCK_OWNER_WIN = "Global\\ak820pro-clock-owner"
-RESYNC_SETTLE_S = 0.25   # the Rust side's RESYNC_SETTLE (hid/exchange.rs)
-
-
-def take_clock_lock_windows():
-    """Windows: the machine's one clock owner, the named mutex every supported
-    participant takes without waiting (plans/WINDOWS-INSTALLER-PLAN.md, "The
-    clock": the agent with --clock, `ak820 clock`, this). Held by an open
-    handle for the process's life; the kernel releases it at exit. Taken by
-    another participant (the name exists, or another account's is denied),
-    this exits 2 and its task's restart policy tries again a minute later.
-    Then a clean start: a late reply to the previous holder reaches only the
-    handles open when it arrives, and no ak820ctl of ours is open yet."""
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateMutexW.restype = wintypes.HANDLE
-    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-    h = k32.CreateMutexW(None, True, CLOCK_OWNER_WIN)
-    err = ctypes.get_last_error()
-    if not h or err == 183:   # ERROR_ALREADY_EXISTS; 5 (denied) gives no handle
-        log("waiting for the clock: another program holds the keyboard's clock "
-            "(an AK820 agent, an `ak820 clock` read, or another timekeeper); exiting")
-        sys.exit(2)
-    # What the lock can't see (codex, the code's verify, 4): an ak820ctl.exe
-    # still running (an orphan of a killed timekeeper finishes by setting the
-    # clock), or an older timekeeper that takes no lock. Fails closed.
-    found = clock_entry_findings()
-    if found:
-        log("waiting for the clock: " + "; ".join(found) + "; exiting")
-        sys.exit(2)
-    time.sleep(RESYNC_SETTLE_S)
-    return h
-
-
-def clock_entry_findings():
-    """Other clock participants the lock can't see, from the process list
-    (Win32_Process through PowerShell: the command lines need it). Any
-    failure to look is itself a finding."""
-    ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'ak820ctl.exe' -or "
-          "($_.Name -match '^pythonw?\\.exe$' -and $_.CommandLine -match 'ak820-timekeeper\\.py') } | "
-          "ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.Name }")
-    try:
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
-                           capture_output=True, text=True, timeout=30,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except Exception as e:
-        return [f"could not list processes ({e})"]
-    if r.returncode != 0:
-        return [f"could not list processes (exit {r.returncode})"]
-    me = os.getpid()
-    out = []
-    for line in r.stdout.splitlines():
-        parts = line.split(maxsplit=1)
-        # ourselves, and the venv launcher that started us (on Windows a venv's
-        # pythonw.exe runs the real interpreter as its child, same command line)
-        if len(parts) != 2 or not parts[0].isdigit() or int(parts[0]) in (me, os.getppid()):
-            continue
-        what = "an ak820ctl.exe is talking to the clock" if parts[1].lower() == "ak820ctl.exe" \
-            else "another timekeeper is running"
-        out.append(f"{what} (pid {parts[0]})")
-    return out
-
-
 def main():
     log("timekeeper start")
     if _WIN:
-        _clock_lock = take_clock_lock_windows()   # noqa: F841 -- held until exit
-    else:
-        _clock_lock = take_clock_lock()   # noqa: F841 -- held until exit
+        # Retired on Windows (JD, 12-08): the Rust agent replaced it in 2026-09,
+        # and AK820 Agent runs that agent now. Running this beside it would be a
+        # second clock writer, which silently corrupts both learners.
+        msg = ("ak820-timekeeper.py is retired on Windows: the clock belongs to AK820 Agent "
+               "(or `ak820 install --clock`). Not starting.")
+        log(msg)
+        print(msg, file=sys.stderr)
+        sys.exit(1)
+    _clock_lock = take_clock_lock()   # noqa: F841 -- held until exit
     last_loop = time.time()
     last_sync = 0.0
     interval = SYNC_INTERVAL

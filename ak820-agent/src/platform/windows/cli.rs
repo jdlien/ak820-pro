@@ -655,8 +655,8 @@ fn clock_ownership() -> Result<(), String> {
     let mut unknown = Vec::new();
     match task::info(task::FOLDER, task::TIMEKEEPER) {
         Ok(Some(_)) => owners.push(format!(
-            "the Python {} task is registered; it can start a sync at any moment. Remove it first \
-             (powershell -File hostagent\\install-agents-windows.ps1 -Uninstall)",
+            "a task of the retired Python timekeeper ({}) is still registered; it can start a sync \
+             at any moment. `ak820 install` removes it",
             task::TIMEKEEPER
         )),
         Ok(None) => {}
@@ -836,8 +836,7 @@ fn install(flags: &[&str]) -> Result<(), String> {
         );
     }
 
-    // The Python now-playing agent is what the daemon replaces. The Python
-    // timekeeper is not, unless --clock says so.
+    // The retired Python agents (JD, 12-08): any leftover task of either goes.
     if let Err(e) = retire_python(clock, &dir) {
         return Err(restore(e));
     }
@@ -927,46 +926,25 @@ fn retire_python(clock: bool, dir: &std::path::Path) -> Result<(), String> {
     }
 
     // ⚠️ The clock. Exactly one process may run clock transactions; two
-    // silently corrupt each other's learners. `--clock` moves ownership to
-    // the daemon by removing the Python timekeeper's task; without it, the
-    // Python timekeeper is left exactly as it is.
-    let timekeeper_registered = task::info(task::FOLDER, task::TIMEKEEPER)?.is_some();
+    // silently corrupt each other's learners. The Python timekeeper is
+    // retired on Windows (JD, 12-08; it now refuses to start there), so a
+    // leftover task of it is removed whatever the flags, once its process and
+    // its `ak820ctl` child are gone.
+    if task::info(task::FOLDER, task::TIMEKEEPER)?.is_some() {
+        task::stop(task::FOLDER, task::TIMEKEEPER)?;
+        task::wait_stopped(task::FOLDER, task::TIMEKEEPER, Duration::from_secs(10))
+            .map_err(|e| format!("{e}; it is still registered"))?;
+        process::wait_gone("ak820ctl.exe", Duration::from_secs(15))
+            .map_err(|e| format!("{e}; the {} task is stopped but still registered", task::TIMEKEEPER))?;
+        task::delete(task::FOLDER, task::TIMEKEEPER)?;
+        println!("stopped and removed the retired Python task {}", task::TIMEKEEPER);
+    } else if clock && process::running("ak820ctl.exe")? > 0 {
+        return Err("an ak820ctl.exe is running: something else is talking to the clock right now".into());
+    }
     if clock {
-        if timekeeper_registered {
-            task::stop(task::FOLDER, task::TIMEKEEPER)?;
-            task::wait_stopped(task::FOLDER, task::TIMEKEEPER, Duration::from_secs(10))
-                .map_err(|e| format!("{e}; it is still registered and still owns the clock"))?;
-            process::wait_gone("ak820ctl.exe", Duration::from_secs(15)).map_err(|e| {
-                format!("{e}; the {} task is stopped but still registered", task::TIMEKEEPER)
-            })?;
-            task::delete(task::FOLDER, task::TIMEKEEPER)?;
-            println!(
-                "stopped and removed the Python task {}: the daemon takes the clock (--clock)",
-                task::TIMEKEEPER
-            );
-        } else if process::running("ak820ctl.exe")? > 0 {
-            return Err(
-                "an ak820ctl.exe is running: something else is talking to the clock right now"
-                    .into(),
-            );
-        }
-        println!(
-            "the daemon syncs the clock (--clock); `ak820 status` shows each sync. To give the\n\
-             \x20   clock back to the repo's Python timekeeper, IN THIS ORDER: `ak820 install`\n\
-             \x20   (without --clock) first, so the daemon stops writing the clock, THEN\n\
-             \x20   `powershell -File hostagent\\install-agents-windows.ps1`. The other order would\n\
-             \x20   run two clock writers at once, and that installer refuses it."
-        );
-    } else if timekeeper_registered {
-        println!(
-            "left the Python task {} alone: the clock stays with it (pass --clock to move it)",
-            task::TIMEKEEPER
-        );
+        println!("the daemon syncs the clock (--clock); `ak820 status` shows each sync");
     } else {
-        println!(
-            "⚠️  no Python timekeeper is registered and --clock was not given: nothing will sync\n\
-             \x20   the clock. Pass --clock, or reinstall the Python timekeeper."
-        );
+        println!("⚠️  --clock was not given: nothing will sync the keyboard's clock. Pass --clock.");
     }
     Ok(())
 }
@@ -1075,14 +1053,11 @@ fn uninstall(flags: &[&str]) -> Result<(), String> {
         println!("stopped and removed {}\\{}", task::FOLDER, task::AGENT);
         if owned_clock {
             println!(
-                "⚠️  it owned the clock; nothing syncs it now. Reinstall the Python timekeeper below, or `ak820 install --clock` again."
+                "⚠️  it owned the clock; nothing syncs it now: `ak820 install --clock` again, or AK820 Agent."
             );
         }
     }
     println!("binaries and logs left in {}", super::default_dir().display());
-    println!(
-        "to put the Python now-playing agent back: powershell -ExecutionPolicy Bypass -File hostagent\\install-agents-windows.ps1"
-    );
     Ok(())
 }
 

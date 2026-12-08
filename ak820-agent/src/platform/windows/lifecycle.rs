@@ -373,9 +373,12 @@ pub fn preflight_on(roots: &Roots) -> Vec<String> {
         ask(
             task::info(task::FOLDER, py),
             py,
+            // the retired Python agents (JD, 12-08): a leftover task of an old
+            // install, removed in PowerShell
             format!(
-                "The repository's Python agent {py} is registered. Remove it first: \
-                 powershell -File <repo>\\hostagent\\install-agents-windows.ps1 -Uninstall"
+                "A task of the retired Python agents is still registered ({py}). Remove it first, in PowerShell: \
+                 Stop-ScheduledTask -TaskPath '\\ak820pro\\' -TaskName {py}; \
+                 Unregister-ScheduledTask -TaskPath '\\ak820pro\\' -TaskName {py} -Confirm:$false"
             ),
         );
     }

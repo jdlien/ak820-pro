@@ -761,18 +761,15 @@ is plain HID, so no Zadig. All four are written up in
 Windows host agents are Scheduled Tasks under `\ak820pro\`. **As of
 2026-09-06 now-playing is the Rust daemon** (`ak820 install` / `status` /
 `uninstall`, task `AK820Pro-agent`, log and status file in
-`%LOCALAPPDATA%\ak820pro\`), and **since 14:40 on 2026-09-06 the clock too** (`ak820 install --clock`;
-the Python timekeeper's task is removed). The Python agents' installer is
-**PowerShell**: `hostagent/install-agents-windows.ps1 [-Status] [-Uninstall]`.
-It **refuses** while the daemon owns the clock — the way back is a plain
-`ak820 install` FIRST, then that installer — and its now-playing task exits at
-once because the daemon holds its mutex, which is the intended outcome. The Python agents
-need `venv-win` (native python) — `venv-mingw64` can never hold `winsdk`, so
-`venv_bootstrap.py` picks the venv that *provides* the module, not the first
-that exists. Two traps that fail silently: **ak820ctl must be linked static**
-on Windows (a Scheduled Task has no MSYS2 on `PATH`), and it keys its
-calibration cache off `getenv("HOME")`, which Windows does not set — the
-timekeeper exports one agreed `HOME` so both see the same file.
+`%LOCALAPPDATA%\ak820pro\`), and **since 14:40 on 2026-09-06 the clock too** (`ak820 install --clock`).
+**The Python agents are retired on Windows (JD, 12-08):** their PowerShell
+installer and `nowplaying-windows.py` are deleted, and `ak820-timekeeper.py`
+refuses to start on Windows (it stays as macOS's fallback and the clock's
+oracle). `ak820 install` removes a leftover task of either, and the daemon
+and AK820 Agent refuse beside one. AK820 Agent, the Windows app
+(`ak820-agent/windows-app/`, plans/WINDOWS-INSTALLER-PLAN.md), is the
+agent's installer from here. `venv-win` (native python) stays for the
+development scripts.
 
 macOS host agents are LaunchAgents. **Since 2026-09-16 the Rust daemon owns
 now-playing and the clock** (`ak820 install --clock`, label

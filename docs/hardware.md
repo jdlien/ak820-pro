@@ -235,64 +235,22 @@ instead of failing through — do not probe it by trying one first).
 `ak820-agent` (`ak820 install --clock`, one Scheduled Task
 `\ak820pro\AK820Pro-agent`, log and status file in `%LOCALAPPDATA%\ak820pro\`;
 see the README and `plans/AK820-AGENT-PLAN.md`). It needs neither venv nor
-`ak820ctl`. What follows is the Python agents it replaced, kept as the
-fallback; the installer below refuses while the daemon owns the clock.
+`ak820ctl`. The Python agents it replaced are **retired on Windows (JD,
+12-08)**: their PowerShell installer and `nowplaying-windows.py` are deleted,
+and `ak820-timekeeper.py` refuses to start there (it stays as macOS's
+fallback and the clock's oracle). AK820 Agent, the Windows app, installs the
+daemon from here (`plans/WINDOWS-INSTALLER-PLAN.md`).
 
-The Python agents were ported and verified 2026-09-05. Installed with
-PowerShell, not the MSYS2 shell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File hostagent\install-agents-windows.ps1
-                                                    [-Status] [-Uninstall]
-```
-
-Two per-user Scheduled Tasks under `\ak820pro\`, logging to
-`%LOCALAPPDATA%\ak820pro\`. Three things about them are requirements rather
-than preferences:
-
-- They run as the **interactive user**, never SYSTEM and never "whether the
-  user is logged on or not". SMTC media sessions belong to a user session, so a
-  SYSTEM task sees no media at all.
-- They launch under `pythonw.exe`, so no console flashes at every logon — which
-  also means `stdout` goes nowhere and a crash would be invisible. Both agents
-  therefore log to a file (`--log` for now-playing; the timekeeper knows its
-  own path). A missing `import os` made now-playing exit 1 on launch with an
-  empty log, and only `-Status`' `result 0x1` showed it at all.
-- The settings explicitly set `-DontStopIfGoingOnBatteries`: the default stops
-  the task on battery, which would silently kill clock sync on a laptop.
-- ⚠️ **Every `subprocess` spawn needs `CREATE_NO_WINDOW`.** `ak820ctl` is a
-  console program and the agent runs under `pythonw.exe`, which has none — so
-  Windows allocates a fresh console per spawn and **a terminal window flashes
-  up and takes focus**. `run_ctl()` fires 2-3 times per sync (`clock`, then
-  `clock --read`), i.e. a blink every few minutes. A focus steal mid-keystroke
-  can eat the keypress, so without this flag the agent for a *keyboard* drops
-  keys at the OS level — a failure that looks exactly like the firmware faults
-  the rest of this document is about, and is not one. The flag suppresses the
-  console only; piped stdout/stderr still come back normally. `venv_bootstrap`
-  carries it too, for the same reason (it probes `python.exe`).
-
-**Why there are two venvs.** The now-playing agent reads SMTC through `winsdk`,
-which has no mingw wheel and wants MSVC to build, so it cannot live in
-`venv-mingw64`. Native CPython has a prebuilt wheel. Hence `venv-win`, created
-by setup.sh step 2b from whatever native python it can find (`$AK820_WIN_PYTHON`,
-then `py -3`, then pyenv-win / python.org). `venv_bootstrap.py` now picks the
-venv that actually *provides* the module asked for, rather than the first that
-exists — otherwise every agent re-exec landed in venv-mingw64, which can never
-have winsdk.
-
-**⚠️ ak820ctl must be linked statically on Windows.** A default mingw build
-depends on `/mingw64/bin/libhidapi-0.dll` and dies with STATUS_DLL_NOT_FOUND
-(exit `-1073741515`, no message) anywhere MSYS2 is not on `PATH` — which is
-exactly how a Scheduled Task runs it. setup.sh passes `CFLAGS=-static` and a
-static `HID_LIBS` as make command-line overrides, so the pinned clone is
-untouched.
-
-**⚠️ ak820ctl keys its calibration cache off `getenv("HOME")`**
-(`ak820ctl.c:225`), falling back to `"."`. Windows sets no `HOME`, and MSYS2
-sets a POSIX one a native binary cannot resolve — so ak820ctl would scatter
-`.ak820ctl-cap` into whatever the working directory was while the timekeeper
-read `%USERPROFILE%`. The two would never meet and the learned SOF bias would
-silently never arrive. `run_ctl()` exports one agreed `HOME` for both.
+What they taught still bites anything a Scheduled Task runs (the details are
+in this section's history before 12-08): run as the **interactive user**
+(SMTC sessions belong to a user session; SYSTEM sees no media); set the
+battery settings explicitly (the defaults stop a task on battery); give every
+`subprocess` spawn `CREATE_NO_WINDOW` (a console program spawned from a
+windowless one flashes a console that steals focus mid-keystroke, which looks
+exactly like the keyboard dropping keys); link `ak820ctl` **statically** (a
+Scheduled Task has no MSYS2 on `PATH`: STATUS_DLL_NOT_FOUND, exit
+`-1073741515`, no message); and give it one agreed `HOME`, which Windows
+doesn't set (its calibration cache follows `getenv("HOME")`).
 
 ### What the now-playing agent can see
 
@@ -300,15 +258,13 @@ Windows has a real OS-level media API — `GlobalSystemMediaTransportControlsSes
 ("SMTC", Win10 1809+), the same source the volume-key flyout reads. Apps
 register a session and it is read uniformly, so there is **no per-app code**,
 unlike the old bash agent's AppleScript for Spotify and Music on the Mac.
-Browsers register sessions, so YouTube and web players work too. The daemon
-and the Python agent read the same API.
+Browsers register sessions, so YouTube and web players work too.
 
 `ak820 probe` lists every session and is the answer to "why doesn't X show
-up?" (the Python agent's equivalent is `--probe`):
+up?":
 
 ```
 ak820 probe
-venv-win\Scripts\python.exe hostagent\nowplaying-windows.py --probe
 ```
 
 Measured 2026-09-05:

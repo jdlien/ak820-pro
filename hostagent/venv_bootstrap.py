@@ -19,7 +19,7 @@ Tasks that invoke a venv python by absolute path are unaffected.
 
 A caller needing something other than `hid` asks for it explicitly:
 
-    venv_bootstrap.ensure("winsdk")     # nowplaying-windows.py
+    venv_bootstrap.ensure("somemodule")
 """
 import os
 import subprocess

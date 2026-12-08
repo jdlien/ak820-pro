@@ -245,10 +245,10 @@ b_ppm`; under `%USERPROFILE%` on Windows). Exactly one process may own the
 clock; the daemon refuses `--clock` while the timekeeper is still set to run.
 
 The **Python timekeeper** it replaced, `hostagent/ak820-timekeeper.py`, stays
-as the fallback and the oracle (`com.jdlien.ak820pro.timekeeper` LaunchAgent on
-macOS, `\ak820pro\AK820Pro-timekeeper` Scheduled Task on Windows; log
-`~/Library/Logs/ak820pro-timekeeper.log` or
-`%LOCALAPPDATA%\ak820pro\ak820pro-timekeeper.log`). It shells out to
+as macOS's fallback and the oracle (`com.jdlien.ak820pro.timekeeper`
+LaunchAgent; log `~/Library/Logs/ak820pro-timekeeper.log`). **On Windows it is
+retired (JD, 12-08)**: it refuses to start there, its Scheduled Task's
+installer is deleted, and `ak820 install` removes a leftover task. It shells out to
 `ak820ctl clock`, an NTP-style calibrated-lead sync, per transaction. It
 replaced the retired 3-hour `ak820-clocksync.sh` agent (2026-09-01).
 `hostagent/rtc_phase0.py` reads the `HC_RTC` status pages 1-4

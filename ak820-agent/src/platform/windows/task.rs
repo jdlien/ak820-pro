@@ -25,7 +25,8 @@ use windows::Win32::System::TaskScheduler::{
 };
 use windows::Win32::System::Variant::VARIANT;
 
-/// The folder `hostagent/install-agents-windows.ps1` registers both agents in.
+/// The folder `ak820 install` registers its agent in (and the retired Python
+/// agents' PowerShell installer registered theirs).
 pub const FOLDER: &str = "\\ak820pro";
 /// The Python timekeeper's task — today's owner of the clock.
 pub const TIMEKEEPER: &str = "AK820Pro-timekeeper";

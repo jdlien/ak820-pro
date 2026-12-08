@@ -18,6 +18,12 @@ keyboard.**
   - one signature file with a line per key;
   - the signer is "FullSpec Systems", Blaze's Trusted Signing identity;
   - the completion boundary waits on W1.
+- **The Python agents are retired on Windows (JD, 12-08):** "no one should
+  ever use them". Their PowerShell installer and `nowplaying-windows.py` are
+  deleted, and `ak820-timekeeper.py` refuses to start on Windows. So this
+  plan's revised timekeeper and its PowerShell installer under the lifecycle
+  mutex are moot. The daemon, `ak820 install` and the app still detect and
+  refuse beside a leftover task of theirs, and `ak820 install` removes one.
 - **Next:**
   1. codex's review;
   2. gremlin's migration;
