@@ -422,5 +422,16 @@ The screen's faces are [Cozette](https://github.com/slavfox/Cozette) (MIT),
   <img src="docs/images/menu-more-info.png" alt="Help, More info: the credits" width="200">
 </p>
 
-QMK is GPLv2. No warranty: this is one person's keyboard firmware, published
-in case it is useful to someone with the same keyboard.
+## Licence
+
+This repository is free software under the
+[GNU General Public License, version 3 or later](LICENSE): the agent, the
+apps, the scripts and the documentation. A few pieces keep their own: the
+MediaRemote helper ([MIT](ak820-agent/helper/LICENSE)), the screen's fonts
+(Cozette, [MIT](assets-src/COZETTE-LICENSE); Terminus and Iosevka, SIL OFL
+1.1), and the power page's D3 and Plot (`site/vendor/`). The firmware lives
+in the [QMK fork](https://github.com/jdlien/qmk_firmware/tree/ak820pro-jdlien),
+GPLv2 or later like QMK itself.
+
+No warranty: this is one person's keyboard firmware, published in case it is
+useful to someone with the same keyboard.

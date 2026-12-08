@@ -2,6 +2,7 @@
 name = "ak820-agent-app"
 # The app's version is the Velopack package's; it moves with the agent's.
 version = "0.6.0"
+license = "GPL-3.0-or-later"
 edition = "2021"
 description = "AK820 Agent for Windows: the window that switches the agent on and off and keeps it updated"
 publish = false
