@@ -102,9 +102,9 @@ Exit
   `scripts/gen_mono_font.py`'s ICONS); in the 10px faces FontAwesome Solid's
   `music` at 12 px, the set's 26th (`ICON12_MUSIC` 25), added to the template
   in `~/Documents/ak820pro-icons` as a draft for JD's eye before it ships.
-- **The label:** "Music" (the plainest word for what most of it is), with
-  "Media" the alternative: more exact for videos and podcasts, less obvious
-  at a glance. JD decides when he sees the icon; the build says "Music".
+- **The label: "Music"** (settled 12-07), the plainest word for what most
+  of it is. "Media" would be more exact for videos and podcasts, but less
+  obvious at a glance.
 
 **The Music page (title `Music`) describes each value by showing it**, as
 the Clock page does (`13:45:01`, `1:45 PM` beside its names): the right-hand
