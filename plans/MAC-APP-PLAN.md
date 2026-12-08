@@ -253,10 +253,13 @@ resident but the agent.
 
 - **Sparkle 2** through SwiftPM, as in Blaze Viewer; asks before
   installing. `CFBundleVersion` increases with every release.
-- **The feed is published last and stays put:** `site/appcast.xml`, read
-  straight from the repository
-  (`https://raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml`),
-  committed only after the release's disk image is uploaded, so it never
+- **The feed is published last and stays put:** `site/appcast.xml` on
+  main, read through JD's own domain
+  (`https://downloads.jdlien.com/ak820-agent/mac/appcast.xml`, the URL
+  compiled into every copy from v0.6.0: a Caddy reverse proxy on JD's
+  droplet to `raw.githubusercontent.com/jdlien/ak820-pro/main/site/appcast.xml`,
+  byte for byte, set up 12-08; if the repository ever moves, that one line is
+  re-pointed, never redirected), committed only after the release's disk image is uploaded, so it never
   points at a missing file; `release-macos.sh --check-feed` then waits until
   it offers the new version at the signed length. Not the Pages site
   (12-07): its one workflow gates on the power page's checks, so a failing
