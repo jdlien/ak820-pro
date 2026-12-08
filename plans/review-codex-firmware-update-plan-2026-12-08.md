@@ -150,3 +150,32 @@ retry, taken.
   valid control and counted zero invocations; S1 before F2; F2's teardown
   cases with exactly one writer and a crash after QMK returns; F3's counted
   duplicate and Cancel outcomes; F4's coordinator terminated and restarted.
+
+## Verify 2 (on revision 3)
+
+### Must-fix (before F1)
+
+None. F1 can start with the instrumented fake flasher. Its valid control must reach the handoff exactly once, so a zero-call failure test can actually detect a broken guard. [Plan:329](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:329) · [Plan:336](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:336)
+
+### Before F2
+
+- **M1/M2 remain partial.** Put `awaiting-bootloader` before `authorized`. Checking a Cancel file and then writing the journal leaves a race with the app. Give Cancel and authorization one atomic decision and test it in F1. Every board client must hold the lock throughout its I/O. The Mac transport opens per interaction and permits other non-seizing clients. [Plan:62](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:62) · [Plan:75](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:75) · [Plan:134](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:134) · [device.rs:16](/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/macos/device.rs:16)
+- **M1/M6 recovery.** A bootloader with missing writer evidence matches both “flash again” and “hold.” Make hold win. Bind durable results to each attempt, prove the previous writer has stopped before retry, and re-establish safe power after an interruption. Restore only on checksum success, exit zero and the expected token at the recorded port. Pass both installed-job teardown tests first. [Plan:81](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:81) · [Plan:95](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:95) · [Plan:105](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:105) · [Plan:220](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:220) · [Plan:273](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:273)
+- **S2 remains partial.** Signed history and the app-upgrade route are specified. History rows omit the source asset CRC, and an unknown token plus panel confirmation cannot establish asset compatibility. Supply signed historical CRCs or check the installed assets against the target. Refuse when compatibility is unknown. [Plan:145](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:145) · [Plan:157](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:157) · [Plan:167](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:167)
+- **M3/M5 close the unclaimed erase path.** One residual issue is automatic `--reboot-only` on an unidentified `7140`. That PID identifies a Sonix family. Use the documented manual cold exit for an unclaimed device. [Plan:257](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:257) · [sonixflasher.c:118](/Users/jdlien/code/ak820-pro/SonixFlasherC/sonixflasher.c:118) · [hardware.md:55](/Users/jdlien/code/ak820-pro/docs/hardware.md:55)
+
+### Note
+
+**M4, M5’s restore order, M6’s initial power check, M7 and S3 are resolved in the plan.** The phase gates specify observable outcomes. This review assessed their design only. [Plan:183](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:183) · [Plan:220](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:220) · [Plan:248](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:248) · [Plan:285](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:285) · [Plan:345](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:345)
+
+**READY FOR F1**
+### Dispositions
+
+READY FOR F1. The "Before F2" items are in the plan's "Settled before F2"
+section: Cancel and authorization one exclusive-create decision (tested in
+F1), `awaiting-bootloader` before `authorized`, the lock held through every
+client's I/O; hold over reflash without the current attempt's evidence,
+per-attempt evidence, the previous writer proven stopped, power admitted
+again, a restore only on all three proofs; the assets' CRC in the signed
+history, unknown compatibility refused; the unclaimed bootloader given the
+manual cold exit only.

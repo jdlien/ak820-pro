@@ -72,8 +72,8 @@ so the app never takes it for stale.
 **One transaction, journaled.** Each is a directory, `firmware/<id>/`, made
 with an exclusive `mkdir` (the claim: a second claim of the same ID fails),
 holding `journal.json` written by write-then-rename and `fsync` at each
-phase: `claimed`, `verified`, `backed-up`, `authorized`,
-`awaiting-bootloader`, `flashing`, `flashed`, `restoring`, `done`, or
+phase: `claimed`, `verified`, `backed-up`, `awaiting-bootloader`,
+`authorized`, `flashing`, `flashed`, `restoring`, `done`, or
 `failed:<phase>`. It records the request, the source board (token and USB
 location), the target (tag, flavour, token, length, digest), the published
 backup set, and the result.
@@ -255,12 +255,13 @@ open until `authorized`; a silent jump request still needs the bootloader
 seen.
 
 **A board found in the bootloader with no transaction** (one the owner put
-there by hand, or a cancelled one) isn't flashed: nothing identifies it, its
-panel, or its owner's settings. The window says the keyboard is in update
-mode and takes it out, with the fork's `--reboot-only` (back to the firmware
-it has, nothing erased) or, if that fails, the cold power-off (`cable`, then
-unplug ~10 s). Then the update starts as normal, with its own backup. Only a
-matching interrupted transaction flashes a board it finds in the bootloader.
+there by hand) isn't touched at all: `0C45:7140` names a Sonix family, not
+this keyboard, so not even `--reboot-only` goes to it. The window says a
+keyboard is in update mode and gives the cold power-off (`cable`, then unplug
+~10 s; it comes back on the firmware it has, nothing erased). Then the update
+starts as normal, with its own backup. Only a matching interrupted
+transaction flashes a board it finds in the bootloader, and `--reboot-only`
+goes only to a board whose transaction put it there.
 
 ### The flasher (F-B: bundled)
 
@@ -317,6 +318,28 @@ flashing.
      needs.
 - **Reopened mid-transaction,** the window finds the same transaction in the
   status file and shows its phase or its result.
+
+## Settled before F2 (codex's second verify, READY FOR F1)
+
+- **Cancel and authorization, one atomic decision:** each side creates the
+  same decision file (`firmware/<id>/decision`) with an exclusive create, the
+  app writing `cancel`, the agent `authorize`; whichever exists first wins,
+  and both read it back. Tested in F1 (the app's and the agent's attempts
+  raced, counted). The lock is held by every board client for the whole of
+  its I/O (the Mac transport opens per interaction, and non-seizing clients
+  see each other's reports), not only checked.
+- **Hold wins.** A bootloader at the location with no writer evidence for the
+  current attempt is a hold, not a reflash. Evidence is per attempt
+  (`attempt-<n>/writer.json` and `writer-result.json`); a retry needs the
+  previous writer proven stopped (its PID gone, or its result written), and
+  power admitted again after any interruption. A restore needs all three:
+  the checksum line, exit status zero, and the target's token at the
+  recorded location. S1's two teardowns pass first.
+- **Assets, known or refused:** the feed's history carries each released
+  build's assets CRC, signed; an unknown token's assets can't be known, so a
+  target with any assets change is refused for it, and an unchanged one
+  proceeds only with the owner's confirmation above.
+- **An unclaimed bootloader gets the manual cold exit only** (above).
 
 ## Out of scope
 
