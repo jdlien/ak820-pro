@@ -4,7 +4,7 @@
 //! can it land after a later request from another process succeeded?
 //!
 //! ```text
-//! cargo run --release --example w1_boundary -- [ROUNDS]
+//! cargo run --release --example w1_boundary -- [ROUNDS [WINDOW_US]]
 //! ```
 //!
 //! Each round, for each operation (register, enable/disable, delete):
@@ -77,6 +77,9 @@ fn main() {
     }
 
     let rounds: usize = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(60);
+    // the kill's latest moment after `go`, in microseconds: smaller aims
+    // more kills inside the request itself
+    let window_us: u64 = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(40_000);
     let me = std::env::current_exe().unwrap();
     let mut seed = std::process::id() as u64 ^ 0x9e37_79b9_7f4a_7c15;
     let mut rand = move || {
@@ -98,7 +101,7 @@ fn main() {
             let mut line = String::new();
             reader.read_line(&mut line).expect("the child's go");
             assert_eq!(line.trim(), "go");
-            let delay = Duration::from_micros(rand() % 40_000);
+            let delay = Duration::from_micros(rand() % window_us.max(1));
             let t = Instant::now();
             while t.elapsed() < delay {
                 std::hint::spin_loop();
