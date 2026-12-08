@@ -1,5 +1,9 @@
 # Firmware updates from AK820 Agent (2026-12-08)
 
+**F1 BUILT 12-08** (`ak820-agent/src/firmware/`: `keymap`, `lighting`,
+`profiles` with its parity corpus, `backup`, `feed`, `txn`, `pipeline`; `ak820
+firmware backup|restore|show` on the Mac): its fake-flasher gate passes; the
+cross-restore with the Python tools on white is owed (it needs the cable).
 **Status: a plan, revision 3 (after codex's review and its verify,
 [`review-codex-firmware-update-plan-2026-12-08.md`](review-codex-firmware-update-plan-2026-12-08.md)); not built.**
 The goal: the owner of a keyboard on an older release updates its firmware
