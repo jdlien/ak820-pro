@@ -364,7 +364,7 @@ pub fn open_board() -> Result<Device, Error> {
         Share::Untried(why) => {
             return Err(Error::Open {
                 path: "the keyboard".into(),
-                source: OsError::new(0, &format!("the board lock can't be tried, so staying off the keyboard: {why}")),
+                source: OsError::new(0, format!("the board lock can't be tried, so staying off the keyboard: {why}")),
             })
         }
     };
