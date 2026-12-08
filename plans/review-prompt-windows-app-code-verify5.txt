@@ -1,0 +1,15 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+Verify the fixes for your fourth verify of the Windows app's code, and judge the release. plans/review-codex-windows-app-code-2026-12-07.md holds your review and the three verifies before the fourth, each verbatim with dispositions; your fourth verify is at plans/review-prompt-windows-app-code-verify4.txt's commit's successor, quoted in part here: you held a first signed release for the Python-task parse (a no-break space), the development key's absence after .env.release's import, a clean-Windows check, the final tagged production build, and properly completed W1 and W2.
+
+Since then, on branch warren/windows-app:
+- 074a66b: first_argument() in ak820-agent/src/platform/windows/cli.rs (the CRT's split for the one supported form; anything else unsupported) with tests; release-windows.ps1 refusing AK820_UPDATE_TEST_KEY or AK820_UPDATE_FEED after .env.release is read; INSTALL.txt pointing to AK820 Agent (JD's decision: keep the CLI zip); main merged (78c7576, the dongle clock's owner floor removed; Hutch's, reviewed by you separately).
+- 07c6c26: scripts/w2-update-attacks.ps1 rewritten after your fourth verify (an expected stage and reason per case, preconditions on the install's and fixtures' signatures, every trace checked, nothing pre-existing deleted), examples/w2_sign_raw.rs (a validly signed wrong id and channel), and the results of W1 and W2 in history/windows-app-first-install-20261207/README.md: 480 W1 rounds with no late landing; all 20 W2 cases refused at their intended stage and reason, the control accepted. The same file records the migration and the in-app update with the agent running JD's keyboard (13:34 12-08).
+
+JD's decisions (12-08): no clean-Windows check for v0.6.0 (Windows Sandbox stays off; gremlin's tests and the release script's inventory instead); the CLI zip kept, its INSTALL.txt pointing to the app. The final tagged production build is release day's (plans/RELEASE-v0.6.0.md).
+
+1. For each item you held the release for: resolved, partly, or not, with file:line evidence.
+2. Problems the new code introduces (first_argument's handling of every case it claims; the guard's placement against every import and build; the harness's cases against their stated reasons).
+3. A verdict, READY or NOT READY, for merging warren/windows-app to main and publishing the first signed release at the v0.6.0 tag with scripts/release-windows.ps1 -FirstRelease -Upload, given JD's decisions. List anything that must still happen first, separately from what can follow the release.
+
+Be concrete and cite the code.
