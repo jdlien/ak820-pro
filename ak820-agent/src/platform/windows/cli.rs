@@ -39,7 +39,7 @@ pub fn main() -> ExitCode {
         ["rowisr", flags @ ..] => rowisr_cmd(flags),
         ["clock", flags @ ..] => clock(flags),
         ["install", flags @ ..] => install(flags),
-        ["uninstall"] => uninstall(),
+        ["uninstall", flags @ ..] => uninstall(flags),
         // Development: one lock-LED frame to the board over BLE (the one
         // command that writes, and only the keyboard's LED report).
         ["lockchan", "send", artist, title] => lockchan_send(artist, title),
@@ -93,6 +93,7 @@ fn usage() {
          \x20                              Python now-playing task either way); --radio carries the track\n\
          \x20                              over the 2.4G dongle while the cable is out (stage-2 dev builds)\n\
          \x20 ak820 uninstall              stop and remove the daemon's task\n\
+         \x20 ak820 uninstall --app-leftovers   remove AK820 Agent's tasks left without their program\n\
          \x20 ak820 status                 the tasks, and what the daemon last did\n\
          \x20 ak820 --version\n\
          \n\
@@ -110,7 +111,8 @@ fn usage() {
          \x20 ak820 rowisr         the row ISR's dev records (dev builds): what held its handler off;\n\
          \x20   [--mon on|off] [--zero]  switch the gap monitor, or zero it and the longest handlers (RAM only)\n\
          \x20 ak820 clock [--raw]  the RTC, as `ak820ctl clock --read` prints it;\n\
-         \x20                      refuses while the Python timekeeper task runs (--anyway overrides)\n\
+         \x20                      refuses while anything else holds the clock (an agent with --clock,\n\
+         \x20                      the Python timekeeper, ak820ctl, another read)\n\
          \x20 ak820 radio anchor N the 2.4G dongle's clock latency over N samples (dev builds; the daemon\n\
          \x20                      stopped, the slider on 2.4G, the cable in for the readback)\n\
          \n\
@@ -214,17 +216,31 @@ fn clock(flags: &[&str]) -> Result<(), String> {
     use crate::hid::exchange::REQUEST_TIMEOUT;
 
     let mut raw = false;
-    let mut anyway = false;
     for flag in flags {
         match *flag {
             "--raw" => raw = true,
-            "--anyway" => anyway = true,
-            other => return Err(format!("clock: unknown flag {other}; flags are --raw and --anyway")),
+            // gone on Windows with the clock lock (plans/WINDOWS-INSTALLER-PLAN.md, "The clock")
+            "--anyway" => return Err("clock: --anyway is gone: one clock owner at a time, or the read is refused".into()),
+            other => return Err(format!("clock: unknown flag {other}; the flag is --raw")),
         }
     }
-    clock_ownership(anyway)?;
+    // One clock participant at a time, machine-wide, for the whole read.
+    let _lock = super::clock_lock::take().map_err(|e| format!("not reading the clock: {e}"))?;
+    let found = super::clock_lock::entry_checks();
+    if !found.is_empty() {
+        return Err(format!("not reading the clock: {}", found.join("; ")));
+    }
+    clock_ownership()?;
 
     let dev = device::open_board().map_err(|e| e.to_string())?;
+    // A clean start: a late reply to the lock's previous holder reaches only
+    // the handles open when it arrives, and this one may have been.
+    let (_, first) = dev.drain();
+    std::thread::sleep(crate::hid::exchange::RESYNC_SETTLE);
+    let (_, second) = dev.drain();
+    if first != Queue::Empty || second != Queue::Empty {
+        return Err("the keyboard's reply queue would not empty before the read; try again".into());
+    }
     let got = transaction::read_once(&dev, dev.outstanding(), &SystemHost, REQUEST_TIMEOUT)
         .map_err(|e| e.to_string())?;
     if !got.board.understood() {
@@ -625,9 +641,10 @@ fn sleep_cmd(flags: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse a clock read beside a running Python timekeeper, unless told to
-/// accept the consequence. See [`clock`].
-fn clock_ownership(anyway: bool) -> Result<(), String> {
+/// Refuse a clock read beside the Python timekeeper's task (registered: an
+/// unrevised timekeeper doesn't take the clock lock) or a daemon task that
+/// owns the clock. See [`clock`].
+fn clock_ownership() -> Result<(), String> {
     use super::task;
     // ⚠️ Fails CLOSED: a clock owner that is running refuses, and so does not
     // being able to tell. The phase-3a/4a audit's finding 2 found the daemon
@@ -636,6 +653,15 @@ fn clock_ownership(anyway: bool) -> Result<(), String> {
     // because the cost of being wrong is a silently corrupted sync.
     let mut owners = Vec::new();
     let mut unknown = Vec::new();
+    match task::info(task::FOLDER, task::TIMEKEEPER) {
+        Ok(Some(_)) => owners.push(format!(
+            "the Python {} task is registered; it can start a sync at any moment. Remove it first \
+             (powershell -File hostagent\\install-agents-windows.ps1 -Uninstall)",
+            task::TIMEKEEPER
+        )),
+        Ok(None) => {}
+        Err(e) => unknown.push(format!("whether the {} task is registered ({e})", task::TIMEKEEPER)),
+    }
     // The daemon, when it owns the clock, is the same hazard as the Python
     // timekeeper: its transaction would take this read's reply as its own.
     match task::state(task::FOLDER, task::AGENT) {
@@ -654,34 +680,12 @@ fn clock_ownership(anyway: bool) -> Result<(), String> {
         Ok(_) => {}
         Err(e) => unknown.push(format!("whether {} is running ({e})", task::AGENT)),
     }
-    match task::timekeeper_running() {
-        Ok(Some(true)) => owners.push(format!(
-            "the {} task is running. Its ak820ctl takes the first report that arrives, so this \
-             read's reply can become one of its five measurement samples and corrupt that sync \
-             and what it learns. Stop it first \
-             (Stop-ScheduledTask -TaskPath '{}\\' -TaskName {})",
-            task::TIMEKEEPER,
-            task::FOLDER,
-            task::TIMEKEEPER
-        )),
-        Ok(_) => {}
-        Err(e) => unknown.push(format!("whether the {} task is running ({e})", task::TIMEKEEPER)),
-    }
     if owners.is_empty() && unknown.is_empty() {
         return Ok(());
     }
     let mut lines = owners;
     lines.extend(unknown.into_iter().map(|u| format!("could not establish {u}")));
-    if anyway {
-        for line in &lines {
-            eprintln!("warning: {line} (--anyway given)");
-        }
-        return Ok(());
-    }
-    Err(format!(
-        "{}\nor pass --anyway to accept one possibly spoiled sync.",
-        lines.join("\n")
-    ))
+    Err(lines.join("\n"))
 }
 
 /// One line on stderr when the Python timekeeper is running, for the commands
@@ -737,6 +741,23 @@ fn install(flags: &[&str]) -> Result<(), String> {
                 ))
             }
         }
+    }
+
+    // The app's fences (plans/WINDOWS-INSTALLER-PLAN.md, "The installers"):
+    // the bundled copy is a diagnostic, and no CLI install beside the app's.
+    refuse_if_bundled("install")?;
+    let names = super::lifecycle::Names::get()?;
+    let _lifecycle = super::lifecycle::LifecycleLock::take(&names, std::time::Duration::from_secs(2))?;
+    if task::info(task::ROOT, &names.app_task)?.is_some() {
+        return Err(
+            "the AK820 Agent app's agent is registered for this user; switch it off in the AK820 Agent window \
+             (or uninstall the app) before installing this one"
+                .into(),
+        );
+    }
+    let roots = super::identity::Roots::get()?;
+    if !super::lifecycle::managed_daemons(&roots)?.is_empty() {
+        return Err("the AK820 Agent app's agent is running; switch it off in its window first".into());
     }
 
     let here = std::env::current_exe().map_err(|e| format!("locating ak820.exe: {e}"))?;
@@ -1001,8 +1022,49 @@ fn stop_agent() -> Result<(), String> {
     task::stop(task::FOLDER, task::AGENT)
 }
 
-fn uninstall() -> Result<(), String> {
+/// The bundled `ak820.exe` (under Velopack's `%LOCALAPPDATA%\AK820Agent\`)
+/// is a diagnostic: it never owns a task change, so it can be ended at any
+/// moment, and the window is what switches the app's agent.
+fn refuse_if_bundled(what: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("locating ak820.exe: {e}"))?;
+    let image = super::identity::final_path(&exe)?;
+    let roots = super::identity::Roots::get()?;
+    if super::identity::is_under(&image, &roots.velopack) {
+        return Err(format!(
+            "this ak820.exe came with AK820 Agent and is for diagnostics: `{what}` is the AK820 Agent window's job \
+             (its switch), or Settings > Apps to remove the app"
+        ));
+    }
+    Ok(())
+}
+
+/// `ak820 uninstall --app-leftovers`: the app's tasks a cut-short uninstall
+/// left behind (this user's, their program gone). Nothing else.
+fn remove_app_leftovers() -> Result<(), String> {
+    use super::{lifecycle, task};
+    let names = lifecycle::Names::get()?;
+    let _lifecycle = lifecycle::LifecycleLock::take(&names, std::time::Duration::from_secs(2))?;
+    let left = lifecycle::leftovers(&names)?;
+    if left.is_empty() {
+        println!("no AK820 Agent leftovers: nothing of the app's is registered without its program");
+    }
+    for name in left {
+        task::delete(task::ROOT, &name)?;
+        println!("removed the leftover task \\{name}");
+    }
+    Ok(())
+}
+
+fn uninstall(flags: &[&str]) -> Result<(), String> {
     use super::task;
+    match flags {
+        [] => {}
+        ["--app-leftovers"] => return remove_app_leftovers(),
+        _ => return Err("uninstall: the one flag is --app-leftovers".into()),
+    }
+    refuse_if_bundled("uninstall")?;
+    let names = super::lifecycle::Names::get()?;
+    let _lifecycle = super::lifecycle::LifecycleLock::take(&names, std::time::Duration::from_secs(2))?;
     if task::info(task::FOLDER, task::AGENT)?.is_none() {
         println!("{}\\{} is not registered", task::FOLDER, task::AGENT);
     } else {
@@ -1030,9 +1092,9 @@ fn status() -> Result<(), String> {
     use super::task;
     use crate::status;
 
-    for name in [task::AGENT, task::TIMEKEEPER, task::NOWPLAYING] {
-        match task::info(task::FOLDER, name)? {
-            None => println!("{name:<22} not registered"),
+    let show = |folder: &str, name: &str, label: &str| -> Result<(), String> {
+        match task::info(folder, name)? {
+            None => println!("{label:<22} not registered"),
             Some(i) => {
                 let state = match i.state {
                     task::State::Running => "Running".to_string(),
@@ -1042,9 +1104,27 @@ fn status() -> Result<(), String> {
                     task::State::Idle(s) => format!("state {s}"),
                 };
                 println!(
-                    "{name:<22} {state:<9} last run {}  result 0x{:x}",
+                    "{label:<22} {state:<9} last run {}  result 0x{:x}",
                     i.last_run.as_deref().unwrap_or("never"),
                     i.last_result
+                );
+            }
+        }
+        Ok(())
+    };
+    for name in [task::AGENT, task::TIMEKEEPER, task::NOWPLAYING] {
+        show(task::FOLDER, name, name)?;
+    }
+    // The AK820 Agent app's two tasks, in the root folder, and what a
+    // cut-short uninstall left.
+    if let Ok(names) = super::lifecycle::Names::get() {
+        show(task::ROOT, &names.app_task, "app: agent")?;
+        show(task::ROOT, &names.update_task, "app: update check")?;
+        if let Ok(left) = super::lifecycle::leftovers(&names) {
+            if !left.is_empty() {
+                println!(
+                    "app leftovers: {} (their program is gone; `ak820 uninstall --app-leftovers` removes them)",
+                    left.join(", ")
                 );
             }
         }
@@ -1465,7 +1545,8 @@ fn lockchan_clock() -> Result<(), String> {
     use crate::lockchan::sender::Platform;
     use std::time::Instant;
 
-    clock_ownership(false)?;
+    let _lock = super::clock_lock::take().map_err(|e| format!("not sending a clock frame: {e}"))?;
+    clock_ownership()?;
     let guard = super::radio_lock::try_take_named("lockchan.lock")?
         .ok_or("another process (the daemon with --lockchan?) holds the lock-LED lock")?;
     let mut lights = match super::lock_lights::BleLights::open() {

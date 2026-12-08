@@ -113,6 +113,28 @@ impl StopEvent {
             .map_err(|e| format!("creating the stop event: {e}"))
     }
 
+    /// The managed daemon's side (plans/WINDOWS-INSTALLER-PLAN.md,
+    /// "Identity"): its own generation's event, `name` without `Global\`.
+    /// An existing name is refused: someone made it first, and a stop
+    /// request through it would not be the app's.
+    pub fn create_new(name: &str) -> Result<StopEvent, String> {
+        use windows::Win32::System::Threading::CreateEventW;
+        let wide = global(name);
+        let h = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
+            .map_err(|e| format!("creating the stop event {name}: {e}"))?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(h).ok() };
+            return Err(format!("the stop event {name} already exists"));
+        }
+        Ok(StopEvent(h))
+    }
+
+    /// Ask this process's own loop to stop (the managed daemon's cleanup).
+    pub fn set(&self) {
+        use windows::Win32::System::Threading::SetEvent;
+        unsafe { SetEvent(self.0).ok() };
+    }
+
     pub fn requested(&self) -> bool {
         use windows::Win32::Foundation::WAIT_OBJECT_0;
         use windows::Win32::System::Threading::WaitForSingleObject;

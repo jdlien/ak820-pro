@@ -226,16 +226,23 @@ fn xml_escape(s: &str) -> String {
 /// Register (or replace) a task in [`FOLDER`] from its XML, to run as the
 /// interactive user. Creates the folder if it is missing.
 pub fn register(name: &str, xml: &str) -> Result<(), String> {
+    register_in(FOLDER, name, xml)
+}
+
+/// Register (or replace) a task in `folder` (`\` for the root, which the
+/// app's tasks use: its creation rights don't depend on who made a
+/// subfolder) from its XML. Creates a missing subfolder.
+pub fn register_in(folder_name: &str, name: &str, xml: &str) -> Result<(), String> {
     with_service(|service| {
-        let folder = match unsafe { service.GetFolder(&BSTR::from(FOLDER)) } {
+        let folder = match unsafe { service.GetFolder(&BSTR::from(folder_name)) } {
             Ok(f) => f,
-            Err(e) if is_missing(&e) => {
-                let root = unsafe { service.GetFolder(&BSTR::from("\\")) }
+            Err(e) if is_missing(&e) && folder_name != ROOT => {
+                let root = unsafe { service.GetFolder(&BSTR::from(ROOT)) }
                     .map_err(|e| format!("Task Scheduler root folder: {e}"))?;
-                unsafe { root.CreateFolder(&BSTR::from(FOLDER.trim_start_matches('\\')), &VARIANT::default()) }
-                    .map_err(|e| format!("creating folder {FOLDER}: {e}"))?
+                unsafe { root.CreateFolder(&BSTR::from(folder_name.trim_start_matches('\\')), &VARIANT::default()) }
+                    .map_err(|e| format!("creating folder {folder_name}: {e}"))?
             }
-            Err(e) => return Err(format!("Task Scheduler folder {FOLDER}: {e}")),
+            Err(e) => return Err(format!("Task Scheduler folder {folder_name}: {e}")),
         };
         unsafe {
             folder.RegisterTask(
@@ -323,6 +330,127 @@ pub fn delete(folder: &str, name: &str) -> Result<(), String> {
             Err(e) => Err(format!("removing {name}: {e}")),
         }
     })
+}
+
+/// The Task Scheduler's root folder.
+pub const ROOT: &str = "\\";
+
+/// A registered task's definition as the scheduler holds it, `None` when it
+/// isn't registered.
+pub fn xml(folder: &str, name: &str) -> Result<Option<String>, String> {
+    with_service(|service| {
+        let Some(task) = get_task(service, folder, name)? else {
+            return Ok(None);
+        };
+        let xml = unsafe { task.Xml() }.map_err(|e| format!("xml of {name}: {e}"))?;
+        Ok(Some(xml.to_string()))
+    })
+}
+
+/// Enable or disable a registered task (a disabled task neither starts at
+/// logon nor restarts). An error if it isn't registered.
+pub fn set_enabled(folder: &str, name: &str, enabled: bool) -> Result<(), String> {
+    with_service(|service| {
+        let task = get_task(service, folder, name)?.ok_or_else(|| format!("{name} is not registered"))?;
+        unsafe { task.SetEnabled(enabled.into()) }
+            .map_err(|e| format!("{} {name}: {e}", if enabled { "enabling" } else { "disabling" }))
+    })
+}
+
+/// Is a registered task enabled? `None` when it isn't registered.
+pub fn enabled(folder: &str, name: &str) -> Result<Option<bool>, String> {
+    with_service(|service| {
+        let Some(task) = get_task(service, folder, name)? else {
+            return Ok(None);
+        };
+        let on = unsafe { task.Enabled() }.map_err(|e| format!("whether {name} is enabled: {e}"))?;
+        Ok(Some(on.as_bool()))
+    })
+}
+
+/// The names of the tasks in a folder, hidden ones included. An empty list
+/// when the folder doesn't exist.
+pub fn names_in(folder: &str) -> Result<Vec<String>, String> {
+    use windows::Win32::System::TaskScheduler::TASK_ENUM_HIDDEN;
+    with_service(|service| {
+        let f: ITaskFolder = match unsafe { service.GetFolder(&BSTR::from(folder)) } {
+            Ok(f) => f,
+            Err(e) if is_missing(&e) => return Ok(Vec::new()),
+            Err(e) => return Err(format!("Task Scheduler folder {folder}: {e}")),
+        };
+        let tasks = unsafe { f.GetTasks(TASK_ENUM_HIDDEN.0) }.map_err(|e| format!("listing {folder}: {e}"))?;
+        let n = unsafe { tasks.Count() }.map_err(|e| format!("listing {folder}: {e}"))?;
+        let mut out = Vec::new();
+        for i in 1..=n {
+            let t = unsafe { tasks.get_Item(&VARIANT::from(i)) }.map_err(|e| format!("listing {folder}: {e}"))?;
+            out.push(unsafe { t.Name() }.map_err(|e| format!("listing {folder}: {e}"))?.to_string());
+        }
+        Ok(out)
+    })
+}
+
+/// The `<Command>` of a definition's (first) action, unescaped.
+pub fn command_of(xml: &str) -> Option<String> {
+    between(xml, "<Command>", "</Command>").map(xml_unescape).map(|c| c.trim_matches('"').to_string())
+}
+
+/// The `<UserId>` of a definition's principal: a SID once the scheduler has
+/// resolved it, or the name it was registered with.
+pub fn user_of(xml: &str) -> Option<String> {
+    let principals = between(xml, "<Principals>", "</Principals>")?;
+    between(principals, "<UserId>", "</UserId>").map(xml_unescape)
+}
+
+/// A weekly task (the app's update check): Sundays at `hour`:00 local, run
+/// as soon as possible after a missed start, on battery too, a new instance
+/// ignored while one runs, no time limit, no restarts, no logon trigger.
+pub fn weekly_task_xml(d: &Definition, hour: u32) -> String {
+    format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n",
+            "<Task version=\"1.3\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n",
+            "  <RegistrationInfo>\n",
+            "    <Description>{description}</Description>\n",
+            "  </RegistrationInfo>\n",
+            "  <Principals>\n",
+            "    <Principal id=\"Author\">\n",
+            "      <UserId>{user}</UserId>\n",
+            "      <LogonType>InteractiveToken</LogonType>\n",
+            "    </Principal>\n",
+            "  </Principals>\n",
+            "  <Settings>\n",
+            "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n",
+            "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n",
+            "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n",
+            "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n",
+            "    <StartWhenAvailable>true</StartWhenAvailable>\n",
+            "    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>\n",
+            "  </Settings>\n",
+            "  <Triggers>\n",
+            "    <CalendarTrigger>\n",
+            "      <StartBoundary>2026-01-04T{hour:02}:00:00</StartBoundary>\n",
+            "      <ScheduleByWeek>\n",
+            "        <DaysOfWeek><Sunday /></DaysOfWeek>\n",
+            "        <WeeksInterval>1</WeeksInterval>\n",
+            "      </ScheduleByWeek>\n",
+            "    </CalendarTrigger>\n",
+            "  </Triggers>\n",
+            "  <Actions Context=\"Author\">\n",
+            "    <Exec>\n",
+            "      <Command>{command}</Command>\n",
+            "      <Arguments>{arguments}</Arguments>\n",
+            "      <WorkingDirectory>{working_directory}</WorkingDirectory>\n",
+            "    </Exec>\n",
+            "  </Actions>\n",
+            "</Task>"
+        ),
+        description = xml_escape(d.description),
+        user = xml_escape(d.user),
+        hour = hour.min(23),
+        command = xml_escape(d.command),
+        arguments = xml_escape(d.arguments),
+        working_directory = xml_escape(d.working_directory),
+    )
 }
 
 // ---------------------------------------------------------------------------

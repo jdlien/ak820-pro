@@ -55,6 +55,12 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",           # the lock-LED channel: GetKeyState, GetLastInputInfo
     "Win32_System_RemoteDesktop",                # the lock-LED channel: the session active and unlocked (R4-1)
     "Win32_System_StationsAndDesktops",          # the lock-LED channel: the input desktop is the thread's (R4-1)
+    # The app's lifecycle (plans/WINDOWS-INSTALLER-PLAN.md, "Identity", "Operations").
+    "Win32_UI_Shell",                            # SHGetKnownFolderPath: %LOCALAPPDATA% from the shell, not the environment
+    "Win32_Security_Authorization",              # ConvertSidToStringSidW: the per-user names carry the SID
+    "Win32_Globalization",                       # CompareStringOrdinal: final paths compared as NTFS does
+    "Win32_System_Registry",                     # Velopack's uninstall entry: the installation-presence fact
+    "Wdk_System_Threading",                      # NtQueryInformationProcess: a process's command line, for the clock-entry checks
     # WinRT, for the media half (phase 1).
     "Media_Control",
     "Foundation",

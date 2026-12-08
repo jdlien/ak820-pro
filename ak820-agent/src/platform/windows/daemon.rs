@@ -37,7 +37,7 @@
 use std::time::Duration;
 
 use super::instance::{self, Instance};
-use super::{process, task};
+use super::{clock_lock, identity, lifecycle, task};
 use crate::logfile::Log;
 use crate::{agent, media};
 
@@ -111,14 +111,39 @@ pub fn main() {
         bail(&opts.log, "--lockchan needs --interval of 5 s or less (the board's raw-HID lease is 10 s)", 2);
     }
 
-    // Without it there is no orderly stop, and --lockchan's promise to put
-    // the user's lights back on a stop could not be kept (codex, verify 2).
-    match instance::StopEvent::create() {
-        Ok(e) => {
-            let _ = super::STOP.set(e);
+    // Who runs this daemon (plans/WINDOWS-INSTALLER-PLAN.md, "Identity"):
+    // `app` from the app's own copy, `cli` from anywhere provably else, and
+    // no start at all when it can't tell.
+    let whose = match whose() {
+        Ok(w) => w,
+        Err(e) => bail(&opts.log, &format!("not starting: cannot tell which install this agent belongs to ({e})"), 2),
+    };
+    let names = match whose {
+        Whose::App(_) => match lifecycle::Names::get() {
+            Ok(n) => Some(n),
+            Err(e) => bail(&opts.log, &format!("not starting: {e}"), 2),
+        },
+        Whose::Cli => lifecycle::Names::get().ok(),
+        Whose::Bundled => bail(
+            &opts.log,
+            "not starting: this copy came with AK820 Agent and runs only from the app's own copy; \
+             switch the agent on in the AK820 Agent window",
+            2,
+        ),
+    };
+    let _ = super::MANAGED.set(if matches!(whose, Whose::App(_)) { "app" } else { "cli" });
+
+    // A CLI daemon keeps the shared stop event every CLI signals. Without it
+    // there is no orderly stop, and --lockchan's promise to put the user's
+    // lights back on a stop could not be kept (codex, verify 2).
+    if matches!(whose, Whose::Cli) {
+        match instance::StopEvent::create() {
+            Ok(e) => {
+                let _ = super::STOP.set(e);
+            }
+            Err(e) if opts.lockchan => bail(&opts.log, &format!("not starting with --lockchan: {e}"), 2),
+            Err(e) => Log::at(&opts.log).line(&format!("[warn] {e}: install and uninstall will end the task outright")),
         }
-        Err(e) if opts.lockchan => bail(&opts.log, &format!("not starting with --lockchan: {e}"), 2),
-        Err(e) => crate::logfile::Log::at(&opts.log).line(&format!("[warn] {e}: install and uninstall will end the task outright")),
     }
 
     // Ownership is enforced, not intended: one of us, and not the Python
@@ -126,6 +151,29 @@ pub fn main() {
     let _held: Instance = match Instance::claim(&[instance::AGENT, instance::NOWPLAYING]) {
         Ok(held) => held,
         Err(e) => bail(&opts.log, &format!("not starting: {e}"), 2),
+    };
+
+    // The managed daemon's stop event is its generation's own, made after
+    // the instance mutexes; an existing name is refused.
+    if let (Whose::App(_), Some(n)) = (&whose, &names) {
+        match instance::StopEvent::create_new(&n.stop_event(std::process::id())) {
+            Ok(e) => {
+                let _ = super::STOP.set(e);
+            }
+            Err(e) => bail(&opts.log, &format!("not starting: {e}"), 2),
+        }
+    }
+
+    // One clock owner on the machine: the lock, taken without waiting, held
+    // for this process's life. Refused, this exits 2 and the task's restart
+    // policy tries again a minute later.
+    let _clock_lock = if opts.clock {
+        match clock_lock::take() {
+            Ok(l) => Some(l),
+            Err(e) => bail(&opts.log, &format!("waiting for the clock: {e}"), 2),
+        }
+    } else {
+        None
     };
 
     // ⚠️ The clock's ownership is not the flag's word alone (the phase-3a/4a
@@ -149,20 +197,127 @@ pub fn main() {
             ),
             Err(e) => bail(&opts.log, &format!("not starting: cannot establish who owns the clock ({e})"), 2),
         }
-        match process::running("ak820ctl.exe") {
-            Ok(0) => {}
-            Ok(n) => bail(
+        // What the lock can't see: ak820ctl, an unrevised timekeeper, an
+        // older CLI's clock read. Fails closed.
+        let found = clock_lock::entry_checks();
+        if !found.is_empty() {
+            bail(&opts.log, &format!("waiting for the clock: {}", found.join("; ")), 2);
+        }
+    }
+
+    // The preflight by install (the plan's table): each refuses beside the
+    // other's registered agent.
+    match (&whose, &names) {
+        (Whose::App(image), Some(n)) => {
+            match task::info(task::FOLDER, task::AGENT) {
+                Ok(None) => {}
+                Ok(Some(_)) => bail(
+                    &opts.log,
+                    &format!(
+                        "not starting: an agent installed with `ak820 install` is registered ({}\\{}); \
+                         remove it with ak820 uninstall",
+                        task::FOLDER,
+                        task::AGENT
+                    ),
+                    2,
+                ),
+                Err(e) => bail(&opts.log, &format!("not starting: the Task Scheduler ({e})"), 2),
+            }
+            match task::xml(task::ROOT, &n.app_task) {
+                Ok(Some(xml)) if lifecycle::definition_is_ours(&xml, n, image) => {}
+                Ok(Some(_)) => bail(&opts.log, "not starting: the app's task runs something else; Repair it in the window", 2),
+                Ok(None) => bail(&opts.log, "not starting: the app's task isn't registered (switch the agent on in the window)", 2),
+                Err(e) => bail(&opts.log, &format!("not starting: the Task Scheduler ({e})"), 2),
+            }
+        }
+        (Whose::Cli, Some(n)) => match task::info(task::ROOT, &n.app_task) {
+            Ok(None) => {}
+            Ok(Some(_)) => bail(
                 &opts.log,
-                &format!("not starting: {n} ak820ctl.exe process(es) are talking to the clock"),
+                "not starting: the AK820 Agent app's agent is registered for this user; it runs the keyboard now \
+                 (switch it off in its window to use this one)",
                 2,
             ),
-            Err(e) => bail(&opts.log, &format!("not starting: cannot list processes ({e})"), 2),
-        }
+            Err(e) => bail(&opts.log, &format!("not starting: the Task Scheduler ({e})"), 2),
+        },
+        (Whose::Cli, None) => bail(&opts.log, "not starting: cannot tell this user's SID", 2),
+        _ => {}
+    }
+
+    if let (Whose::App(image), Some(n)) = (&whose, names) {
+        watch_installation(opts.log.clone(), n, image.clone());
     }
 
     if let Err(e) = agent::run::<super::Native>(opts) {
         std::process::exit(bail_code(&e));
     }
+}
+
+enum Whose {
+    /// The app's own copy, at this final path.
+    App(std::path::PathBuf),
+    /// Anywhere else: `ak820 install`'s, or a development build.
+    Cli,
+    /// Velopack's `current\` copy, which only feeds the app's copy.
+    Bundled,
+}
+
+fn whose() -> Result<Whose, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("this executable's path: {e}"))?;
+    let image = identity::final_path(&exe)?;
+    let roots = identity::Roots::get()?;
+    if identity::is_under(&image, &roots.app) {
+        identity::Roots::check(&roots.app)?;
+        return Ok(Whose::App(image));
+    }
+    if identity::is_under(&image, &roots.velopack) {
+        return Ok(Whose::Bundled);
+    }
+    Ok(Whose::Cli)
+}
+
+/// The managed daemon's own cleanup (the plan's "Cleanup without the app"):
+/// at start and hourly, the installation-presence fact. If AK820 Agent is
+/// gone (its uninstall entry missing twice, a minute apart, and again under
+/// the lifecycle lock), the uninstall hook was cut short: delete this
+/// user's two app tasks and stop. An error reading the registry counts as
+/// installed.
+fn watch_installation(log: std::path::PathBuf, names: lifecycle::Names, image: std::path::PathBuf) {
+    let _ = std::thread::Builder::new().name("installation".into()).spawn(move || {
+        let absent = || matches!(lifecycle::installed(), Ok(false));
+        loop {
+            if absent() {
+                std::thread::sleep(Duration::from_secs(60));
+                if absent() {
+                    if let Ok(_lock) = lifecycle::LifecycleLock::take(&names, Duration::from_secs(2)) {
+                        if absent() {
+                            let l = Log::at(&log);
+                            l.line("AK820 Agent is no longer installed (its uninstall entry is gone): removing this agent's tasks and stopping");
+                            if let Ok(Some(xml)) = task::xml(task::ROOT, &names.app_task) {
+                                if lifecycle::definition_is_ours(&xml, &names, &image) {
+                                    if let Err(e) = task::delete(task::ROOT, &names.app_task) {
+                                        l.line(&format!("[warn] removing {}: {e}", names.app_task));
+                                    }
+                                }
+                            }
+                            if let Ok(Some(xml)) = task::xml(task::ROOT, &names.update_task) {
+                                if task::user_of(&xml).is_some_and(|u| u.eq_ignore_ascii_case(&names.sid)) {
+                                    if let Err(e) = task::delete(task::ROOT, &names.update_task) {
+                                        l.line(&format!("[warn] removing {}: {e}", names.update_task));
+                                    }
+                                }
+                            }
+                            if let Some(stop) = super::STOP.get() {
+                                stop.set();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+    });
 }
 
 fn bail(log: &std::path::Path, message: &str, code: i32) -> ! {

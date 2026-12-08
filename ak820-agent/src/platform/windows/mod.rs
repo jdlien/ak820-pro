@@ -6,11 +6,14 @@
 //! own log, not these tests alone.
 
 pub mod caps;
+pub mod clock_lock;
 pub mod cli;
 pub mod daemon;
 pub mod device;
 pub mod host;
+pub mod identity;
 pub mod instance;
+pub mod lifecycle;
 pub mod lock_lights;
 pub mod path;
 pub mod process;
@@ -20,6 +23,10 @@ pub mod task;
 
 /// The daemon's stop event, created by `daemon::main` before the loop.
 pub static STOP: std::sync::OnceLock<instance::StopEvent> = std::sync::OnceLock::new();
+
+/// Who installed and runs this daemon, `app` or `cli`, decided by
+/// `daemon::main` from its own image's final path before the loop.
+pub static MANAGED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -84,6 +91,10 @@ impl crate::platform::Platform for Native {
 
     fn stop_requested() -> bool {
         STOP.get().is_some_and(|e| e.requested())
+    }
+
+    fn managed() -> Option<String> {
+        MANAGED.get().map(|m| m.to_string())
     }
 
     fn spawn_lockchan() -> Option<Result<crate::lockchan::sender::Handle, String>> {

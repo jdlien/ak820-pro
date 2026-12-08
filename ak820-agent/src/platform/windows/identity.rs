@@ -1,0 +1,526 @@
+//! Who is ours (plans/WINDOWS-INSTALLER-PLAN.md, "Identity"): final paths,
+//! the two install roots, the current user, and processes verified by what
+//! they run rather than by a name another install could share.
+//!
+//! - **Final paths, one form:** opened and resolved by the file system
+//!   (`GetFinalPathNameByHandleW`, normalised, DOS volume), the `\\?\`
+//!   prefix stripped, a network path refused, compared component by
+//!   component ignoring case (`CompareStringOrdinal`).
+//! - **The roots:** `%LOCALAPPDATA%` from `SHGetKnownFolderPath`, plus
+//!   `ak820pro\app` (the managed daemon's own copy) and `AK820Agent`
+//!   (Velopack's install). A root that resolves somewhere else than it
+//!   reads (a junction or symlink on the way) is refused.
+//! - **A process is ours** when it opens with query, synchronise and
+//!   terminate rights, its token's user is ours, and its image's final path
+//!   is under one of the roots. The handle it was verified through is the
+//!   one waited on and terminated, so a reused pid is never touched. A
+//!   process of one of our names that can't be opened or identified is
+//!   **unknown**, and callers refuse on unknown: nothing is killed on a
+//!   guess.
+//!
+//! Opens no device: files, tokens and the process list only.
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES, HANDLE, HLOCAL,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, GetFinalPathNameByHandleW, FILE_FLAG_BACKUP_SEMANTICS, GETFINALPATHNAMEBYHANDLE_FLAGS, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_DOS,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE,
+};
+
+pub(crate) fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+
+/// The final path of an existing file or directory, as the file system
+/// resolves it: links followed, case and short names normalised, `\\?\`
+/// stripped. A network path is refused: nothing of ours lives on one.
+pub fn final_path(p: &Path) -> Result<PathBuf, String> {
+    let w = wide(p.as_os_str());
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(w.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            // directories open only with backup semantics
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }
+    .map_err(|e| format!("{}: {e}", p.display()))?;
+    let r = final_path_of(h).map_err(|e| format!("{}: {e}", p.display()));
+    unsafe { CloseHandle(h).ok() };
+    r
+}
+
+fn final_path_of(h: HANDLE) -> Result<PathBuf, String> {
+    let mut buf = vec![0u16; 300];
+    loop {
+        let n = unsafe { GetFinalPathNameByHandleW(h, &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0)) } as usize;
+        if n == 0 {
+            return Err(format!("resolving its final path: {}", windows::core::Error::from_thread()));
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            break;
+        }
+        // too small: n is the size needed, terminator included
+        buf.resize(n + 1, 0);
+    }
+    let s = String::from_utf16(&buf).map_err(|_| "its final path is not valid UTF-16".to_string())?;
+    strip_verbatim(&s).map(PathBuf::from)
+}
+
+/// `\\?\C:\x` is `C:\x`; `\\?\UNC\server\share` is refused.
+pub fn strip_verbatim(s: &str) -> Result<String, String> {
+    if s.len() >= 8 && s[..8].eq_ignore_ascii_case("\\\\?\\UNC\\") {
+        return Err(format!("{s} is on a network share"));
+    }
+    Ok(s.strip_prefix("\\\\?\\").unwrap_or(s).to_string())
+}
+
+/// Two path components equal, ignoring case as NTFS does (ordinal, not by
+/// locale: `CompareStringOrdinal`).
+fn same_component(a: &OsStr, b: &OsStr) -> bool {
+    let a: Vec<u16> = a.encode_wide().collect();
+    let b: Vec<u16> = b.encode_wide().collect();
+    unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
+}
+
+fn parts(p: &Path) -> Vec<&OsStr> {
+    p.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str())
+        .collect()
+}
+
+/// Is `path` strictly inside `root`? Both should be final paths; compared
+/// component by component, ignoring case.
+pub fn is_under(path: &Path, root: &Path) -> bool {
+    let (p, r) = (parts(path), parts(root));
+    p.len() > r.len() && r.iter().zip(&p).all(|(a, b)| same_component(a, b))
+}
+
+/// Do two final paths name the same place?
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let (x, y) = (parts(a), parts(b));
+    x.len() == y.len() && x.iter().zip(&y).all(|(a, b)| same_component(a, b))
+}
+
+/// `%LOCALAPPDATA%`, from the shell's known folder rather than the
+/// environment (which any parent process may have set), resolved.
+pub fn local_appdata() -> Result<PathBuf, String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let p: PWSTR = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
+        .map_err(|e| format!("the Local AppData folder: {e}"))?;
+    let s = unsafe { p.to_string() };
+    unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
+    let lexical = PathBuf::from(s.map_err(|_| "the Local AppData folder's name is not valid UTF-16".to_string())?);
+    let resolved = final_path(&lexical)?;
+    if !same_path(&lexical, &resolved) {
+        return Err(format!(
+            "{} resolves to {}: a link in the profile, which this refuses",
+            lexical.display(),
+            resolved.display()
+        ));
+    }
+    Ok(resolved)
+}
+
+/// The managed daemon's own copy lives here.
+pub const APP_DIR: &[&str] = &["ak820pro", "app"];
+/// Velopack's install: `Update.exe`, `current\`, `packages\`.
+pub const VELOPACK_DIR: &str = "AK820Agent";
+
+/// The install roots, lexically under the resolved `%LOCALAPPDATA%`.
+#[derive(Clone, Debug)]
+pub struct Roots {
+    pub local_appdata: PathBuf,
+    /// `%LOCALAPPDATA%\ak820pro\app`
+    pub app: PathBuf,
+    /// `%LOCALAPPDATA%\AK820Agent`
+    pub velopack: PathBuf,
+}
+
+impl Roots {
+    pub fn get() -> Result<Roots, String> {
+        let base = local_appdata()?;
+        Ok(Roots::under(base))
+    }
+
+    pub fn under(base: PathBuf) -> Roots {
+        let mut app = base.clone();
+        for c in APP_DIR {
+            app.push(c);
+        }
+        Roots { velopack: base.join(VELOPACK_DIR), app, local_appdata: base }
+    }
+
+    /// Refuse a root (or the part of it that exists) that resolves somewhere
+    /// other than where it reads: a reparse point in a component.
+    pub fn check(root: &Path) -> Result<(), String> {
+        let mut p = root.to_path_buf();
+        loop {
+            if p.exists() {
+                let f = final_path(&p)?;
+                if !same_path(&p, &f) {
+                    return Err(format!("{} resolves to {}: a link, which this refuses", p.display(), f.display()));
+                }
+                return Ok(());
+            }
+            if !p.pop() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Is a resolved image path under one of the roots?
+    pub fn holds(&self, image: &Path) -> bool {
+        is_under(image, &self.app) || is_under(image, &self.velopack)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The current user
+// ---------------------------------------------------------------------------
+
+/// A token's user SID, copied out of the token's buffer.
+struct TokenUserSid {
+    buf: Vec<u64>, // u64 for the SID's alignment
+}
+
+impl TokenUserSid {
+    fn of_token(token: HANDLE) -> Result<TokenUserSid, String> {
+        let mut need = 0u32;
+        let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut need) };
+        if need == 0 {
+            return Err(format!("the token's user: {}", windows::core::Error::from_thread()));
+        }
+        let mut buf = vec![0u64; (need as usize).div_ceil(8)];
+        unsafe { GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut _), need, &mut need) }
+            .map_err(|e| format!("the token's user: {e}"))?;
+        Ok(TokenUserSid { buf })
+    }
+
+    fn sid(&self) -> PSID {
+        let tu = self.buf.as_ptr() as *const TOKEN_USER;
+        unsafe { (*tu).User.Sid }
+    }
+}
+
+fn sid_string(sid: PSID) -> Result<String, String> {
+    let mut s = PWSTR::null();
+    unsafe { ConvertSidToStringSidW(sid, &mut s) }.map_err(|e| format!("the SID as text: {e}"))?;
+    let out = unsafe { s.to_string() }.map_err(|_| "the SID is not valid UTF-16".to_string());
+    unsafe { LocalFree(Some(HLOCAL(s.0 as *mut _))) };
+    out
+}
+
+fn current_user_sid() -> Result<TokenUserSid, String> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+        .map_err(|e| format!("this process's token: {e}"))?;
+    let r = TokenUserSid::of_token(token);
+    unsafe { CloseHandle(token).ok() };
+    r
+}
+
+/// The current user's SID as text (`S-1-5-21-...`): the per-user names
+/// (tasks, the lifecycle mutex, the stop events) carry it.
+pub fn user_sid() -> Result<String, String> {
+    sid_string(current_user_sid()?.sid())
+}
+
+// ---------------------------------------------------------------------------
+// Processes
+// ---------------------------------------------------------------------------
+
+/// One entry of the process list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub pid: u32,
+    pub parent: u32,
+    pub exe: String,
+}
+
+/// The process list, failing closed: an error in the walk is an error, not
+/// the end of the list (`ERROR_NO_MORE_FILES` alone ends it).
+pub fn snapshot() -> Result<Vec<Entry>, String> {
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map_err(|e| format!("process snapshot: {e}"))?;
+    let mut out = Vec::new();
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut r = unsafe { Process32FirstW(snap, &mut entry) };
+    let result = loop {
+        match r {
+            Ok(()) => {
+                let n = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                out.push(Entry {
+                    pid: entry.th32ProcessID,
+                    parent: entry.th32ParentProcessID,
+                    exe: String::from_utf16_lossy(&entry.szExeFile[..n]),
+                });
+                r = unsafe { Process32NextW(snap, &mut entry) };
+            }
+            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => break Ok(out),
+            Err(e) => break Err(format!("walking the process list: {e}")),
+        }
+    };
+    unsafe { CloseHandle(snap).ok() };
+    result
+}
+
+/// A process opened with the rights to verify, wait on and end it.
+pub struct Proc {
+    pub pid: u32,
+    handle: HANDLE,
+}
+
+// A kernel handle; used from one thread at a time.
+unsafe impl Send for Proc {}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.handle).ok() };
+    }
+}
+
+impl Proc {
+    pub fn open(pid: u32) -> Result<Proc, String> {
+        Proc::try_open(pid).map_err(|e| format!("opening process {pid}: {e}"))
+    }
+
+    pub(crate) fn try_open(pid: u32) -> windows::core::Result<Proc> {
+        let handle = unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)
+        }?;
+        Ok(Proc { pid, handle })
+    }
+
+    /// The image's path as the system reports it (not yet resolved).
+    pub fn image(&self) -> Result<PathBuf, String> {
+        let mut buf = vec![0u16; 1024];
+        let mut n = buf.len() as u32;
+        unsafe { QueryFullProcessImageNameW(self.handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n) }
+            .map_err(|e| format!("process {}'s image: {e}", self.pid))?;
+        buf.truncate(n as usize);
+        Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf)))
+    }
+
+    /// Is its token's user this process's user?
+    pub fn user_is_mine(&self) -> Result<bool, String> {
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(self.handle, TOKEN_QUERY, &mut token) }
+            .map_err(|e| format!("process {}'s token: {e}", self.pid))?;
+        let theirs = TokenUserSid::of_token(token);
+        unsafe { CloseHandle(token).ok() };
+        let mine = current_user_sid()?;
+        Ok(unsafe { EqualSid(theirs?.sid(), mine.sid()) }.is_ok())
+    }
+
+    /// Exited within `timeout`?
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+        unsafe { WaitForSingleObject(self.handle, ms) == WAIT_OBJECT_0 }
+    }
+
+    pub fn exited(&self) -> bool {
+        unsafe { WaitForSingleObject(self.handle, 0) != WAIT_TIMEOUT }
+    }
+
+    pub fn terminate(&self) -> Result<(), String> {
+        unsafe { TerminateProcess(self.handle, 1) }.map_err(|e| format!("ending process {}: {e}", self.pid))
+    }
+
+    /// Its command line (`ProcessCommandLineInformation`, Windows 8.1 on,
+    /// with the limited query right this handle has).
+    pub fn command_line(&self) -> Result<String, String> {
+        command_line(self.handle).map_err(|e| format!("process {}'s command line: {e}", self.pid))
+    }
+}
+
+fn command_line(h: HANDLE) -> Result<String, String> {
+    use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
+    use windows::Win32::Foundation::{STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING};
+    const PROCESS_COMMAND_LINE_INFORMATION: PROCESSINFOCLASS = PROCESSINFOCLASS(60);
+    let mut buf = vec![0u64; 128];
+    loop {
+        let len = (buf.len() * 8) as u32;
+        let mut ret = 0u32;
+        let st = unsafe {
+            NtQueryInformationProcess(h, PROCESS_COMMAND_LINE_INFORMATION, buf.as_mut_ptr() as *mut _, len, &mut ret)
+        };
+        if st == STATUS_INFO_LENGTH_MISMATCH || st == STATUS_BUFFER_TOO_SMALL || st == STATUS_BUFFER_OVERFLOW {
+            if ret as usize <= buf.len() * 8 || buf.len() > 1 << 16 {
+                return Err(format!("NTSTATUS 0x{:08X}", st.0));
+            }
+            buf.resize((ret as usize).div_ceil(8), 0);
+            continue;
+        }
+        if st.is_err() {
+            return Err(format!("NTSTATUS 0x{:08X}", st.0));
+        }
+        let us = unsafe { &*(buf.as_ptr() as *const UNICODE_STRING) };
+        if us.Buffer.is_null() || us.Length == 0 {
+            return Ok(String::new());
+        }
+        let chars = unsafe { std::slice::from_raw_parts(us.Buffer.0, us.Length as usize / 2) };
+        return Ok(String::from_utf16_lossy(chars));
+    }
+}
+
+/// What a process with one of our names turned out to be.
+pub enum Verdict {
+    /// Ours: the current user's, its image under a root. Its handle.
+    Ours(Proc, PathBuf),
+    /// Provably not ours: another image, or another user's.
+    NotOurs,
+    /// It couldn't be opened or identified. Callers refuse on this.
+    Unknown(String),
+}
+
+/// Open and verify one process. A process that exited meanwhile is
+/// `NotOurs` (it can't be acted on, and nothing of it remains to refuse).
+pub fn classify(pid: u32, roots: &Roots) -> Verdict {
+    let p = match Proc::try_open(pid) {
+        Ok(p) => p,
+        // gone between the snapshot and the open: nothing to act on
+        Err(e) if e.code() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult() => {
+            return Verdict::NotOurs
+        }
+        // another account's process, or a protected one: not ours to touch,
+        // but nothing proves what it runs, so it counts as unknown
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+            return Verdict::Unknown(format!("process {pid}: access denied (another account's?)"))
+        }
+        Err(e) => return Verdict::Unknown(format!("opening process {pid}: {e}")),
+    };
+    match p.user_is_mine() {
+        Ok(true) => {}
+        Ok(false) => return Verdict::NotOurs,
+        Err(e) => return Verdict::Unknown(e),
+    }
+    let image = match p.image().and_then(|i| final_path(&i)) {
+        Ok(i) => i,
+        Err(e) => {
+            if p.exited() {
+                return Verdict::NotOurs;
+            }
+            return Verdict::Unknown(e);
+        }
+    };
+    if roots.holds(&image) {
+        Verdict::Ours(p, image)
+    } else {
+        Verdict::NotOurs
+    }
+}
+
+/// Every running process with one of these image names, classified. The
+/// current process is left out.
+pub fn find(names: &[&str], roots: &Roots) -> Result<Vec<(Entry, Verdict)>, String> {
+    let me = std::process::id();
+    Ok(snapshot()?
+        .into_iter()
+        .filter(|e| e.pid != me && names.iter().any(|n| e.exe.eq_ignore_ascii_case(n)))
+        .map(|e| {
+            let v = classify(e.pid, roots);
+            (e, v)
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_prefixes_are_stripped_and_unc_refused() {
+        assert_eq!(strip_verbatim("\\\\?\\C:\\Users\\x").unwrap(), "C:\\Users\\x");
+        assert_eq!(strip_verbatim("C:\\Users\\x").unwrap(), "C:\\Users\\x");
+        assert!(strip_verbatim("\\\\?\\UNC\\server\\share\\x").is_err());
+        assert!(strip_verbatim("\\\\?\\unc\\server\\share\\x").is_err());
+    }
+
+    #[test]
+    fn under_is_by_component_ignoring_case() {
+        let root = Path::new("C:\\Users\\jd\\AppData\\Local\\AK820Agent");
+        assert!(is_under(Path::new("C:\\users\\JD\\appdata\\local\\ak820agent\\current\\x.exe"), root));
+        assert!(!is_under(root, root), "the root itself is not under it");
+        assert!(!is_under(Path::new("C:\\Users\\jd\\AppData\\Local\\AK820AgentX\\x.exe"), root));
+        assert!(!is_under(Path::new("C:\\Users\\jd\\AppData\\Local\\AK820"), root));
+        assert!(!is_under(Path::new("D:\\Users\\jd\\AppData\\Local\\AK820Agent\\x.exe"), root));
+    }
+
+    #[test]
+    fn the_roots_are_under_local_appdata() {
+        let r = Roots::get().unwrap();
+        assert!(r.app.ends_with("ak820pro\\app"), "{}", r.app.display());
+        assert!(r.velopack.ends_with("AK820Agent"), "{}", r.velopack.display());
+        Roots::check(&r.app).unwrap();
+        Roots::check(&r.velopack).unwrap();
+    }
+
+    #[test]
+    fn the_final_path_of_this_test_is_itself() {
+        let me = std::env::current_exe().unwrap();
+        let f = final_path(&me).unwrap();
+        assert!(f.is_absolute());
+        assert!(same_path(&final_path(&f).unwrap(), &f));
+        assert!(!f.to_string_lossy().starts_with("\\\\?\\"));
+        assert!(final_path(Path::new("C:\\ak820-no-such-file-4f2a")).is_err());
+    }
+
+    #[test]
+    fn the_user_sid_is_text() {
+        let s = user_sid().unwrap();
+        assert!(s.starts_with("S-1-5-"), "{s}");
+    }
+
+    #[test]
+    fn the_snapshot_has_this_process_and_its_command_line_reads() {
+        let all = snapshot().unwrap();
+        let me = std::process::id();
+        assert!(all.iter().any(|e| e.pid == me));
+        let p = Proc::open(me).unwrap();
+        assert!(p.user_is_mine().unwrap());
+        assert!(!p.exited());
+        let cl = p.command_line().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let stem = exe.file_stem().unwrap().to_string_lossy().to_string();
+        assert!(cl.contains(&stem), "{cl}");
+        assert!(same_path(&final_path(&p.image().unwrap()).unwrap(), &final_path(&exe).unwrap()));
+    }
+
+    /// The test binary isn't under either root, so it is never ours.
+    #[test]
+    fn a_process_outside_the_roots_is_not_ours() {
+        let roots = Roots::get().unwrap();
+        assert!(matches!(classify(std::process::id(), &roots), Verdict::NotOurs));
+    }
+}
