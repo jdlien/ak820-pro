@@ -143,7 +143,12 @@ pub fn own_version() -> Option<semver::Version> {
 pub fn check() -> Result<Option<Offer>, String> {
     let feed = Feed::get();
     let own = own_version().ok_or("this copy isn't installed (no Update.exe beside it)")?;
-    let index = feed.fetch(&format!("releases.{}.json", manifest::CHANNEL))?;
+    let index = match feed.fetch(&format!("releases.{}.json", manifest::CHANNEL)) {
+        Ok(i) => i,
+        // nothing published yet: up to date
+        Err(e) if e.contains("status code 404") => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let index: VelopackAssetFeed = serde_json::from_slice(&index).map_err(|e| format!("the feed's index: {e}"))?;
     if index.Assets.iter().any(|a| !a.Type.eq_ignore_ascii_case("Full")) {
         return Err("the feed lists a delta package, which this app refuses".into());
@@ -266,6 +271,12 @@ pub fn hand_off(offer: &Offer, file: &Path) -> Result<std::convert::Infallible, 
     let (size, sha) = manifest::sha256_file(file)?;
     if size != offer.package.size || sha != offer.package.sha256 {
         return Err("the package changed after it was checked".into());
+    }
+    crate::log::line(&format!("update: {} authenticated; handing it to Update.exe", offer.version));
+    // Let the version Update.exe starts come to the front: this app has
+    // the foreground now (the click), the new one won't.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
     }
     let loc = velopack::locator::auto_locate().map_err(|e| e.to_string())?;
     std::process::Command::new(&loc.update_exe_path)

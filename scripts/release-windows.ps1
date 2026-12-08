@@ -240,9 +240,13 @@ $Sig = Join-Path $Out "releases.win.manifest.sig"
 $Previous = Join-Path $Dist "previous.manifest.json"
 Remove-Item $Previous -ErrorAction SilentlyContinue
 if ($Dev) {
-    if (Test-Path $Manifest) {
-        Invoke-Checked "verifying the previous dev manifest" { & $tool verify $Manifest $Sig $TrustedKey }
-        Copy-Item $Manifest $Previous
+    # vpk clears releases.win.* out of its output folder, so the dev feed's running manifest
+    # lives beside it, as the published one does on the server.
+    $kept = Join-Path $Dist "published.manifest.json"
+    $keptSig = Join-Path $Dist "published.manifest.sig"
+    if (Test-Path $kept) {
+        Invoke-Checked "verifying the previous dev manifest" { & $tool verify $kept $keptSig $TrustedKey }
+        Copy-Item $kept $Previous
     }
 } else {
     # The published one, verified: a confirmed absence (404) is the first release; anything
@@ -263,8 +267,11 @@ if (Test-Path $Previous) { $manifestArgs += $Previous }
 $manifestArgs += $Package
 Invoke-Checked "the manifest" { & $tool @manifestArgs }
 Invoke-Checked "signing the manifest" { & $tool sign $Manifest $Sig }
-if ($Dev) { Invoke-Checked "verifying the manifest" { & $tool verify $Manifest $Sig $TrustedKey } }
-else { Invoke-Checked "verifying the manifest" { & $tool verify $Manifest $Sig } }
+if ($Dev) {
+    Invoke-Checked "verifying the manifest" { & $tool verify $Manifest $Sig $TrustedKey }
+    Copy-Item $Manifest $kept -Force
+    Copy-Item $Sig $keptSig -Force
+} else { Invoke-Checked "verifying the manifest" { & $tool verify $Manifest $Sig } }
 
 # ── 7. Sums ────────────────────────────────────────────────────────────────
 $Sums = Join-Path $Out "sha256sums-windows-installer.txt"

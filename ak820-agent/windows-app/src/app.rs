@@ -328,7 +328,7 @@ pub fn view() -> View {
         Updates::Unavailable(_) => ("Development build".into(), None),
         Updates::Checking => ("Checking…".into(), None),
         Updates::UpToDate => (update::own_version().map(|v| format!("Up to date ({v})")).unwrap_or_else(|| "Up to date".into()), Some(("Check", Hit::Check))),
-        Updates::Available(o) => (format!("Version {} is ready", o.version), Some(("Install", Hit::Install))),
+        Updates::Available(o) => (format!("{} is ready", o.version), Some(("Install", Hit::Install))),
         Updates::Downloading(p) => (format!("Downloading… {p}%"), None),
         Updates::Failed(e) => (format!("Couldn't check: {}", e.chars().take(60).collect::<String>()), Some(("Check", Hit::Check))),
     };
