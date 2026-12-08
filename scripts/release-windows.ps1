@@ -397,7 +397,9 @@ if ($Dev) {
 
 # ── 7. Sums ────────────────────────────────────────────────────────────────
 $summed = @($Package, $Setup, $Manifest, $Sig, $Index)
-($summed | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path -Leaf $_) }) | Set-Content $Sums -Encoding ascii
+# LF line ends, so `sha256sum -c` reads it on a Mac or Linux too (v0.6.0's had CRLF)
+$sumLines = $summed | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path -Leaf $_) }
+[IO.File]::WriteAllText($Sums, (($sumLines -join "`n") + "`n"), [Text.ASCIIEncoding]::new())
 $published = $summed + @($Sums)
 Step "packed"
 Note "installer: $Setup"

@@ -227,3 +227,22 @@ the app's doing.
 Deferred past v0.6.0 (JD): the rest of W1's and W2's tables (other accounts,
 interrupted hooks, HTTPS redirects and cut downloads, certificate expiry and
 key rotation, Run/Stop timing), and a clean-Windows install.
+
+## v0.6.0 published (12-08, ~14:50)
+
+JD's go ("You have my go ahead. Let's launch."), Hutch's annotated tag
+`v0.6.0` (`a58479a0dd`) on `112c2bb`. From a clean checkout at the tag on
+gremlin, `pwsh scripts\release-windows.ps1 -FirstRelease -Upload`: 604 agent
+and 13 app tests; six of six executables signed by FullSpec Systems and
+timestamped; no manifest published, so a new history (`-FirstRelease`),
+signed with JD's update key; staged, checked as served, renamed in order,
+read back.
+
+Checked independently afterwards: all six files served (200):
+`releases.win.json` (one asset, 0.6.0, Full), the manifest and its
+signature, `AK820Agent-win-Setup.exe` (11,134,840 B), the package and the
+sums; every hash matching the sums; the manifest verified by the committed
+key; the served Setup.exe validly signed by FullSpec Systems, timestamped.
+
+A nit: the sums file was written with CRLF, which `sha256sum -c` rejects
+until the CRs are stripped; the script writes LF from the next release.
