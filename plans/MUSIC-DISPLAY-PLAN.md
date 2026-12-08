@@ -213,12 +213,14 @@ characters at most, the overlay's limit).
   in a copy of an `ak820keymap.py dump`, edited and restored (the tool has no
   bind of its own). A fresh board gets it. The release notes say so.
 - **The VIA keymap is generated** (`scripts/keymap_to_c.py` from the board's
-  dump, never edited by hand), but white's dump of 12-07 differs from
-  `keymaps/via/keymap.c` in more than `Fn`+`M` (Play/Pause where the file has
-  F19; the profile keys on `Fn`+`A` and `Fn`+`S`), and a regeneration would
-  carry those too. Until JD decides, `MUSIC_MODE` is added at `Fn`+`M` on both
-  Fn layers by hand. The `default` keymap is the stock layout, with no
-  `Fn`+`C` either, and is left alone.
+  dump, never edited by hand). `MUSIC_MODE` went in at `Fn`+`M` by hand until
+  JD's call (12-07): `Fn`+`M` the default on both boards, and the file
+  regenerated from white's dump of 12-07 23:22, which has it on both Fn
+  layers (`8e10d62e13`). The regeneration carried white's two other changes
+  too: Play/Pause where the file had F19 (the bench presser's key) on both
+  base layers, and the profile keys on `Fn`+`A` and `Fn`+`S`. Black has
+  `Fn`+`M` bound on layers 1 and 3 as well. The `default` keymap is the stock
+  layout, with no `Fn`+`C` either, and is left alone.
 - Help's Shortcuts gains the line (`Fn+M      music`; Large: `Fn+M    music`),
   and `Fn+Esc` stays listed there for the bootloader.
 
@@ -491,7 +493,7 @@ song", marked as the branch's).
 Diagnostics' bootloader, Help loses its controls; Profiles names the Music
 setting; the shortcut table gains `Fn`+`M` and how to bind it), done;
 `CLAUDE.md`'s "Stock Fn shortcuts" (`Fn`+`M`; Bootloader in Diagnostics;
-Help's two rows), drafted, on JD's word.
+Help's two rows), done on JD's word.
 
 **For v0.6.0's release notes**, ready to paste under the firmware's heading:
 

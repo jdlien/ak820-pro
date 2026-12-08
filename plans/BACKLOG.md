@@ -11,10 +11,9 @@ Elapsed, Remaining, Music+clock or Off, on a Music row in Bootloader's place
 their dispositions in
 [`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md)).
 Owed: white (with the dongle clock's tracking fix, on JD's word), the
-same-pass stress with a track over an hour, `CLAUDE.md`'s shortcut note (on
-JD's word), v0.6.0's release notes (drafted in the plan's "Docs"), and JD's
-call on regenerating the VIA keymap from the board. The 10px icon is
-approved.
+same-pass stress with a track over an hour, v0.6.0's release notes (drafted in the plan's "Docs"), and the
+regenerated VIA keymap (`music-setting` `8e10d62e13`) onto the mainline. The
+10px icon is approved.
 
 ## The deep sleep's wake can release over a failed band clear (2026-12-07) -- noted by codex, from before the Music setting; not fixed
 
