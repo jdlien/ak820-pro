@@ -28,13 +28,14 @@ pub fn to_hex(b: &[u8]) -> String {
 }
 
 pub fn from_hex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 {
+    let digit = |c: u8| -> Result<u8, String> {
+        (c as char).to_digit(16).map(|d| d as u8).ok_or_else(|| format!("not hex: {:?}", c as char))
+    };
+    let b = s.as_bytes();
+    if b.len() % 2 != 0 {
         return Err("odd-length hex".into());
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| format!("bad hex: {e}")))
-        .collect()
+    b.chunks(2).map(|p| Ok(digit(p[0])? << 4 | digit(p[1])?)).collect()
 }
 
 /// `ak820keymap.py`'s file.

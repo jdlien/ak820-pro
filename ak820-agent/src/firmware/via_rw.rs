@@ -10,8 +10,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::hid::exchange::{drain_until, Queue, Wire};
-use crate::hid::{Drained, Error};
+use crate::hid::exchange::{drain_until, Queue, Sent, Wire};
+use crate::hid::{Drained, Error, OsError};
 use crate::proto::{self, REPORT_LEN, WIRE_LEN};
 
 /// The longest a VIA request's payload can be: the report less its four-byte
@@ -66,7 +66,11 @@ pub fn xfer_on(wire: &impl Wire, payload: &[u8], key: usize, budget: Duration) -
     if left.is_zero() {
         return Err(Error::Timeout { drained });
     }
-    wire.write_report(&frame(payload), left.min(Duration::from_millis(1000)))?;
+    if wire.write_report(&frame(payload), left.min(Duration::from_millis(1000)))? == Sent::TimedOut {
+        // Cancelled before it left: nothing of ours is coming, and another
+        // client's reply would match it (codex, F1's review, 8).
+        return Err(timed_out());
+    }
 
     let mut discarded: Vec<Drained> = drained;
     loop {
@@ -93,6 +97,11 @@ pub fn xfer_on(wire: &impl Wire, payload: &[u8], key: usize, budget: Duration) -
             header: [report[0], report[1], report[2]],
         }));
     }
+}
+
+/// A write cancelled before it left, as `exchange` reports one.
+pub fn timed_out() -> Error {
+    Error::Io { op: "write", source: OsError::new(0x800703E3_u32 as i32 as i64, "the write timed out and was cancelled before it left") }
 }
 
 #[cfg(test)]

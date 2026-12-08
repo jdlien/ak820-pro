@@ -240,7 +240,9 @@ pub fn xfer(wire: &impl Wire, sub: u8, body: &[u8], echo: &[usize]) -> Result<[u
     }
     let mut out = [0u8; WIRE_LEN];
     out[1..].copy_from_slice(&req);
-    wire.write_report(&out, Duration::from_millis(1000))?;
+    if wire.write_report(&out, Duration::from_millis(1000))? == crate::hid::exchange::Sent::TimedOut {
+        return Err(super::via_rw::timed_out().into());
+    }
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {

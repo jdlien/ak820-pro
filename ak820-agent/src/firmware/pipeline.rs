@@ -1,26 +1,35 @@
 //! An update from its request to the flasher's handoff: F1 of
 //! `plans/FIRMWARE-UPDATE-PLAN.md`.
 //!
-//! Claim, lock, verify (the feed's signature, the build, the staged image),
-//! guard (one keyboard, power), back up (published, `fits`), wait for the
-//! bootloader at the board's location, decide (Cancel or the erase, once),
-//! then hand the verified image to the flasher. Every refusal is before the
-//! handoff and leaves the flasher uncalled; the board's previous backup sets
-//! are never touched. The parts that need hardware (the bootloader's
-//! detection, the flasher, the power reading) come in as [`Hardware`], so
-//! F1's gate runs on fakes and F2 brings the real ones.
+//! Lock, claim, verify (the feed's signature, the build, the staged image, the
+//! board it was asked for, read over the handle the backup uses), guard (one
+//! keyboard, power), back up (published; `fits`; the target's layers and
+//! macro room), wait for the bootloader at the board's location with fresh,
+//! admitted power, decide (Cancel or the erase, once), then hand the verified
+//! image to the flasher. Every refusal is before the handoff and leaves the
+//! flasher uncalled; earlier backup sets are never touched. A request is
+//! refused while any earlier update is unfinished, held or unreadable. On a
+//! handoff the board lock goes to the caller, who holds it through the flash
+//! and the restore (F2).
+//!
+//! The parts that need hardware (the bootloader's detection, the flasher, the
+//! power reading, the device count) come in as [`Hardware`], and the board's
+//! handle as a [`Board`], so F1's gate runs on fakes and F2 brings the real
+//! ones.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::hid::exchange::Wire;
+use crate::hid::exchange::{self, Outstanding, Wire};
+use crate::proto::Channel;
 
 use super::backup;
 use super::feed;
+use super::keymap;
 use super::profiles;
-use super::txn::{self, Claim, Decision, Phase, Request, Txn};
+use super::txn::{self, BoardLock, Claim, Decision, Phase, Request, Txn};
 
-/// The board's supply, read fresh.
+/// The board's supply, as last read.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Power {
     /// On USB power (the slider on the cable).
@@ -32,7 +41,7 @@ pub enum Power {
 }
 
 impl Power {
-    /// Admitted only on fresh, positive evidence.
+    /// Admitted only on positive evidence.
     pub fn admitted(self) -> Result<(), String> {
         match self {
             Power::Usb | Power::Battery { level_known: true, cut_latched: false } => Ok(()),
@@ -46,22 +55,43 @@ impl Power {
     }
 }
 
-/// What the update needs from the machine and the board, beyond raw HID.
-pub trait Hardware {
-    /// Health page 6's token, read fresh over USB.
-    fn token(&self) -> Result<u32, String>;
-    /// The board's USB location.
+/// The power reading the handoff needs: newer than this, strictly.
+pub const POWER_FRESH: Duration = Duration::from_secs(60);
+
+/// The board's own handle: the one the token, the backup and the location
+/// all come from, so none can describe another keyboard.
+pub trait Board: Wire {
+    /// The USB location this handle was opened at.
     fn location(&self) -> Result<String, String>;
-    /// How many AK820s (`0C45:8009`) and Sonix bootloaders (`0C45:7140`)
-    /// are on the bus.
+}
+
+/// What the wait for the bootloader saw when it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootloaderSeen {
+    /// Where the bootloader appeared.
+    pub location: String,
+    /// The AK820s (`0C45:8009`) and Sonix bootloaders (`0C45:7140`) on the
+    /// bus at that moment.
+    pub keyboards: usize,
+    pub bootloaders: usize,
+    /// The last power reading before the board left QMK, and its age.
+    pub power: Power,
+    pub power_age: Duration,
+}
+
+/// What the update needs from the machine, beyond the board's handle.
+pub trait Hardware {
+    /// How many AK820s and Sonix bootloaders are on the bus.
     fn devices(&self) -> Result<(usize, usize), String>;
+    /// The board's supply, read fresh.
     fn power(&self) -> Power;
-    /// Wait for the bootloader at `location`, reading the power each minute
-    /// while the board is still in QMK. Returns the newest power reading's
-    /// age when the bootloader appeared.
-    fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<Duration, String>;
+    /// Wait for the bootloader, reading the power each minute while the board
+    /// is still in QMK.
+    fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String>;
     /// Start the flasher (its own process): the attempt's directory for its
     /// evidence, the location, the verified image, its length and SHA-256.
+    /// The flasher checks the length and digest itself, on the bytes it will
+    /// program.
     fn start_flasher(&self, attempt: &Path, location: &str, image: &Path, length: u64, sha256: &str) -> Result<(), String>;
 }
 
@@ -70,7 +100,6 @@ pub struct Inputs<'a> {
     pub lock: &'a Path,
     pub feed: &'a [u8],
     pub feed_sig: &'a str,
-    pub key: &'a [u8; 32],
     pub now_unix: u64,
     pub saved: &'a str,
 }
@@ -80,31 +109,78 @@ pub struct Inputs<'a> {
 pub enum Outcome {
     /// The flasher started: F2's reconciliation takes it from here.
     HandedOff { attempt: PathBuf },
-    /// This ID ran before: its recorded phase.
-    Recorded(Phase),
+    /// This ID ran before: its recorded phase (`None`: claimed and never
+    /// journaled, cancelled at the agent's start).
+    Recorded(Option<Phase>),
     /// Refused or failed before anything was erased, with why.
     Stopped(Phase),
     /// Another client holds the board.
     Busy,
+    /// Earlier updates are unfinished, held or unreadable: their IDs and
+    /// states. Nothing was claimed.
+    Blocked(Vec<(String, String)>),
 }
 
-fn stop(t: &mut Txn, at: &str, why: String) -> Result<Outcome, String> {
+/// A run's outcome, and on a handoff the board lock, which the caller holds
+/// until the restore has ended.
+#[derive(Debug)]
+pub struct Run {
+    pub outcome: Outcome,
+    pub lock: Option<BoardLock>,
+}
+
+fn ended(outcome: Outcome) -> Result<Run, String> {
+    Ok(Run { outcome, lock: None })
+}
+
+fn stop(t: &mut Txn, at: &str, why: String) -> Result<Run, String> {
     t.fail(at, why)?;
-    Ok(Outcome::Stopped(t.journal.phase.clone()))
+    ended(Outcome::Stopped(t.journal.phase.clone()))
 }
 
-pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> Result<Outcome, String> {
-    let Some(_lock) = txn::try_lock_board(inp.lock)? else { return Ok(Outcome::Busy) };
+/// Health page 6's build token, over the board's own handle.
+pub fn read_token(wire: &impl Wire) -> Result<u32, String> {
+    let reply = exchange::exchange(wire, &Outstanding::new(), Channel::Health, crate::health::GET6, &[], Duration::from_secs(3), |_| {})
+        .map_err(|e| format!("health page 6: {e}"))?;
+    crate::health::Page6::decode(&reply.report).map(|p| p.build_token).map_err(|e| e.to_string())
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.sync_all().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// An update, with the pinned update key.
+pub fn run(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs) -> Result<Run, String> {
+    run_keyed(board, hw, req, inp, &feed::UPDATE_KEY)
+}
+
+fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs, key: &[u8; 32]) -> Result<Run, String> {
+    let Some(lock) = txn::try_lock_board(inp.lock)? else { return ended(Outcome::Busy) };
+    if txn::valid_id(&req.id) && inp.root.join(&req.id).exists() {
+        return match txn::claim(inp.root, req, inp.now_unix)? {
+            Claim::Existing(j) => ended(Outcome::Recorded(Some(j.phase))),
+            Claim::Unjournaled => ended(Outcome::Recorded(None)),
+            Claim::New(_) => Err("a claim of an ID that exists".into()),
+        };
+    }
+    let blockers = txn::blockers(inp.root)?;
+    if !blockers.is_empty() {
+        return ended(Outcome::Blocked(blockers));
+    }
     let mut t = match txn::claim(inp.root, req, inp.now_unix)? {
-        Claim::Existing(j) => return Ok(Outcome::Recorded(j.phase)),
         Claim::New(t) => t,
+        Claim::Existing(j) => return ended(Outcome::Recorded(Some(j.phase))),
+        Claim::Unjournaled => return ended(Outcome::Recorded(None)),
     };
     if t.journal.phase.finished() {
-        return Ok(Outcome::Stopped(t.journal.phase.clone()));
+        return ended(Outcome::Stopped(t.journal.phase.clone()));
     }
 
     // ---- verify: the feed, the build, the image, the board it was asked for ----
-    let release = match feed::open(inp.feed, inp.feed_sig, inp.key) {
+    let release = match feed::open(inp.feed, inp.feed_sig, key) {
         Ok(r) => r,
         Err(e) => return stop(&mut t, "verified", e),
     };
@@ -112,11 +188,11 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
     if release.tag != r.tag {
         return stop(&mut t, "verified", format!("the feed is {}, the request {}", release.tag, r.tag));
     }
-    let token = match hw.token() {
+    let token = match read_token(board) {
         Ok(x) => x,
         Err(e) => return stop(&mut t, "verified", format!("the keyboard's build: {e}")),
     };
-    let location = match hw.location() {
+    let location = match board.location() {
         Ok(l) => l,
         Err(e) => return stop(&mut t, "verified", format!("the keyboard's USB location: {e}")),
     };
@@ -135,6 +211,13 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
     if let Err(e) = feed::check_image(&image, &build) {
         return stop(&mut t, "verified", e);
     }
+    // What was verified, kept: the signed feed for a resume's check, and the
+    // image's own bytes, so the app's staged file can't change under the
+    // handoff.
+    let kept_image = t.dir.join("image.bin");
+    write_synced(&t.dir.join("firmware-release.json"), inp.feed)?;
+    write_synced(&t.dir.join("firmware-release.json.sig"), inp.feed_sig.as_bytes())?;
+    write_synced(&kept_image, &image)?;
     t.journal.length = Some(build.length);
     t.journal.sha256 = Some(build.sha256.clone());
     t.journal.target_token = Some(build.token.clone());
@@ -144,7 +227,11 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
     match hw.devices() {
         Ok((1, 0)) => {}
         Ok((k, b)) => {
-            return stop(&mut t, "verified", format!("{k} keyboard(s) and {b} in update mode on USB: exactly one keyboard, and none in update mode"))
+            return stop(
+                &mut t,
+                "verified",
+                format!("{k} keyboard(s) and {b} in update mode on USB: exactly one keyboard, and none in update mode"),
+            )
         }
         Err(e) => return stop(&mut t, "verified", format!("the USB devices: {e}")),
     }
@@ -152,8 +239,8 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
         return stop(&mut t, "verified", e);
     }
 
-    // ---- the backup set ----
-    let set = match backup::take(wire, inp.saved, token, &location) {
+    // ---- the backup set, and whether it restores onto the target ----
+    let set = match backup::take(board, inp.saved, token, &location) {
         Ok(s) => s,
         Err(e) => return stop(&mut t, "backed-up", e),
     };
@@ -162,6 +249,22 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
             return stop(&mut t, "backed-up", e);
         }
     }
+    if set.keymap.layers != build.layers {
+        return stop(
+            &mut t,
+            "backed-up",
+            format!("the keymap has {} layers and {} keeps {}: it wouldn't restore", set.keymap.layers, release.tag, build.layers),
+        );
+    }
+    let used = set.keymap.macros.as_deref().map(keymap::macros_used).unwrap_or(&[]);
+    let room = build.macro_buffer.saturating_sub(1);
+    if used.len() > room && used.iter().any(|&b| b != 0) {
+        return stop(
+            &mut t,
+            "backed-up",
+            format!("the macros use {} bytes and {} keeps {room}: shorten them in VIA first", used.len(), release.tag),
+        );
+    }
     let dir = t.dir.join("backup");
     if let Err(e) = backup::publish(&dir, &set) {
         return stop(&mut t, "backed-up", e);
@@ -169,14 +272,29 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
     t.journal.backup = Some(dir);
     t.set(Phase::BackedUp)?;
 
-    // ---- the bootloader, at this location ----
+    // ---- the bootloader: at this location, alone, with fresh admitted power ----
     t.set(Phase::AwaitingBootloader)?;
-    let age = match hw.await_bootloader(&location, Instant::now() + Duration::from_secs(600)) {
-        Ok(a) => a,
+    let seen = match hw.await_bootloader(&location, Instant::now() + Duration::from_secs(600)) {
+        Ok(s) => s,
         Err(e) => return stop(&mut t, "awaiting-bootloader", e),
     };
-    if age > Duration::from_secs(60) {
-        return stop(&mut t, "awaiting-bootloader", "the keyboard's power wasn't read in the last minute before update mode".into());
+    let refuse = if seen.location != location {
+        Some(format!("update mode appeared at USB location {}, not the keyboard's {location}", seen.location))
+    } else if (seen.keyboards, seen.bootloaders) != (0, 1) {
+        Some(format!(
+            "{} keyboard(s) and {} in update mode on USB: exactly one in update mode, and no keyboard",
+            seen.keyboards, seen.bootloaders
+        ))
+    } else if let Err(e) = seen.power.admitted() {
+        Some(e)
+    } else if seen.power_age >= POWER_FRESH {
+        Some("the keyboard's power wasn't read in the last minute before update mode".into())
+    } else {
+        None
+    };
+    if let Some(why) = refuse {
+        t.journal.notes.push("nothing was written; the keyboard is left in update mode for --reboot-only".into());
+        return stop(&mut t, "awaiting-bootloader", why);
     }
 
     // ---- Cancel or the erase: once ----
@@ -184,7 +302,7 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
         Decision::Cancel => {
             t.journal.notes.push("cancelled before the flash; the keyboard is left in update mode for --reboot-only".into());
             t.set(Phase::Cancelled)?;
-            return Ok(Outcome::Stopped(Phase::Cancelled));
+            return ended(Outcome::Stopped(Phase::Cancelled));
         }
         Decision::Authorize => {}
     }
@@ -193,20 +311,21 @@ pub fn run(wire: &impl Wire, hw: &impl Hardware, req: Request, inp: &Inputs) -> 
     // ---- the handoff ----
     t.journal.attempts += 1;
     let attempt = t.dir.join(format!("attempt-{}", t.journal.attempts));
-    std::fs::create_dir_all(&attempt).map_err(|e| format!("{}: {e}", attempt.display()))?;
+    std::fs::create_dir(&attempt).map_err(|e| format!("{}: {e}", attempt.display()))?;
     t.set(Phase::Flashing)?;
-    if let Err(e) = hw.start_flasher(&attempt, &location, &r.image, build.length, &build.sha256) {
+    if let Err(e) = hw.start_flasher(&attempt, &location, &kept_image, build.length, &build.sha256) {
         // Started or not is the writer's evidence's to say (F2): held, not
         // failed, so nothing reflashes on a guess.
         t.set(Phase::Held { why: format!("the flasher's start: {e}") })?;
-        return Ok(Outcome::Stopped(t.journal.phase.clone()));
+        return Ok(Run { outcome: Outcome::Stopped(t.journal.phase.clone()), lock: Some(lock) });
     }
-    Ok(Outcome::HandedOff { attempt })
+    Ok(Run { outcome: Outcome::HandedOff { attempt }, lock: Some(lock) })
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::collections::{BTreeMap, VecDeque};
     use std::time::Duration;
 
     use super::*;
@@ -217,99 +336,127 @@ mod tests {
     use crate::firmware::txn::tests::{request, scratch};
     use crate::hid::exchange::Sent;
     use crate::hid::Error as HidError;
+    use crate::proto::REPORT_LEN;
 
-    /// A keyboard answering VIA's keymap and lighting and our HC_PROFILES,
-    /// each from its own fake.
+    const HERE: &str = "0x01120000";
+
+    /// A keyboard answering VIA's keymap and lighting, our HC_PROFILES and
+    /// health page 6, each from its own fake.
     struct Keyboard {
+        token: u32,
         km: KeymapBoard,
         light: LightingBoard,
         prof: ProfilesBoard,
+        /// The keymap's reads and writes fail at the transport.
+        keymap_fails: Cell<bool>,
+        own: RefCell<VecDeque<Vec<u8>>>,
     }
 
     impl Keyboard {
         fn new() -> Keyboard {
             Keyboard {
+                token: 0xD9F6C353,
                 km: KeymapBoard::new(4, 18),
                 light: LightingBoard::new(Lighting { animation_index: 9, hue: 191, sat: 255, val: 125, speed: 60 }),
                 prof: ProfilesBoard::new(Geometry { slots: 8, magic: MAGIC_V4, side: Some(Side::Mac), takes_side: false }),
+                keymap_fails: Cell::new(false),
+                own: RefCell::new(VecDeque::new()),
             }
+        }
+        fn with_token(token: u32) -> Keyboard {
+            Keyboard { token, ..Keyboard::new() }
         }
     }
 
     impl Wire for Keyboard {
         fn write_report(&self, data: &[u8], t: Duration) -> Result<Sent, HidError> {
-            match (data[1], data[2]) {
-                (0x07, 0x13) => self.prof.write_report(data, t),
-                (0x07 | 0x08 | 0x09, 3) => self.light.write_report(data, t),
+            match (data[1], data[2], data[3]) {
+                (0x07, 0x13, 0x10) => self.prof.write_report(data, t),
+                (0x07, 0x13, 0x09) => {
+                    let mut r = vec![0u8; REPORT_LEN + 1];
+                    r[1..4].copy_from_slice(&data[1..4]);
+                    r[4] = 7;
+                    r[9..13].copy_from_slice(&self.token.to_le_bytes());
+                    self.own.borrow_mut().push_back(r);
+                    Ok(Sent::Yes)
+                }
+                (0x07 | 0x08 | 0x09, 3, _) => self.light.write_report(data, t),
+                _ if self.keymap_fails.get() => Err(HidError::Stuck),
                 _ => self.km.write_report(data, t),
             }
         }
         fn read_report(&self, t: Duration) -> Result<Option<Vec<u8>>, HidError> {
-            for w in [&self.km as &dyn WireDyn, &self.light, &self.prof] {
-                if let Some(r) = w.read(t)? {
-                    return Ok(Some(r));
-                }
+            if let Some(r) = self.own.borrow_mut().pop_front() {
+                return Ok(Some(r));
             }
-            Ok(None)
+            if let Some(r) = self.km.read_report(t)? {
+                return Ok(Some(r));
+            }
+            if let Some(r) = self.light.read_report(t)? {
+                return Ok(Some(r));
+            }
+            self.prof.read_report(t)
         }
     }
 
-    trait WireDyn {
-        fn read(&self, t: Duration) -> Result<Option<Vec<u8>>, HidError>;
-    }
-    impl<W: Wire> WireDyn for W {
-        fn read(&self, t: Duration) -> Result<Option<Vec<u8>>, HidError> {
-            self.read_report(t)
+    impl Board for Keyboard {
+        fn location(&self) -> Result<String, String> {
+            Ok(HERE.into())
         }
     }
 
     struct Hw {
-        token: u32,
         devices: (usize, usize),
         power: Power,
-        power_age: Duration,
+        seen: BootloaderSeen,
         flashes: Cell<u32>,
-        args: RefCell<Vec<(String, u64, String)>>,
-        /// The app's Cancel, raced in just before the decision.
+        args: RefCell<Vec<(PathBuf, String, u64, String)>>,
+        /// The app's Cancel, raced in during the wait.
         cancel_in: Option<PathBuf>,
     }
 
     impl Hw {
         fn good() -> Hw {
             Hw {
-                token: 0xD9F6C353,
                 devices: (1, 0),
                 power: Power::Usb,
-                power_age: Duration::from_secs(5),
+                seen: BootloaderSeen {
+                    location: HERE.into(),
+                    keyboards: 0,
+                    bootloaders: 1,
+                    power: Power::Usb,
+                    power_age: Duration::from_secs(5),
+                },
                 flashes: Cell::new(0),
                 args: RefCell::new(Vec::new()),
                 cancel_in: None,
             }
         }
+        fn seeing(f: impl FnOnce(&mut BootloaderSeen)) -> Hw {
+            let mut h = Hw::good();
+            f(&mut h.seen);
+            h
+        }
     }
 
     impl Hardware for Hw {
-        fn token(&self) -> Result<u32, String> {
-            Ok(self.token)
-        }
-        fn location(&self) -> Result<String, String> {
-            Ok("0x01120000".into())
-        }
         fn devices(&self) -> Result<(usize, usize), String> {
             Ok(self.devices)
         }
         fn power(&self) -> Power {
             self.power
         }
-        fn await_bootloader(&self, _: &str, _: Instant) -> Result<Duration, String> {
+        fn await_bootloader(&self, location: &str, _: Instant) -> Result<BootloaderSeen, String> {
+            assert_eq!(location, HERE, "waits at the keyboard's location");
             if let Some(d) = &self.cancel_in {
                 txn::decide(d, Decision::Cancel).unwrap();
             }
-            Ok(self.power_age)
+            Ok(self.seen.clone())
         }
-        fn start_flasher(&self, _: &Path, location: &str, _: &Path, length: u64, sha256: &str) -> Result<(), String> {
+        fn start_flasher(&self, attempt: &Path, location: &str, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
             self.flashes.set(self.flashes.get() + 1);
-            self.args.borrow_mut().push((location.into(), length, sha256.into()));
+            assert!(attempt.is_dir());
+            self.args.borrow_mut().push((image.to_path_buf(), location.into(), length, sha256.into()));
             Ok(())
         }
     }
@@ -319,7 +466,6 @@ mod tests {
         image: Vec<u8>,
         feed: Vec<u8>,
         sig: String,
-        key: [u8; 32],
     }
 
     impl Rig {
@@ -330,30 +476,52 @@ mod tests {
             std::fs::write(root.join("image.bin"), &image).unwrap();
             let feed = sample_release(&image);
             let sig = test_key::sign_b64(&feed);
-            Rig { root, image, feed, sig, key: test_key::public() }
+            Rig { root, image, feed, sig }
         }
-        fn req(&self, id: &str) -> Request {
+        /// The feed edited and signed again with the tests' key.
+        fn refeed(&mut self, f: impl FnOnce(String) -> String) {
+            self.feed = f(String::from_utf8(self.feed.clone()).unwrap()).into_bytes();
+            self.sig = test_key::sign_b64(&self.feed);
+        }
+        fn req(&self, id: &str, kb: &Keyboard) -> Request {
             let mut r = request(id);
             r.image = self.root.join("image.bin");
+            r.source_token = format!("0x{:08x}", kb.token);
             r
         }
-        fn run(&self, kb: &Keyboard, hw: &Hw, id: &str) -> Outcome {
-            let mut r = self.req(id);
-            r.source_token = format!("0x{:08x}", hw.token);
-            self.run_req(kb, hw, r)
+        fn run(&self, kb: &Keyboard, hw: &Hw, id: &str) -> Run {
+            self.run_req(kb, hw, self.req(id, kb))
         }
-        fn run_req(&self, kb: &Keyboard, hw: &Hw, r: Request) -> Outcome {
+        fn run_req(&self, kb: &Keyboard, hw: &Hw, r: Request) -> Run {
             let lock = self.root.join("board.lock");
             let inp = Inputs {
                 root: &self.root.join("txn"),
                 lock: &lock,
                 feed: &self.feed,
                 feed_sig: &self.sig,
-                key: &self.key,
                 now_unix: 1_000,
                 saved: "2026-12-08 16:00:00",
             };
-            run(kb, hw, r, &inp).unwrap()
+            run_keyed(kb, hw, r, &inp, &test_key::public()).unwrap()
+        }
+        fn txn(&self, id: &str) -> PathBuf {
+            self.root.join("txn").join(id)
+        }
+        /// A finished earlier update, its backup set's bytes kept to compare.
+        fn seed_previous(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+            let run = self.run(&Keyboard::new(), &Hw::good(), "prev");
+            assert!(matches!(run.outcome, Outcome::HandedOff { .. }), "{:?}", run.outcome);
+            drop(run.lock);
+            let mut t = Txn { dir: self.txn("prev"), journal: txn::read_journal(&self.txn("prev")).unwrap() };
+            t.set(Phase::Done).unwrap();
+            self.previous()
+        }
+        fn previous(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+            std::fs::read_dir(self.txn("prev").join("backup"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+                .collect()
         }
     }
 
@@ -366,51 +534,84 @@ mod tests {
     /// The valid control: without it, a zero count below could be a broken
     /// rig rather than a working guard.
     #[test]
-    fn a_good_request_reaches_the_flasher_exactly_once() {
+    fn a_good_request_reaches_the_flasher_exactly_once_with_the_lock_held() {
         let rig = Rig::new("control");
         let kb = Keyboard::new();
         let hw = Hw::good();
-        match rig.run(&kb, &hw, "u1") {
+        let run = rig.run(&kb, &hw, "u1");
+        match &run.outcome {
             Outcome::HandedOff { attempt } => assert!(attempt.ends_with("attempt-1")),
             other => panic!("{other:?}"),
         }
+        assert!(run.lock.is_some(), "the lock goes to the caller");
         assert_eq!(hw.flashes.get(), 1);
-        let (loc, len, sha) = hw.args.borrow()[0].clone();
-        assert_eq!((loc.as_str(), len), ("0x01120000", rig.image.len() as u64));
+        let (image, loc, len, sha) = hw.args.borrow()[0].clone();
+        assert_eq!((loc.as_str(), len), (HERE, rig.image.len() as u64));
         assert_eq!(sha, feed::sha256_hex(&rig.image));
-        let j = txn::read_journal(&rig.root.join("txn/u1")).unwrap();
-        assert_eq!(j.phase, Phase::Flashing);
-        let set = backup::read(&rig.root.join("txn/u1/backup")).unwrap();
+        assert_eq!(image, rig.txn("u1").join("image.bin"), "the transaction's own copy");
+        assert_eq!(std::fs::read(&image).unwrap(), rig.image);
+        assert_eq!(std::fs::read(rig.txn("u1").join("firmware-release.json")).unwrap(), rig.feed, "the signed feed kept");
+        assert_eq!(txn::read_journal(&rig.txn("u1")).unwrap().phase, Phase::Flashing);
+        let set = backup::read(&rig.txn("u1").join("backup")).unwrap();
         assert_eq!(set.keymap.keymap, *kb.km.keymap.borrow());
-        // The same ID again: the recorded result, no second flash.
-        assert_eq!(rig.run(&kb, &hw, "u1"), Outcome::Recorded(Phase::Flashing));
-        assert_eq!(hw.flashes.get(), 1);
+        assert_eq!(set.set.source_token, "0xd9f6c353", "the token read over the board's own handle");
+
+        // While the caller holds the lock: another ID is busy.
+        let hw2 = Hw::good();
+        assert_eq!(rig.run(&kb, &hw2, "u2").outcome, Outcome::Busy);
+        // A Cancel after the decision learns the erase won.
+        assert_eq!(txn::decide(&rig.txn("u1"), Decision::Cancel).unwrap(), Decision::Authorize);
+        drop(run.lock);
+        // The same ID again: its record, no second flash.
+        assert_eq!(rig.run(&kb, &hw, "u1").outcome, Outcome::Recorded(Some(Phase::Flashing)));
+        // Another ID while u1 is unfinished: blocked, nothing claimed.
+        match rig.run(&kb, &hw2, "u2").outcome {
+            Outcome::Blocked(b) => assert_eq!(b[0].0, "u1"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!rig.txn("u2").exists());
+        assert_eq!(hw.flashes.get() + hw2.flashes.get(), 1);
     }
 
-    /// Each refusal: zero flasher calls.
+    #[test]
+    fn a_second_id_hands_off_once_the_first_is_done_and_its_backup_is_untouched() {
+        let rig = Rig::new("second");
+        let before = rig.seed_previous();
+        let hw = Hw::good();
+        assert!(matches!(rig.run(&Keyboard::new(), &hw, "next").outcome, Outcome::HandedOff { .. }));
+        assert_eq!(hw.flashes.get(), 1);
+        assert_eq!(rig.previous(), before);
+    }
+
+    /// Each refusal: its own reason, zero flasher calls, the earlier backup
+    /// set byte for byte as it was.
     fn refused(name: &str, kb: Keyboard, hw: Hw, tweak: impl FnOnce(&mut Rig)) -> String {
         let mut rig = Rig::new(name);
+        let before = rig.seed_previous();
         tweak(&mut rig);
-        let out = rig.run(&kb, &hw, "f1");
+        let run = rig.run(&kb, &hw, "f1");
         assert_eq!(hw.flashes.get(), 0, "{name}: the flasher was called");
-        match out {
+        assert!(run.lock.is_none(), "{name}: a refusal keeps no lock");
+        assert_eq!(rig.previous(), before, "{name}: the earlier backup changed");
+        match run.outcome {
             Outcome::Stopped(Phase::Failed { why, .. }) => why,
             Outcome::Stopped(p) => format!("{p:?}"),
             other => panic!("{name}: {other:?}"),
         }
     }
 
-    #[test]
-    fn every_refusal_leaves_the_flasher_uncalled() {
-        // The board's own damaged profile record.
-        let kb = Keyboard::new();
-        {
-            let mut b = kb.prof.block.borrow_mut();
-            b[2] = 1; // slot 1 claims a record, its crc wrong
-        }
-        assert!(refused("damaged", kb, Hw::good(), |_| {}).contains("damaged"));
+    fn expect(why: String, part: &str) {
+        assert!(why.contains(part), "expected {part:?} in: {why}");
+    }
 
-        // Eight occupied profiles (a 0xA2 board's), into a firmware of seven.
+    #[test]
+    fn the_boards_own_state_refuses() {
+        // A damaged profile record on the board.
+        let kb = Keyboard::new();
+        kb.prof.block.borrow_mut()[2] = 1; // slot 1 claims a record, its crc wrong
+        expect(refused("damaged", kb, Hw::good(), |_| {}), "damaged");
+
+        // Eight profiles (a 0xA2 board's), into a firmware of seven.
         let kb = Keyboard::new();
         {
             let mut b = kb.prof.block.borrow_mut();
@@ -421,57 +622,82 @@ mod tests {
                 b[o + 26] = profiles::crc8(&b[o + 1..o + 26]);
             }
         }
-        let mut hw = Hw::good();
-        hw.token = 0xD9F6C353;
-        let why = refused("eight", kb, hw, |_| {});
-        assert!(why.contains("profile"), "{why}");
+        expect(refused("eight", kb, Hw::good(), |_| {}), "keeps 7");
 
-        // A keymap that can't be read (all zero).
+        // The keymap's read failing at the transport.
         let kb = Keyboard::new();
-        kb.km.keymap.borrow_mut().fill(0);
-        assert!(refused("keymap", kb, Hw::good(), |_| {}).contains("keymap"));
+        kb.keymap_fails.set(true);
+        expect(refused("keymap", kb, Hw::good(), |_| {}), "the keymap's backup failed");
 
-        // The reserve; an unknown level; no reading.
-        let hw = Hw { power: Power::Battery { level_known: true, cut_latched: true }, ..Hw::good() };
-        assert!(refused("reserve", Keyboard::new(), hw, |_| {}).contains("reserve"));
+        // A keymap the target can't hold: other layers; macros past its room.
+        expect(
+            refused("layers", Keyboard::new(), Hw::good(), |r| r.refeed(|f| f.replace(r#""layers": 4"#, r#""layers": 5"#))),
+            "layers",
+        );
+        let kb = Keyboard::new();
+        kb.km.macros.borrow_mut().iter_mut().take(17).for_each(|b| *b = b'x');
+        expect(
+            refused("macros", kb, Hw::good(), |r| r.refeed(|f| f.replace(r#""macro_buffer": 18"#, r#""macro_buffer": 8"#))),
+            "shorten them",
+        );
+    }
+
+    #[test]
+    fn power_refuses_unless_positive_and_fresh() {
+        let at_start = |p| Hw { power: p, ..Hw::good() };
+        expect(refused("reserve", Keyboard::new(), at_start(Power::Battery { level_known: true, cut_latched: true }), |_| {}), "reserve");
         for p in [Power::Battery { level_known: false, cut_latched: false }, Power::Unknown] {
-            let hw = Hw { power: p, ..Hw::good() };
-            assert!(refused("power", Keyboard::new(), hw, |_| {}).contains("can't be established"));
+            expect(refused("power", Keyboard::new(), at_start(p), |_| {}), "can't be established");
         }
-        // A stale power reading when the bootloader appeared.
-        let hw = Hw { power_age: Duration::from_secs(90), ..Hw::good() };
-        assert!(refused("stale", Keyboard::new(), hw, |_| {}).contains("last minute"));
+        // During the wait: the reserve latched; a reading 90 s old; exactly 60 s.
+        let latched = Hw::seeing(|s| s.power = Power::Battery { level_known: true, cut_latched: true });
+        expect(refused("latched", Keyboard::new(), latched, |_| {}), "reserve");
+        expect(refused("stale", Keyboard::new(), Hw::seeing(|s| s.power_age = Duration::from_secs(90)), |_| {}), "last minute");
+        expect(refused("sixty", Keyboard::new(), Hw::seeing(|s| s.power_age = POWER_FRESH), |_| {}), "last minute");
+    }
 
-        // A bad signature; a bent feed; a replaced image of the same length.
-        let sig = |w: &str| w.contains("signature");
-        assert!(sig(&refused("sig", Keyboard::new(), Hw::good(), |r| r.sig = test_key::sign_b64(b"something else"))));
-        assert!(sig(&refused("bent", Keyboard::new(), Hw::good(), |r| r.feed[30] ^= 1)));
+    #[test]
+    fn the_feed_and_the_image_refuse() {
+        expect(refused("sig", Keyboard::new(), Hw::good(), |r| r.sig = test_key::sign_b64(b"something else")), "signature");
+        expect(refused("bent", Keyboard::new(), Hw::good(), |r| r.feed[30] ^= 1), "signature");
         let why = refused("image", Keyboard::new(), Hw::good(), |r| {
             let mut i = r.image.clone();
             i[100] ^= 1;
             std::fs::write(r.root.join("image.bin"), i).unwrap();
         });
-        assert!(why.contains("SHA-256"), "{why}");
+        expect(why, "SHA-256");
+        // A downgrade from v0.7.0; the other panel's build.
+        expect(refused("downgrade", Keyboard::with_token(0x77777777), Hw::good(), |_| {}), "no downgrades");
+        expect(refused("panel", Keyboard::with_token(0x3F74B1D3), Hw::good(), |_| {}), "fpb");
+    }
 
-        // A downgrade: the keyboard already on v0.7.0; the other panel's build.
-        let why = refused("downgrade", Keyboard::new(), Hw { token: 0x77777777, ..Hw::good() }, |_| {});
-        assert!(why.contains("no downgrades"), "{why}");
-        let why = refused("panel", Keyboard::new(), Hw { token: 0x3F74B1D3, ..Hw::good() }, |_| {});
-        assert!(why.contains("fpb"), "{why}");
-        // Two keyboards on the bus; one already in update mode.
-        let why = refused("two", Keyboard::new(), Hw { devices: (2, 0), ..Hw::good() }, |_| {});
-        assert!(why.contains("exactly one keyboard"), "{why}");
-        refused("boot", Keyboard::new(), Hw { devices: (1, 1), ..Hw::good() }, |_| {});
+    #[test]
+    fn the_bus_refuses_unless_one_board_end_to_end() {
+        let at_start = |d| Hw { devices: d, ..Hw::good() };
+        expect(refused("two", Keyboard::new(), at_start((2, 0)), |_| {}), "exactly one keyboard, and none in update mode");
+        expect(refused("boot", Keyboard::new(), at_start((1, 1)), |_| {}), "exactly one keyboard, and none in update mode");
+        // When the bootloader appears: elsewhere; two of them; the keyboard still there.
+        expect(refused("where", Keyboard::new(), Hw::seeing(|s| s.location = "0x02220000".into()), |_| {}), "not the keyboard's");
+        expect(refused("boots", Keyboard::new(), Hw::seeing(|s| s.bootloaders = 2), |_| {}), "exactly one in update mode");
+        expect(refused("stayed", Keyboard::new(), Hw::seeing(|s| s.keyboards = 1), |_| {}), "exactly one in update mode");
     }
 
     #[test]
     fn a_keyboard_other_than_the_one_named_is_refused() {
         let rig = Rig::new("named");
         let hw = Hw::good();
-        let mut r = rig.req("n1");
+        let kb = Keyboard::new();
+        let mut r = rig.req("n1", &kb);
         r.source_token = "0x3f74b1d3".into();
-        match rig.run_req(&Keyboard::new(), &hw, r) {
-            Outcome::Stopped(Phase::Failed { why, .. }) => assert!(why.contains("isn't the one"), "{why}"),
+        match rig.run_req(&kb, &hw, r).outcome {
+            Outcome::Stopped(Phase::Failed { why, .. }) => expect(why, "isn't the one"),
+            other => panic!("{other:?}"),
+        }
+        // n1 failed, so it no longer blocks.
+        let mut r = rig.req("n2", &kb);
+        r.location = "0x02220000".into();
+        match rig.run_req(&kb, &hw, r).outcome {
+            Outcome::Stopped(Phase::Failed { why, .. }) => expect(why, "isn't the one"),
             other => panic!("{other:?}"),
         }
         assert_eq!(hw.flashes.get(), 0);
@@ -480,8 +706,8 @@ mod tests {
     #[test]
     fn cancel_before_the_decision_wins_and_nothing_flashes() {
         let rig = Rig::new("cancel");
-        let hw = Hw { cancel_in: Some(rig.root.join("txn/c1")), ..Hw::good() };
-        assert_eq!(rig.run(&Keyboard::new(), &hw, "c1"), Outcome::Stopped(Phase::Cancelled));
+        let hw = Hw { cancel_in: Some(rig.txn("c1")), ..Hw::good() };
+        assert_eq!(rig.run(&Keyboard::new(), &hw, "c1").outcome, Outcome::Stopped(Phase::Cancelled));
         assert_eq!(hw.flashes.get(), 0);
     }
 
@@ -490,7 +716,7 @@ mod tests {
         let rig = Rig::new("busy");
         let _held = txn::try_lock_board(&rig.root.join("board.lock")).unwrap().unwrap();
         let hw = Hw::good();
-        assert_eq!(rig.run(&Keyboard::new(), &hw, "b1"), Outcome::Busy);
+        assert_eq!(rig.run(&Keyboard::new(), &hw, "b1").outcome, Outcome::Busy);
         assert_eq!(hw.flashes.get(), 0);
     }
 }

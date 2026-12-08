@@ -32,6 +32,10 @@ pub struct Build {
     pub length: u64,
     /// Lowercase hex.
     pub sha256: String,
+    /// Its VIA keymap's layers, and its macro buffer's bytes: a backup that
+    /// won't restore onto it is refused before the board leaves QMK.
+    pub layers: u8,
+    pub macro_buffer: usize,
 }
 
 /// One released build, for the history.
@@ -82,6 +86,11 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
             n = n << 6 | val(c)?;
         }
         n <<= 6 * pad as u32;
+        // The bits a padded group doesn't carry must be zero, so a signature
+        // has one spelling (codex, F1's review).
+        if (pad == 1 && n & 0xFF != 0) || (pad == 2 && n & 0xFFFF != 0) {
+            return Err("base64 with non-zero padding bits".into());
+        }
         let three = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
         out.extend_from_slice(&three[..3 - pad]);
     }
@@ -105,6 +114,7 @@ pub fn open(bytes: &[u8], sig: &str, key: &[u8; 32]) -> Result<Release, String> 
     if r.schema != 1 {
         return Err(format!("the firmware feed's schema {} is new to this agent", r.schema));
     }
+    validate(&r, BUNDLED)?;
     Ok(r)
 }
 
@@ -114,8 +124,74 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// `v0.6.0` -> (0, 6, 0).
 pub fn version(tag: &str) -> Option<(u32, u32, u32)> {
-    let mut it = tag.strip_prefix('v')?.split('.').map(|p| p.parse::<u32>().ok());
-    Some((it.next()??, it.next()??, it.next()??))
+    let parts: Vec<&str> = tag.strip_prefix('v')?.split('.').collect();
+    let [a, b, c] = parts.as_slice() else { return None };
+    let n = |p: &str| if !p.is_empty() && p.bytes().all(|x| x.is_ascii_digit()) { p.parse::<u32>().ok() } else { None };
+    Some((n(a)?, n(b)?, n(c)?))
+}
+
+fn hex_field(s: &str, digits: usize) -> bool {
+    s.len() == digits && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn token_field(s: &str) -> bool {
+    s.strip_prefix("0x").is_some_and(|h| hex_field(h, 8))
+}
+
+/// The app's own table of released builds (`ak820-agent/firmware-releases.json`),
+/// compiled in: every token in it must be in a feed's history, with the same
+/// tag and flavour.
+pub const BUNDLED: &str = include_str!("../../firmware-releases.json");
+
+#[derive(Deserialize)]
+struct Bundled {
+    builds: Vec<BundledBuild>,
+}
+
+#[derive(Deserialize)]
+struct BundledBuild {
+    tag: String,
+    flavor: String,
+    token: String,
+}
+
+/// A feed's own consistency, and its agreement with the bundled table:
+/// well-formed fields, unique history tokens, every build of the release in
+/// the history under its tag, and every bundled token there too.
+pub fn validate(r: &Release, bundled: &str) -> Result<(), String> {
+    let bad = |what: String| Err(format!("the firmware feed is inconsistent: {what}"));
+    if version(&r.tag).is_none() || !hex_field(&r.assets_crc, 8) {
+        return bad(format!("its tag {:?} or assets CRC {:?}", r.tag, r.assets_crc));
+    }
+    for h in &r.history {
+        if version(&h.tag).is_none() || !token_field(&h.token) || !hex_field(&h.assets_crc, 8) {
+            return bad(format!("a history row {h:?}"));
+        }
+    }
+    let mut tokens: Vec<String> = r.history.iter().map(|h| h.token.to_ascii_lowercase()).collect();
+    tokens.sort();
+    if tokens.windows(2).any(|w| w[0] == w[1]) {
+        return bad("a token twice in the history".into());
+    }
+    for b in &r.builds {
+        if !token_field(&b.token) || !hex_field(&b.sha256, 64) {
+            return bad(format!("a build {b:?}"));
+        }
+        let ok = r.history.iter().any(|h| {
+            h.token.eq_ignore_ascii_case(&b.token) && h.tag == r.tag && h.flavor == b.flavor && h.assets_crc.eq_ignore_ascii_case(&r.assets_crc)
+        });
+        if !ok {
+            return bad(format!("the {} build isn't in the history under {}", b.flavor, r.tag));
+        }
+    }
+    let table: Bundled = serde_json::from_str(bundled).map_err(|e| format!("the bundled table: {e}"))?;
+    for t in &table.builds {
+        let ok = r.history.iter().any(|h| h.token.eq_ignore_ascii_case(&t.token) && h.tag == t.tag && h.flavor == t.flavor);
+        if !ok {
+            return bad(format!("the released {} {} build {} is missing from its history", t.tag, t.flavor, t.token));
+        }
+    }
+    Ok(())
 }
 
 /// What the running board is, by its token.
@@ -176,21 +252,13 @@ pub fn select<'a>(
             if !unknown_confirmed {
                 return Err("the keyboard runs a build this release doesn't name: confirm the panel and the update first".into());
             }
-            let to = version(&release.tag).ok_or("a release tag this agent can't compare")?;
-            let before = release
-                .history
-                .iter()
-                .filter(|h| h.flavor == flavor && version(&h.tag).is_some_and(|v| v < to))
-                .max_by_key(|h| version(&h.tag));
-            match before {
-                Some(h) if h.assets_crc.eq_ignore_ascii_case(&release.assets_crc) => {}
-                Some(_) => {
-                    return Err(format!(
-                        "{} changes the screen's assets, and a keyboard on an unreleased build can't show which it has: see the release notes",
-                        release.tag
-                    ))
-                }
-                None => return Err("no earlier release to compare the screen's assets with".into()),
+            // Its assets can't be known: only a target whose assets every
+            // release shared is safe for it (codex, F1's review, 5).
+            if release.history.iter().any(|h| !h.assets_crc.eq_ignore_ascii_case(&release.assets_crc)) {
+                return Err(format!(
+                    "the keyboard runs a build no release names, and releases have changed the screen's assets, so which it has can't be known: update it with flash.sh ({})",
+                    release.tag
+                ));
             }
         }
     }
@@ -198,7 +266,18 @@ pub fn select<'a>(
 }
 
 /// The staged image against the selected build: its length and SHA-256.
+/// The largest image: the chip's 256 KiB (the release images are exactly that).
+pub const MAX_IMAGE: usize = 256 * 1024;
+/// `sonixflasher`'s report: it pads (rewriting the file) to a multiple of it.
+pub const IMAGE_ALIGN: usize = 64;
+
 pub fn check_image(image: &[u8], build: &Build) -> Result<(), String> {
+    if image.is_empty() || image.len() > MAX_IMAGE || image.len() % IMAGE_ALIGN != 0 {
+        return Err(format!(
+            "an image of {} bytes can't be this keyboard's (at most {MAX_IMAGE}, a multiple of {IMAGE_ALIGN})",
+            image.len()
+        ));
+    }
     if image.len() as u64 != build.length {
         return Err(format!("the image is {} bytes, the release says {}", image.len(), build.length));
     }
@@ -250,18 +329,36 @@ pub mod tests {
         s
     }
 
+    /// The bundled table's rows, as a feed's history must carry them, less
+    /// the two the sample names itself.
+    pub fn bundled_rows(skip_a: &str, skip_b: &str) -> String {
+        let t: Bundled = serde_json::from_str(BUNDLED).unwrap();
+        t.builds
+            .iter()
+            .filter(|b| b.token != skip_a && b.token != skip_b)
+            .map(|b| format!(r#", {{"tag": "{}", "flavor": "{}", "token": "{}", "assets_crc": "5c829f45"}}"#, b.tag, b.flavor, b.token))
+            .collect()
+    }
+
+    /// A release whose history has v0.1.0 with other assets.
     pub fn sample_release(image: &[u8]) -> Vec<u8> {
+        sample_release_with(image, "deadbeef")
+    }
+
+    pub fn sample_release_with(image: &[u8], v010_assets: &str) -> Vec<u8> {
         format!(
             r#"{{"schema": 1, "tag": "v0.6.1", "assets_crc": "5c829f45",
-  "builds": [{{"flavor": "daily", "file": "ak820pro-via.bin", "token": "0x11111111", "length": {len}, "sha256": "{sha}"}}],
+  "builds": [{{"flavor": "daily", "file": "ak820pro-via.bin", "token": "0x11111111", "length": {len}, "sha256": "{sha}", "layers": 4, "macro_buffer": 18}}],
   "history": [
     {{"tag": "v0.6.0", "flavor": "daily", "token": "0xd9f6c353", "assets_crc": "5c829f45"}},
     {{"tag": "v0.6.0", "flavor": "fpb", "token": "0x3f74b1d3", "assets_crc": "5c829f45"}},
     {{"tag": "v0.6.1", "flavor": "daily", "token": "0x11111111", "assets_crc": "5c829f45"}},
     {{"tag": "v0.7.0", "flavor": "daily", "token": "0x77777777", "assets_crc": "5c829f45"}},
-    {{"tag": "v0.1.0", "flavor": "daily", "token": "0x01010101", "assets_crc": "deadbeef"}}]}}"#,
+    {{"tag": "v0.1.0", "flavor": "daily", "token": "0x01010101", "assets_crc": "{old}"}}{bundled}]}}"#,
             len = image.len(),
-            sha = sha256_hex(image)
+            sha = sha256_hex(image),
+            old = v010_assets,
+            bundled = bundled_rows("0xd9f6c353", "0x3f74b1d3")
         )
         .into_bytes()
     }
@@ -273,6 +370,7 @@ pub mod tests {
         assert_eq!(base64_decode("aGkh").unwrap(), b"hi!");
         assert!(base64_decode("aG=k").is_err());
         assert!(base64_decode("aGk").is_err());
+        assert!(base64_decode("aGl=").is_err(), "non-zero padding bits: one spelling only");
         for n in 0..70u8 {
             let b: Vec<u8> = (0..n).map(|i| i.wrapping_mul(37)).collect();
             assert_eq!(base64_decode(&base64_encode(&b)).unwrap(), b);
@@ -317,13 +415,12 @@ pub mod tests {
         assert!(select(&r, &identify(&r, 0x77777777), "daily", false).is_err(), "a downgrade from v0.7.0");
         assert!(select(&r, &identify(&r, 0x01010101), "daily", false).is_err(), "the assets changed since");
         assert!(select(&r, &Source::Unknown, "daily", false).is_err());
-        assert!(select(&r, &Source::Unknown, "daily", true).is_ok(), "v0.6.0 had the same assets");
-        // A release that changed the assets: refused for an unknown source.
-        let changed: Release = serde_json::from_slice(&sample_release(&[1])).map(|mut r: Release| {
-            r.assets_crc = "0badf00d".into();
-            r
-        }).unwrap();
-        assert!(select(&changed, &Source::Unknown, "daily", true).is_err());
+        // An unknown build's assets can't be known: refused while any release
+        // had other assets (v0.1.0 here), confirmed or not.
+        assert!(select(&r, &Source::Unknown, "daily", true).is_err(), "v0.1.0 had other assets");
+        let same: Release = serde_json::from_slice(&sample_release_with(&[1], "5c829f45")).unwrap();
+        assert!(select(&same, &Source::Unknown, "daily", true).is_ok(), "every release had these assets");
+        assert!(select(&same, &Source::Unknown, "daily", false).is_err(), "but only confirmed");
     }
 
     #[test]
@@ -339,9 +436,45 @@ pub mod tests {
     }
 
     #[test]
+    fn a_feed_must_be_consistent_and_carry_every_bundled_token() {
+        let feed = String::from_utf8(sample_release(&[1u8; 64])).unwrap();
+        let ok: Release = serde_json::from_str(&feed).unwrap();
+        assert!(validate(&ok, BUNDLED).is_ok());
+        let parse = |s: &str| serde_json::from_str::<Release>(s).unwrap();
+        // A bundled token dropped from the history.
+        let first = bundled_rows("", "");
+        let dropped = feed.replacen(&first[..first[2..].find(", {").map(|i| i + 2).unwrap_or(first.len())], "", 1);
+        assert!(validate(&parse(&dropped), BUNDLED).is_err(), "a released token missing");
+        // A token twice; a malformed tag; the build absent from the history.
+        assert!(validate(&parse(&feed.replace("0x77777777", "0x11111111")), BUNDLED).is_err());
+        assert!(validate(&parse(&feed.replace(r#""tag": "v0.1.0""#, r#""tag": "v0.1""#)), BUNDLED).is_err());
+        assert!(validate(&parse(&feed.replacen(r#""token": "0x11111111", "length""#, r#""token": "0x22222222", "length""#, 1)), BUNDLED).is_err());
+    }
+
+    #[test]
+    fn an_image_must_be_a_possible_one() {
+        let build = |img: &[u8]| Build {
+            flavor: "daily".into(),
+            file: "x".into(),
+            token: "0x1".into(),
+            length: img.len() as u64,
+            sha256: sha256_hex(img),
+            layers: 4,
+            macro_buffer: 18,
+        };
+        for bad in [vec![], vec![1u8; 100], vec![1u8; MAX_IMAGE + 64]] {
+            assert!(check_image(&bad, &build(&bad)).is_err(), "{} bytes, signed or not", bad.len());
+        }
+        let good = vec![1u8; MAX_IMAGE];
+        assert!(check_image(&good, &build(&good)).is_ok());
+    }
+
+    #[test]
     fn versions_compare_numerically() {
         assert!(version("v0.10.0") > version("v0.9.9"));
         assert_eq!(version("v0.6.0"), Some((0, 6, 0)));
         assert_eq!(version("0.6.0"), None);
+        assert_eq!(version("v0.6.0.1"), None);
+        assert_eq!(version("v0.6.+1"), None);
     }
 }
