@@ -2,7 +2,11 @@
 
 **Status: on the mainline since 12-07** (`ak820pro-jdlien` fast-forwarded
 from `0d8da8b797` to `45ffe4f400`, revision 4, with the dongle clock's
-`radio-clock` under it; no `deps.lock` pin or tag yet), **for v0.6.0.**
+`radio-clock` under it, then to `8e10d62e13`, the VIA keymap regenerated
+with `Fn`+`M`; no `deps.lock` pin or tag yet), **for v0.6.0**, which waits
+for the dongle clock's tracking fix on the mainline (`clock-tracking`, merged
+after its G2 run 2: main's agent sends dongle frames every 60 s, which only
+that fix trims).
 Revision 4 passed on black (`history/music-black-20261207/`): the board
 walk, Bootloader from Diagnostics, the flash round trip, the cable-out cases
 and JD's eye; not run there, the same-pass stress with a track over an hour.
