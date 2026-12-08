@@ -1174,7 +1174,7 @@ static void test_music(void) {
 
     reset();
     uint8_t r[PROF_REC], q[PROF_REC], live[PROF_REC];
-    fk_clock = 1; fk_music = 2;   /* 12h:ss, Title only */
+    fk_clock = 1; fk_music = 2;   /* 12h:ss, Music+clock */
     CHECK(prof_save(0, NULL) == PROF_OK && prof_slot(0, r) && r[PR_CLOCK] == (1 | 2 << 3) && prof_rec_valid(r));
     CHECK(prof_active_rec(r) == 0 && !prof_differs(r));
     fk_music = 3;

@@ -159,7 +159,7 @@ static void formats(void) {
 /* The band's owner: the readout only while playing, in Elapsed or Remaining. */
 static void owners(void) {
     CHECK(playback_owns_band(true, PLAYBACK_MUSIC_ELAPSED) && playback_owns_band(true, PLAYBACK_MUSIC_REMAINING));
-    CHECK(!playback_owns_band(true, PLAYBACK_MUSIC_TITLE) && !playback_owns_band(true, PLAYBACK_MUSIC_OFF));
+    CHECK(!playback_owns_band(true, PLAYBACK_MUSIC_CLOCK) && !playback_owns_band(true, PLAYBACK_MUSIC_OFF));
     for (uint8_t m = 0; m < PLAYBACK_MUSIC_MODES; m++) CHECK(!playback_owns_band(false, m));
     CHECK(!playback_owns_band(true, PLAYBACK_MUSIC_MODES));
 }

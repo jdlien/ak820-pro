@@ -3,16 +3,16 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
-## A Music setting: how the dashboard shows a song (2026-12-07) -- BUILT on `music-setting`, host-tested, codex READY; not yet on a board
+## A Music setting: how the dashboard shows a song (2026-12-07) -- BUILT on `music-setting`, host-tested; revision 3 on black, revision 4 (the page's preview, Music+clock) not yet on a board
 
-Elapsed, Remaining, Title only or Off, on a Music row in Bootloader's place
+Elapsed, Remaining, Music+clock or Off, on a Music row in Bootloader's place
 (Bootloader moves into Diagnostics), with `Fn`+`M` to cycle it:
 [`MUSIC-DISPLAY-PLAN.md`](MUSIC-DISPLAY-PLAN.md) (revision 3; the reviews and
 their dispositions in
 [`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md)).
 Owed: the board's list (black through Warren, white after the dongle clock's
-G2, on JD's word), JD's look at the 10px icon, and his call on regenerating
-the VIA keymap from the board.
+G2, on JD's word), codex on revision 4, and JD's call on regenerating the
+VIA keymap from the board. The 10px icon is approved.
 
 ## The deep sleep's wake can release over a failed band clear (2026-12-07) -- noted by codex, from before the Music setting; not fixed
 

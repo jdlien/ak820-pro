@@ -181,7 +181,7 @@ static void settle_all(void) {
 /* The look: the screen level and the hue, both one value v; and (12-07,
  * codex) the clock and the Music setting from it, so a side's look carries
  * the clock byte too, each side's its own (20: 24h, Elapsed; 25: 12h,
- * Remaining; 90: 24h:ss, Title only; 95: 12h:ss, Off). */
+ * Remaining; 90: 24h:ss, Music+clock; 95: 12h:ss, Off). */
 static uint8_t look_clock(uint8_t v) { return (uint8_t)((v / 5u) % 6u); }
 static uint8_t look_music(uint8_t v) { return (uint8_t)((v / 5u) % 4u); }
 static void    set_look(uint8_t v) {

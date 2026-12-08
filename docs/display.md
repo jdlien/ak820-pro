@@ -670,7 +670,7 @@ Display-only: `rtc/` still keeps the time.
   ends and the overlap test is half-open. Every whole-band clear goes
   through `clock_band_clear()` so the two shadows cannot disagree.
 - **off** clears the band once; the playback timer still takes it while
-  playing (on `music-setting`: unless the Music setting is Title only or
+  playing (on `music-setting`: unless the Music setting is Music+clock or
   Off, below). A forced clock-band repaint (mode or owner change) now paints on
   the next 10 Hz tick instead of waiting for the second edge.
 
@@ -702,13 +702,13 @@ shows a song ([`plans/MUSIC-DISPLAY-PLAN.md`](../plans/MUSIC-DISPLAY-PLAN.md)):
 |---|---|---|
 | Elapsed (the default) | shown | `2:34/18:45` |
 | Remaining | shown | `-16:11` (the position alone without a duration) |
-| Title only | shown | the clock, in its format (Off included) |
+| Music+clock | shown | the clock, in its format (Off included) |
 | Off | hidden | the clock |
 
 - **The band's owner is `pb_owns()`**: playing, in Elapsed or Remaining.
   `draw_clock()` and the deep sleep's wake check (`display_wake_repainted()`)
   decide by it, and every whole-band clear asks whether *it* changed, not
-  `pb.active`: a song starting, stopping or expiring under Title only or Off
+  `pb.active`: a song starting, stopping or expiring under Music+clock or Off
   clears nothing, so the clock doesn't flash. The anchor and the position
   are kept in every value, so Elapsed shows the right time the moment it is
   picked.

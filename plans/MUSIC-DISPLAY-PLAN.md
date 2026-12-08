@@ -1,6 +1,7 @@
-# How the dashboard shows what's playing: a Music setting (plan, revision 3, 2026-12-07)
+# How the dashboard shows what's playing: a Music setting (plan, revision 4, 2026-12-07)
 
-**Status: built, host-tested, not yet on a board.** Revision 3 answers
+**Status: built and host-tested; revision 3's build on black through Warren
+since 12-07, revision 4 not yet on a board.** Revision 3 answers
 codex's review of revision 2, and its review of the code after
 ([`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md),
 every finding of both dispositioned). It's built on `music-setting`
@@ -9,6 +10,13 @@ clock's accuracy gate runs
 (`plans/RADIO-CLOCK-PLAN.md`, G2). Nothing is flashed to white until G2 has
 passed and JD says so. Black (Warren's, on gremlin) can take it sooner, on
 Warren's word. It goes in a release after the dongle clock.
+
+**Revision 4** (after the page was seen on a board): the Music page shows
+a preview under its options, the dashboard's song and band as the value
+under the cursor would show them, the band's clock live in its own format;
+**Title only is renamed Music+clock** (`Clock` on the 10px top level,
+`Music+clock` from `Fn`+`M`); the 10px page drops its samples for the full
+names. Dev's flash margin falls to 1,668 B.
 
 **Revision 3** (codex's reviews): Music takes nodes 11 and 12 and Shortcuts
 keeps 13; the host's restore strips Music's bits for an older firmware, as it
@@ -30,7 +38,7 @@ handover) added "The build", below, and changed four things in revision 1:
 - **Past an hour, Remaining stays 20 px.** The elapsed readout's rule is the
   string's width, not the hour: it drops to 13 px only past 12 characters,
   and `-1:02:03` is 8.
-- **Title only's sample is the clock's hours and minutes**, without seconds
+- **Title only's sample (Music+clock's since revision 4) is the clock's hours and minutes**, without seconds
   or AM/PM, because more doesn't fit beside the label (`Title only` and
   `10:45 PM` are 21 of the 8px face's 20 columns): `13:45` in 24 h, `1:45` in
   12 h, `Dec 7` for the date, and nothing when the clock is Off.
@@ -50,7 +58,7 @@ decides two things, the song's lines and that band:
 |---|---|---|
 | **Elapsed** (the default: today's behaviour) | shown | `2:34/18:45` |
 | **Remaining** | shown | `-16:11` |
-| **Title only** | shown | the clock, as set on the Clock page |
+| **Music+clock** | shown | the clock, as set on the Clock page |
 | **Off** | hidden | the clock |
 
 - **Remaining** is the duration less the position, with a leading minus, in
@@ -58,7 +66,7 @@ decides two things, the song's lines and that band:
   is too wide for it, which a single time never is (`-1:02:03` is 80 px of
   the panel's 128). A track without a duration (a stream, a browser that
   reports none) shows the elapsed position, as now.
-- **Title only** never lets the play time take the band. The clock keeps
+- **Music+clock** never lets the play time take the band. The clock keeps
   whatever format the Clock page set, Off included, so the band can be empty.
 - **Off** draws no host text and no play time. The board still takes what
   the host sends and keeps it, so switching back shows the song at once,
@@ -94,39 +102,69 @@ Help               ▶
 Exit
 ```
 
-- The row's value is the value's name: `Elapsed`, `Remaining`, `Title only`,
-  `Off` in the 8px face; in the 10px faces (15 columns, the icon and a space
-  before the value) the page's short names, `Elapsed`, `Remain`, `Title`,
+- The row's value is the value's name: `Elapsed`, `Remaining`,
+  `Music+clock`, `Off` in the 8px face; in the 10px faces (15 columns, the
+  icon and a space before the value: 7 cells) `Elapsed`, `Remain`, `Clock`,
   `Off`. Its icon is a pair of notes: in the 8px face Cozette's own
   (`nf-fa-music`, U+F001, two cells, `0xAE`-`0xAF`, through
   `scripts/gen_mono_font.py`'s ICONS); in the 10px faces FontAwesome Solid's
   `music` at 12 px, the set's 26th (`ICON12_MUSIC` 25), added to the template
-  in `~/Documents/ak820pro-icons` as a draft for JD's eye before it ships.
+  in `~/Documents/ak820pro-icons`, approved on the board 12-07.
+- **The name Music+clock** (revision 4; Title only before): the value keeps
+  the song's lines and leaves the band to the clock, which "Title only" didn't
+  say. The 10px top level has 7 cells for it, so `Clock` there.
 - **The label: "Music"** (settled 12-07), the plainest word for what most
   of it is. "Media" would be more exact for videos and podcasts, but less
   obvious at a glance.
 
-**The Music page (title `Music`) describes each value by showing it**, as
-the Clock page does (`13:45:01`, `1:45 PM` beside its names): the right-hand
-column is what the band will show.
+**The Music page (title `Music`) shows what each value does** (revision 4).
+In the 8px face each option ends in what the clock's band will show, as the
+Clock page's options show their format. Under the options, a grey rule and
+a preview: the dashboard's song and band as the value under the cursor would
+show them (on Back, the saved value's). The cursor on Music+clock:
 
 ```
 ◀ Back
 ■ Elapsed  2:34/3:45
   Remaining    -1:11
-  Title only   13:45
+  Music+clock  13:45
   Off
+────────────────────
+▶ Artist name
+Song title
+      13:45:01
 ```
 
-- The samples for Elapsed and Remaining are fixed (`2:34/3:45`, `-1:11`), so
-  they always fit. Title only's is the clock in its current format, its
-  hours and minutes only (`13:45`, `1:45` in 12 h, `Dec 7`; nothing when the
-  clock is Off), live, read once a second as the Clock page reads it.
-- In the 10px faces (15 columns) the names shorten to `Elapsed`, `Remain`,
-  `Title` and `Off`, and Elapsed's sample to `2:34`.
-- Selecting saves, as the Clock page does. No preview on a rest: the menu
-  holds the whole panel, so the dashboard can't show through it, and the
-  samples are the preview.
+On Off, the song's lines empty and the band the clock. In the 10px faces (15
+columns) the options are the names alone, and the preview has room for the
+title and the band:
+
+```
+◀ Back
+■ Elapsed
+  Remaining
+  Music+clock
+  Off
+───────────────
+▶ Song title
+     -1:11
+```
+
+(the cursor on Remaining)
+
+- The samples and the preview's readouts are fixed (`2:34/3:45`, `-1:11`).
+  Music+clock's sample is the clock's hours and minutes (`13:45`, `1:45` in
+  12 h, `Dec 7`; nothing when the clock is Off): more doesn't fit beside the
+  name. The preview's band is the clock as the dashboard shows it in its
+  format (`13:45:01`, `1:45:01 PM`, `Dec 7, 2026`; empty when the clock is
+  Off), live, so Music+clock and Off read as the clock and not as a play
+  time.
+- The preview's song is a fixed `Artist name` and `Song title` with the
+  dashboard's green play triangle; Off leaves those lines empty. The band is
+  in the bold face (Terminus Bold, its rows 1-14 in the 8px face's 14-row
+  row), set apart from the song as the dashboard's clock is.
+- Selecting saves, as the Clock page does. The menu holds the whole panel,
+  so the dashboard can't show through it: the preview draws its likeness.
 
 **Diagnostics gains Bootloader**, after System info, with its page
 unchanged (the question, the reserve's refusal), without the top level's
@@ -151,9 +189,9 @@ More info          ▶
 
 ## `Fn`+`M`
 
-Cycles the four values in the page's order (Elapsed, Remaining, Title only,
+Cycles the four values in the page's order (Elapsed, Remaining, Music+clock,
 Off, Elapsed), and names the new one in the status band, as `Fn`+`C` does
-for the clock: `Music time`, `Music left`, `Music title`, `Music off` (12
+for the clock: `Music time`, `Music left`, `Music+clock`, `Music off` (12
 characters at most, the overlay's limit).
 - **A new custom keycode,** `MUSIC_MODE`, appended to the
   `ak820pro_keycodes` enum after `PROF_PRV` and to `via.json`'s
@@ -183,7 +221,7 @@ The profile record is full (27 bytes, every byte assigned:
 format's byte**, beside the clock it shares a band with:
 - **The live setting:** `kb_eeconfig`'s `clock_mode_p1` byte keeps the clock
   plus one in bits 0-2 (1-6; 0 unset) and takes Music in bits 3-4 (0
-  Elapsed, 1 Remaining, 2 Title only, 3 Off). Bits 5-7 stay 0. A zeroed or
+  Elapsed, 1 Remaining, 2 Music+clock, 3 Off). Bits 5-7 stay 0. A zeroed or
   older byte reads Elapsed. A byte with any of bits 5-7 set, or a clock past
   6, is garbage as a whole: the default clock and Elapsed.
   `kb_eeconfig_set_clock_mode()` keeps the Music bits and the new
@@ -264,24 +302,42 @@ What follows the topics:
   `menu_return_from_diag()`, `sync_model()` and after a profile's Load, so
   `Fn`+`M` with the menu open moves the check and the top level's value as
   `Fn`+`C` does the Clock's.
-- **Title only's live sample** reads the time through the Clock page's
+- **Music+clock's live sample** (8px) reads the time through the Clock page's
   `clock_now()` (one RTC read an RTC second; the page-scoped `pg.clk`, which
   the two pages never need at once). Its signature uses `clock_sig()`'s
   space, the row field values 5 and 6 that no example uses: 5 a time
   (bit 9 set for 12 h, the minute of the day in the tick), 6 the date (the
   day in the tick) or, with bit 9 set, the clock Off (no tick). An unset
   clock takes the row field 7 with 5 in the row bits, apart from the Clock
-  page's 0-4. `menu_tick()`'s jump repaint runs on the Music page too, for
-  that one row. Entering the page invalidates its rows, as the Clock's
-  entry does.
-- Small's rows: the check box, the name, the sample right-aligned (`Title
-  only` and `Dec 31` are 19 of 20). Large's: the short name and the sample,
-  `Title` and `Dec 31` 14 of 15.
-- `l_first()`'s half-row repaint (the Clock's ticks) applies to Title only's
-  row in the 8px face as it stands: a tick changes only bits 2-8, the left
-  half (`  Title on`) never changes with it, and the sample sits in the
-  right half. A change of format moves bit 9 or the row field, so the row
-  repaints whole.
+  page's 0-4. `menu_tick()`'s jump repaint runs on the Music page too, from
+  that row to the preview's band. Entering the page invalidates its rows, as
+  the Clock's entry does, the preview's included.
+- Small's rows: the check box, the name, the sample right-aligned
+  (`Music+clock` and `Oct 24` are 20 of 20). Large's: the check box and the
+  name, no sample.
+- `l_first()`'s half-row repaint (the Clock's ticks) applies to
+  Music+clock's row in the 8px face as it stands: a tick changes only bits
+  2-8, the left half (`  Music+cl`) never changes with it, and the sample
+  sits in the right half. A change of format moves bit 9 or the row field,
+  so the row repaints whole.
+- **The preview** (revision 4): `RK_NOTE` rows of `N_MUSIC` from row 5 to the
+  last, not selectable, as Battery's note; `row_at()` puts the cursor's value
+  in `val` (Back's: the latch's). `music_note()` composes a line: the play
+  icon's two cells left blank and the artist (Small) or title (Large) from
+  cell 2; Small's title; the band, `music_band()`'s text centred in the bold
+  face's 15 cells (`clock_example()` for the clock, the readouts' fixed
+  times). Line 0 is ruled (`row_ruled()`) and, with a song, split
+  (`row_icon_colour()`: the dashboard's green), so it has five chunks, the
+  rule after the icon's (`rule_chunk()`); `l_paint()` paints the icon's
+  chunk as the dashboard's triangle (`play_row()`: 10 wide in Small, so the
+  artist's first column stays clear; 12 in Large). `text_piece()`'s `band`
+  draws a line in the bold face's cells with its glyph rows from 1 in
+  Small's 14-row row.
+- **The preview's signatures** are in 0xD000-0xDFFF, no other kind's: a
+  song's line by its line and whether the song shows; the band by the
+  format's row and its 7-bit tick (`clock_sig()`'s, consecutive ticks differ)
+  or a fixed kind (the readouts, the clock Off, unset by its row). A set whose
+  tick aliases is the jump above.
 
 ### The screen (`graphics/display.c`, `graphics/playback.c`)
 
@@ -351,7 +407,7 @@ What follows the topics:
 
 ## Tests and gates
 
-- **Host tests**, all passing at revision 3 (the menu's also with
+- **Host tests**, all passing at revision 4 (the menu's also with
   `-DMENU_ENABLE`):
   - `scripts/playback_test.c`: `playback_format()`'s three shapes, an hour,
     a position at and past the duration (`-0:00`), the longest; the band's
@@ -370,9 +426,14 @@ What follows the topics:
     row, the probe's row; Help's two rows and Shortcuts' pages in both faces;
     the Music page in Small and Large: rows, samples, check, commit and pop,
     a hold's cancel, `Fn`+`M` with the page open (the latch), a change and
-    the return before the first paint settles, Title only's sample across
+    the return before the first paint settles, Music+clock's sample across
     every clock format, unset, a set aliasing in 7 bits, About then Music
-    within one RTC second; a profile with Music's bits in its summary.
+    within one RTC second; the preview (revision 4), drawn by the test's own
+    reference: each value under the cursor and Back's the saved one's, the
+    band's clock every second and in every format, the clock Off and unset,
+    a set aliasing in 7 bits, `Fn`+`M` on Back; a profile with Music's bits
+    in its summary. The jump's band repaint and the band's tick in its
+    signature were each removed once to see the tests fail.
   - `scripts/profiles_host_test.py`: the restore's Music fallback (live, one
     slot, the last record; this firmware, one from before Music, one from
     before the Font setting).
@@ -381,10 +442,12 @@ What follows the topics:
     `gen_mono_font.py --check`.
 - **Builds:** dev and daily clean, `build.sh`'s checks. Against
   `066ba5e215`'s: the dev heap gap unchanged at 272 B (daily 1,784 B); the
-  image grows about 1.5 KB on dev and 1.1 KB on daily. ⚠️ **The dev image
-  ends 2,824 B below the settings store** (0x3E8F8 against 0x3F400; daily
-  29,244 B): the next dev-only feature may not fit, and `build.sh` now fails
-  a build that reaches it.
+  image grows about 2.7 KB on dev and 2.3 KB on daily, the preview 1.2 KB of
+  it (its signature 304 B, its text 204 B; `music_note()`,
+  `music_note_sig()` and `clock_example()` kept out of line, 80 B). ⚠️ **The
+  dev image ends 1,668 B below the settings store** (0x3ED7C against
+  0x3F400; daily 28,072 B): the next dev-only feature may not fit, and
+  `build.sh` fails a build that reaches it.
 - **On a board, with a track playing** (CLAUDE.md's rule for display
   changes): black first, through Warren; white after G2, on JD's word.
   Each value across the clock formats (Off included); a track over an hour;
@@ -394,8 +457,10 @@ What follows the topics:
   Lights out with a new song in Off and in Elapsed, after the "Music off"
   status's own lighting has passed; a seek over the radio while Off, then
   back on; an expired lease; a deep wake where playback arrives before the
-  corrected clock paints, in Title only and Off; the 8px and both 10px
+  corrected clock paints, in Music+clock and Off; the 8px and both 10px
   faces; `Fn`+`M` from each value (bound first, with the board owner's OK);
+  the Music page's preview in each face, the cursor on each value and on
+  Back, its band's clock ticking, `Fn`+`C` under it;
   Help's two rows; Bootloader from its new place and its reserve refusal,
   last (its entry resets the board).
 - `flash.sh` round trip: the value survives; a backup from before restores

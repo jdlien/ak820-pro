@@ -94,7 +94,7 @@ BV_ICON = 0x10                          # Icon only (10-30): bit 4, bits 0-1 cle
 VIEWS = {1: "percent", 2: "hours", 3: "both", 4: "icon only"}
 PR_CLOCK, PR_BVIEW = 11, 12             # a record's clock byte and readout byte
 CK_CLOCK, CK_MUSIC = 0x07, 0x18         # the clock byte (12-07): the clock in bits 0-2, the Music setting in bits 3-4
-MUSICS = ["elapsed", "remaining", "title only", "off"]   # PLAYBACK_MUSIC_* (plans/MUSIC-DISPLAY-PLAN.md)
+MUSICS = ["elapsed", "remaining", "music+clock", "off"]   # PLAYBACK_MUSIC_* (plans/MUSIC-DISPLAY-PLAN.md)
 # What an older firmware refuses, newest first, (the byte, its bits, what): the
 # restore drops each in turn. It refuses the whole record, the live one at its
 # apply, the block at its commit, so one record that carries them is enough.

@@ -122,33 +122,49 @@ level's value is the option's name: `24h:ss`, `24h`, `12h:ss`, `12h`,
 
 ### Music (12-07; on the top level; title: `Music`)
 
-How the dashboard shows a song (plans/MUSIC-DISPLAY-PLAN.md). Each option
-shows what the clock's band will show while a track plays:
+How the dashboard shows a song (plans/MUSIC-DISPLAY-PLAN.md). In 8px each
+option ends in what the clock's band will show while a track plays, and
+under the options, a grey rule and a preview of the dashboard's song and
+band as the value under the cursor would show them (on Back, the saved
+value's). The cursor on Music+clock:
 
 ```
 ◀ Back
 ■ Elapsed  2:34/3:45
   Remaining    -1:11
-  Title only   13:45
+  Music+clock  13:45
   Off
+────────────────────
+▶ Artist name
+Song title
+      13:45:01
 ```
 
-Title only's sample is the clock in its current format, hours and minutes
+Music+clock's sample is the clock in its current format, hours and minutes
 only (`13:45`, `1:45` in 12 h, `Dec 7`), and nothing when the clock is Off.
-In 10px (15 columns):
+The preview's band is the clock as the dashboard shows it (`13:45:01`,
+`1:45:01 PM`, `Dec 7, 2026`; empty when the clock is Off), live, in the bold
+face; Elapsed's and Remaining's are `2:34/3:45` and `-1:11`. The song is a
+fixed `Artist name` and `Song title` beside the dashboard's green play
+triangle, and Off leaves its lines empty. In 10px (15 columns) the options
+are the names alone, and the preview shows the title and the band:
 
 ```
 ◀ Back
-■ Elapsed   2:34
-  Remain   -1:11
-  Title    13:45
+■ Elapsed
+  Remaining
+  Music+clock
   Off
+───────────────
+▶ Song title
+     -1:11
 ```
 
-The top level's value is the option's name, `Elapsed`, `Remaining`, `Title
-only`, `Off`; in 10px `Elapsed`, `Remain`, `Title`, `Off`. `Fn`+`M` cycles
-them and names the new one in the status band: `Music time`, `Music left`,
-`Music title`, `Music off`.
+The top level's value is the option's name, `Elapsed`, `Remaining`,
+`Music+clock`, `Off`; in 10px `Elapsed`, `Remain`, `Clock`, `Off`. `Fn`+`M`
+cycles them and names the new one in the status band: `Music time`, `Music
+left`, `Music+clock`, `Music off`. (Music+clock was `Title only` until
+12-07.)
 
 ### Diagnostics (title: `Diagnostics`)
 

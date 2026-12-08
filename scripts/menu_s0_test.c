@@ -3803,6 +3803,7 @@ static int clock_rows_bad(int cursor, int saved) {
 /* The time moves on, at an RTC second's edge; the page settles, having read
  * the RTC once; the blits since, and their leftmost x. A time set before it
  * (sec 0, or a changed fk_time) is a jump, as a host's set. */
+static int ct_reads = 1;   /* the RTC reads a tick takes: 1, or 0 where nothing shown reads the time (12-07) */
 static int clock_tick(int sec) {
     unsigned t = fk_time.hours * 3600u + fk_time.minutes * 60u + fk_time.seconds + (unsigned)sec;
     if (t >= 86400u) fk_time.day++;   /* the tests' days stay inside a month */
@@ -3814,8 +3815,8 @@ static int clock_tick(int sec) {
     mono_ops        = 0;
     mono_min_x      = 0xFFFFu;
     m_settle();
-    CHECK(fk_time_reads == 1);
-    if (fk_time_reads != 1) printf("  clock_tick: %d reads at %02u:%02u:%02u\n", fk_time_reads, fk_time.hours, fk_time.minutes, fk_time.seconds);
+    CHECK(fk_time_reads == ct_reads);
+    if (fk_time_reads != ct_reads) printf("  clock_tick: %d reads at %02u:%02u:%02u\n", fk_time_reads, fk_time.hours, fk_time.minutes, fk_time.seconds);
     return mono_ops;
 }
 static void test_clock(void) {
@@ -5794,17 +5795,19 @@ static void more_face(uint8_t font, uint8_t face) {
 }
 /* --- 12-07, the Music setting (plans/MUSIC-DISPLAY-PLAN.md) -------------------
  * The top level's row in Bootloader's place; its page: Back and the four, the
- * saved one checked, each with what the clock's band shows in it; a click
- * saves and returns; a hold cancels; Fn+M with the page open moves the check
- * (the latch); Title only's sample follows the clock's format and its time,
- * a jump whose minutes alias included; About's union bytes never show in it;
- * a profile's summary reads the clock alone from a byte with Music's bits. In
- * Small, then Large. */
+ * saved one checked, in Small each with what the clock's band shows in it
+ * (Large: the names alone); a click saves and returns; a hold cancels; Fn+M
+ * with the page open moves the check (the latch); Music+clock's sample
+ * follows the clock's format and its time, a jump whose minutes alias
+ * included; About's union bytes never show in it; the preview under the
+ * options (the value under the cursor's, the band's clock live, a jump whose
+ * seconds alias included); a profile's summary reads the clock alone from a
+ * byte with Music's bits. In Small, then Large. */
 enum { SC_MUSIC = 16 + 11 };
 static int music_rows_bad(int cursor, int saved, const char *title_sample) {
     const bool  w = ts_face != MT_SMALL;
-    const char *names[4]   = {"Elapsed", w ? "Remain" : "Remaining", w ? "Title" : "Title only", "Off"};
-    const char *samples[4] = {w ? "2:34" : "2:34/3:45", "-1:11", title_sample, ""};
+    const char *names[4]   = {"Elapsed", "Remaining", "Music+clock", "Off"};
+    const char *samples[4] = {w ? "" : "2:34/3:45", w ? "" : "-1:11", w ? "" : title_sample, ""};
     int         bad        = row_bad(0, FONT_MONO_TRI_L " Back", cursor == 0 ? MENU_LIT : MENU_LEAVE);
     for (int i = 0; i < 4; i++) {
         char label[24];
@@ -5813,11 +5816,62 @@ static int music_rows_bad(int cursor, int saved, const char *title_sample) {
         if (b) printf("  music_rows_bad: row %d (%s / %s): %d px\n", 1 + i, label, samples[i], b);
         bad += b;
     }
-    return bad + row_bad(5, "", 0);
+    return bad;
+}
+/* A code's glyph in the bold face (the band's, in every face). */
+static const uint8_t *bold_glyph(uint8_t code) {
+    const uint8_t f = ts_face;
+    ts_face = MT_LARGE;
+    const uint8_t *g = ts_glyph(code);
+    ts_face = f;
+    return g;
+}
+/* The preview of value v (rows 5 on), the band's text `band`: a grey rule
+ * on row 5's top pixel row (x 4-123); with a song (every value but Off) the
+ * play icon, the dashboard's green triangle from the row's third pixel row
+ * in cells 0-1 (Small's 10 wide, Large's 12), and from cell 2 the artist
+ * (Small) or the title (Large), Small's title on row 6, in white; on the last
+ * row the band centred in the bold face's 15 cells, white, its glyph rows
+ * 1-14 in Small's 14-row row. Black everywhere else, x 0-124. The test's own
+ * drawing, not menu.c's. */
+static int music_preview_bad(int v, const char *band) {
+    const bool  small = ts_face == MT_SMALL, song = v != PLAYBACK_MUSIC_OFF;
+    const int   cw = small ? 6 : 8, h = small ? 14 : 16, size = small ? 10 : 12, last = small ? 7 : 6;
+    const char *lines[2] = {small ? "Artist name" : "Song title", "Song title"};
+    const int   bn = (int)strlen(band), bat = (15 - bn) / 2;
+    int         bad = 0;
+    for (int row = 5; row <= last; row++) {
+        const uint16_t y = row_y(row);
+        int            rb = 0;
+        for (int r = 0; r < h; r++)
+            for (int x = 0; x <= 124; x++) {
+                uint16_t want = 0;
+                if (row == last) {
+                    int cell = (x - 4) / 8 - bat;
+                    if (x >= 4 && x <= 123 && cell >= 0 && cell < bn && (bold_glyph((uint8_t)band[cell])[r + (small ? 1 : 0)] & (0x80 >> ((x - 4) % 8))))
+                        want = MENU_WHITE;
+                } else if (song && row - 5 < 2) {
+                    const char *t  = lines[row - 5];
+                    const int   at = row == 5 ? 2 : 0, i = x - 4, rr = r - 2;
+                    if (row == 5 && i >= 0 && i < 2 * cw) {
+                        if (i < size && rr >= i / 2 && rr < size - i / 2) want = 0x07E0;
+                    } else if (x >= 4 && x <= 123) {
+                        int cell = (x - 4) / cw - at;
+                        if (cell >= 0 && cell < (int)strlen(t) && (ts_glyph((uint8_t)t[cell])[r] & (0x80 >> ((x - 4) % cw))))
+                            want = MENU_WHITE;
+                    }
+                }
+                if (row == 5 && r == 0 && x >= 4 && x <= 123) want = MENU_GREY;
+                if (fb[y + r][x] != want) rb++;
+            }
+        if (rb) printf("  music_preview_bad: row %d (value %d, band \"%s\"): %d px\n", row, v, band, rb);
+        bad += rb;
+    }
+    return bad;
 }
 static void music_face(uint8_t font, uint8_t face) {
-    static const char *const tops_s[4] = {"Elapsed", "Remaining", "Title only", "Off"};
-    static const char *const tops_l[4] = {"Elapsed", "Remain", "Title", "Off"};
+    static const char *const tops_s[4] = {"Elapsed", "Remaining", "Music+clock", "Off"};
+    static const char *const tops_l[4] = {"Elapsed", "Remain", "Clock", "Off"};
     const char *const       *tops      = face != MT_SMALL ? tops_l : tops_s;
     const int                page      = face != MT_SMALL ? 7 : 8;
     fw_reset();
@@ -5834,10 +5888,12 @@ static void music_face(uint8_t font, uint8_t face) {
     CHECK(sub5_cursor() == T_MUSIC && row_bad(T_MUSIC % page, cells2(FONT_MONO_I_MUSIC "Music", "Elapsed"), MENU_LIT) == 0);
     m_click();
     CHECK(sub5_screen() == SC_MUSIC && sub5_cursor() == 1 && title_bad(FONT_MONO_I_MUSIC "Music") == 0);
-    CHECK(music_rows_bad(1, 0, "13:45") == 0);
+    CHECK(music_rows_bad(1, 0, "13:45") == 0 && music_preview_bad(PLAYBACK_MUSIC_ELAPSED, "2:34/3:45") == 0);
+    ct_reads = face != MT_SMALL ? 0 : 1;   /* Large on Elapsed: no sample, the band fixed, so no time read */
     /* Between the RTC's seconds nothing is read; a second without a new
-     * minute repaints nothing; a minute repaints Title only's sample, in
-     * Small its right half alone (l_first()). */
+     * minute repaints nothing (the cursor on Elapsed: the preview's band
+     * fixed); a minute repaints Small's Music+clock sample, its right half
+     * alone (l_first()), and nothing in Large. */
     fk_time_reads = 0;
     for (int i = 0; i < 200; i++) fw_pass(5);
     CHECK(fk_time_reads == 0);
@@ -5849,7 +5905,7 @@ static void music_face(uint8_t font, uint8_t face) {
     m_tick_settle();
     CHECK(clock_tick(1) == 0 && music_rows_bad(1, 0, "13:45") == 0);
     int n = clock_tick(1);   /* 13:46:00, an ordinary second */
-    CHECK(n > 0 && (face != MT_SMALL || mono_min_x >= 64) && music_rows_bad(1, 0, "13:46") == 0);
+    CHECK((face != MT_SMALL ? n == 0 : n > 0 && mono_min_x >= 64) && music_rows_bad(1, 0, "13:46") == 0);
     /* A set whose minutes alias the last's in 7 bits (13:46 + 128 min): the
      * signature can't see it, so the pass's menu_tick() repaints the row
      * whole (a jump), as the Clock page's examples. */
@@ -5884,14 +5940,64 @@ static void music_face(uint8_t font, uint8_t face) {
     fk_tick++;
     m_tick_settle();
     CHECK(music_rows_bad(1, 0, "15:54") == 0);
-    /* Fn+M with the page open (the key's pair): the check moves, the cursor stays. */
-    fk_music = PLAYBACK_MUSIC_TITLE;
+    /* The preview: the value under the cursor's. Music+clock's band the
+     * clock as its format shows it, every second; Off's without the song;
+     * unset, dashes; a set whose seconds alias in 7 bits (128 s on) repaints
+     * it whole (menu_tick()'s jump); Back's, the saved value's. */
+    ct_reads = 1;
+    m_turn(1);
+    CHECK(sub5_cursor() == 2 && music_preview_bad(PLAYBACK_MUSIC_REMAINING, "-1:11") == 0);
+    m_turn(1);
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_CLOCK, "15:54:00") == 0);
+    n = clock_tick(1);
+    CHECK(n > 0 && music_preview_bad(PLAYBACK_MUSIC_CLOCK, "15:54:01") == 0 && music_rows_bad(3, 0, "15:54") == 0);
+    static const struct { uint8_t clock; const char *s; } bands[] = {
+        {1, "3:54:01 PM"}, {4, "15:54"}, {5, "3:54 PM"}, {3, "Oct 24, 2026"}, {2, ""}, {0, "15:54:01"},
+    };
+    for (size_t k = 0; k < sizeof bands / sizeof bands[0]; k++) {
+        fk_clock = bands[k].clock;
+        m_tick_settle();
+        CHECK(music_preview_bad(PLAYBACK_MUSIC_CLOCK, bands[k].s) == 0);
+    }
+    m_turn(1);
+    CHECK(sub5_cursor() == 4 && music_preview_bad(PLAYBACK_MUSIC_OFF, "15:54:01") == 0);
+    fk_time_ok = false;
+    (void)clock_tick(0);
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "--:--:--") == 0);
+    fk_time_ok = true;
+    fk_tick++;
+    m_tick_settle();
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "15:54:01") == 0);
+    fk_time.minutes = 56;   /* 15:54:01 + 128 s */
+    fk_time.seconds = 9;
+    fk_tick++;
+    m_tick_settle();
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "15:56:09") == 0);
+    m_turn(-4);
+    CHECK(sub5_cursor() == 0 && music_preview_bad(PLAYBACK_MUSIC_ELAPSED, "2:34/3:45") == 0);
+    fk_time.minutes = 54;   /* back, for what follows */
+    fk_time.seconds = 0;
+    fk_tick++;
+    m_tick_settle();
+    m_turn(1);
+    CHECK(sub5_cursor() == 1 && music_rows_bad(1, 0, "15:54") == 0);
+    /* Fn+M with the page open (the key's pair): the check moves, the cursor
+     * stays; on Back, the preview follows the saved value. */
+    fk_music = PLAYBACK_MUSIC_CLOCK;
     m_tick_settle();
     CHECK(sub5_cursor() == 1 && music_rows_bad(1, 2, "15:54") == 0 && fk_music_writes == 0);
+    m_turn(-1);
+    CHECK(sub5_cursor() == 0 && music_preview_bad(PLAYBACK_MUSIC_CLOCK, "15:54:00") == 0);
+    fk_music = PLAYBACK_MUSIC_OFF;
+    m_tick_settle();
+    CHECK(music_preview_bad(PLAYBACK_MUSIC_OFF, "15:54:00") == 0);
+    fk_music = PLAYBACK_MUSIC_CLOCK;
+    m_tick_settle();
+    m_turn(1);
     /* A hold cancels: nothing saved, back on its row. */
     m_turn(1);
     m_hold();
-    CHECK(sub5_screen() == SC_TOP && sub5_cursor() == T_MUSIC && fk_music == PLAYBACK_MUSIC_TITLE && fk_music_writes == 0 &&
+    CHECK(sub5_screen() == SC_TOP && sub5_cursor() == T_MUSIC && fk_music == PLAYBACK_MUSIC_CLOCK && fk_music_writes == 0 &&
           title_bad("Cancelled") == 0);
     m_unflash();
     CHECK(row_bad(T_MUSIC % page, cells2(FONT_MONO_I_MUSIC "Music", tops[2]), MENU_LIT) == 0);

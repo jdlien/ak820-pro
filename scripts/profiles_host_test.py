@@ -415,8 +415,8 @@ m_s, e_s, e_l = mrec(4 | 3 << 3, 2 | ap.BV_SMALL), mrec(4, 2 | ap.BV_SMALL), mre
 dm = ap.decode(m_s)
 check(dm["clock"] == "24h" and dm["music"] == "off" and ap.decode(e_s)["music"] == "elapsed",
       f"decode: the clock and Music apart: {dm}")
-check(ap.decode(mrec(1 | 2 << 3))["clock"] == "12h:ss" and ap.decode(mrec(1 | 2 << 3))["music"] == "title only",
-      "decode: Title only beside 12h:ss")
+check(ap.decode(mrec(1 | 2 << 3))["clock"] == "12h:ss" and ap.decode(mrec(1 | 2 << 3))["music"] == "music+clock",
+      "decode: Music+clock beside 12h:ss")
 check(ap.decode(mrec(0x20))["clock"] == 0x20 and "music" not in ap.decode(mrec(0x20)) and ap.decode(mrec(6))["clock"] == 6,
       "decode: a spare bit or a clock past 5, raw")
 check(ap.rec_without(m_s, ap.CK_MUSIC, ap.PR_CLOCK) == e_s, "rec_without: Music out, the clock kept, the crc again")
