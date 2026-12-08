@@ -183,6 +183,47 @@ The calendar can move at the wake, and `clock_gen` counts each change so the
 display knows when the face it painted is current
 ([display.md](display.md), "At a deep sleep and its wake").
 
+## Off the cable: the wireless clock and the frame trim
+
+Off USB there's no SOF, and the legacy discipline holds the board only to the
+PCF's ±2 s. The host agent sends **type 4 clock frames** instead: "at this
+frame's anchor, true local time was T". They come over Bluetooth's lock-LED
+channel (`plans/LOCK-LED-CHANNEL-PLAN.md`, "The wireless clock") and over the
+2.4G dongle's raw81 (`plans/RADIO-CLOCK-PLAN.md`). Both go through
+`lockchan_clock_commit()` and `rtc_set_time_ms()` with `RTC_SETF_FRAME`, bias
+`0x7FFF`.
+
+**The frame trim** (`rtc_payload.h`) sets the divider from what each frame
+measured since the last accepted set.
+- **Bluetooth (coarse):** frames every 600 s, with latency jitter in tens of
+  ms. It needs a window of 300 s or more and 50 ppm, and takes half a step on
+  a sign change.
+- **The dongle (fine; revision 3, 12-07):** frames every 60 s, with latency
+  within a few ms. A window that a dongle frame both opened and closed trims
+  by `rtc_frame_trim_fine()`:
+  - 45 s or more, and an 8 ms offset floor;
+  - only when two windows in a row agree in sign, and by the smaller rate.
+    That rejects a lone late frame, which reads high in its own window and
+    low in the next;
+  - the record is what the last trim left, and it must clear the floor too;
+  - past 10,000 ppm, agreeing windows are followed at the cap.
+- **Why a minute:** G2's first run, at 10-minute frames, saw the ILRC's rate
+  move up to ~2,300 ppm between windows (warm-up after a wake, the lights,
+  charging), and the error swung -1.6 s to +0.7 s
+  (`history/radio-clock-g2-mac-20261207/`).
+- **Modelled, not yet measured:** under ~40 ms at each frame through a 4
+  ppm/s warm-up, and about 65 ms for a few frames after a sudden 1,000 ppm
+  step.
+
+**The PCF off the cable.** Off USB every accepted set used to write the PCF
+at once (`pcf_sync_may_start()` defers only under SOF). A dongle frame's
+correction under 250 ms now leaves the PCF alone (`pcf_keep()`): not stale,
+not asked for. That holds when a writer's run in the last 10 min had its
+bracket see the PCF's second land within 25 ms of the aimed boundary. The PCF
+keeps its own crystal's time (about 58 ppm) and the correction is the ILRC's,
+so it stays a fit reference for a wake. A write still lands about every 10
+min while frames come.
+
 ## Persistence, and what a reflash costs
 
 **Correcting and saving are separate** (Phase 1b's C2, firmware flash 2,

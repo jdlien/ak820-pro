@@ -179,6 +179,9 @@ void          rtc_persist_task(void) {}
 sysinterval_t sleep_pass_ticks(void) { return 0; }
 bool          sleep_recovering(void) { return false; }
 bool          sn32f2xx_led_committed_dark(void) { return false; }
+/* rgb/rowisr.h's hold around a PCF transaction (the row ISR rewrite, 11-03). */
+uint8_t       sn32f2xx_row_irq_hold(void) { return 0; }
+uint8_t       sn32f2xx_row_irq_release(void) { return 0; }
 usbstate_t    usbGetDriverStateI(USBDriver *u) { (void)u; return USB_ACTIVE; }
 systime_t     chVTGetSystemTimeX(void) { return (systime_t)hw.now; }
 uint32_t      watchdog_record_enter(uint8_t site) { (void)site; return 0; }

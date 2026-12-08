@@ -76,6 +76,9 @@ pub(crate) struct Fake<'c> {
     /// The next this many clock frames (`0x10 0x04`) get no answer, the
     /// script untouched: the radio clock's tests.
     pub(crate) drop_clocks: Cell<u32>,
+    /// The next this many clock frames get a bad-CRC receipt, the script
+    /// untouched: a negative receipt (the board didn't run it).
+    pub(crate) nak_clocks: Cell<u32>,
 }
 
 pub(crate) fn receipt(session: u8, seq: u16, status: u8, reply: Option<&[u8; PAYLOAD]>) -> Vec<u8> {
@@ -102,6 +105,7 @@ impl<'c> Fake<'c> {
             written: RefCell::new(Vec::new()),
             stuck: Cell::new(false),
             drop_clocks: Cell::new(0),
+            nak_clocks: Cell::new(0),
         }
     }
 
@@ -134,6 +138,11 @@ impl Wire for Fake<'_> {
         reply.copy_from_slice(&inner[..PAYLOAD - 6].iter().chain([0u8; 6].iter()).copied().collect::<Vec<_>>());
         if inner[1] == 0x10 && inner[2] == 0x04 && self.drop_clocks.get() > 0 {
             self.drop_clocks.set(self.drop_clocks.get() - 1);
+            return Ok(Sent::Yes);
+        }
+        if inner[1] == 0x10 && inner[2] == 0x04 && self.nak_clocks.get() > 0 {
+            self.nak_clocks.set(self.nak_clocks.get() - 1);
+            self.deliver(20, receipt(s, q, super::ST_BADCRC, None));
             return Ok(Sent::Yes);
         }
         let step = self.script.borrow_mut().pop_front().unwrap_or(Board::Answer { ms: 20 });

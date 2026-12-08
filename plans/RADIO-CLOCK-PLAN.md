@@ -1,4 +1,4 @@
-# The clock over the 2.4G dongle (plan, revision 2, 2026-12-07)
+# The clock over the 2.4G dongle (plan, revision 3, 2026-12-07)
 
 `plans/BACKLOG.md`, "The clock over the 2.4G dongle", for v0.6.0 with the Mac
 app. Today the dongle carries now playing but not the clock: off the cable
@@ -6,6 +6,226 @@ and off Bluetooth the board keeps time from the PCF, ~5 s a day.
 
 Revision 2 takes every finding of codex's review of revision 1
 (`plans/review-codex-radio-clock-2026-12-07.md`, with the dispositions).
+
+## Revision 3: tracking (12-07)
+
+G2's first run failed (`history/radio-clock-g2-mac-20261207/`). Every frame
+was applied and the frame trim ran 4 times, but the ILRC's rate moved up to
+about 2,300 ppm between consecutive 10-minute windows: warm-up after a wake,
+the lights, charging (docs/clock.md's SOF history saw hundreds of ppm on
+5-minute scales after a brighter LED default). A rate learned in one
+10-minute window was stale in the next, and the error swung from -1.6 s to
++0.7 s. Revision 3 makes the dongle's frames frequent enough for the trim to
+track: every 60 s. Warren's review of the idea shaped the guards below, and
+BT stays exactly as it is.
+
+Codex reviewed this revision before the code, then verified the code twice
+(`plans/review-codex-radio-clock-r3-2026-12-07.md`), and every finding is
+taken below.
+
+**R3-1. Fine frames (firmware).** The raw81 path marks its own clock frames
+fine. The host doesn't declare it, and no body flag changes. The pure
+`lockchan_clock_commit_fine()` keeps `fine` in the pending copy, and
+`lockchan_clock_advance()` carries it, so a retry within the 2 s keeps it.
+BT's `lockchan_clock_commit()` passes false, even for lock-LED bytes that
+arrive over the dongle. `lcc_set()` passes `RTC_SETF_FRAME |
+RTC_SETF_FRAME_FINE` (new, 0x04) for a fine frame. A wire-STEPPED frame
+passes 0, as before: it opens coarse, and it always writes the PCF (R3-5). A
+host can't send 0x04: `rtc_ms_payload_valid()` refuses flags above 0x03. The reply's `[30..31]`
+carry the board's frame trims since boot (u16 LE), so the host's log shows
+where acquisition ends.
+
+**R3-2. The window remembers its opening (firmware).** `rtc_ft_t` keeps
+whether a fine frame's accepted set opened it (`fine_open`), and `prev`: what
+the window that closed at that set measured, less any trim that set made.
+- **A fine frame closing a fine-opened window** uses R3-3. Every other close
+  uses today's rules unchanged (300 s, 50 ppm, the half step). So a BT frame
+  landing 60 s after a radio frame or a USB set never trims with BT's jitter
+  (gremlin's BT run: median 38 ms, p10-p90 20-54, max 147), and a radio
+  frame closing a window a BT set opened doesn't either.
+- **What opens the window:**
+  - A USB millisecond set, or a wire-STEPPED frame, opens coarse.
+  - A fine frame's set opens fine, whether it slews or steps. The step
+    publishes its trim before its `clock_gen` move and opens after it.
+  - The internal acquisition after a wake opens nothing.
+- **What drops the window:** a legacy whole-second set, SOF's exit, and now
+  the legacy PCF trim's own divider change (explicitly, not only through the
+  end-to-end period check).
+- **A close that fails continuity leaves an empty record:** a sleep, a wake
+  credit, a calendar move, a period change, or a slew still running.
+- **Refusal, rejection, pending, expiry and replacement** leave the RTC's
+  history alone.
+
+**R3-3. The fine rule (firmware; pure, `rtc_frame_trim_fine()` in
+`rtc_payload.h`).**
+- **The window** is 45 to 3600 s.
+- **The floor is an offset:** |off| ≥ 8 ms. In ppm the floor would shrink
+  with the window. G1's latency (Mac p10-p90 5.0-7.5 ms, gremlin 2.6 ms
+  wide) puts two frames' combined error well under 8 ms.
+- **The trim:** only when this window and `prev` both clear the floor and
+  agree in sign, and then by the smaller of the two rates.
+  - A frame late in a way the host can't see (gremlin's G1 tail: 71.1 ms
+    once, and 18.6, 10.2 and 13.8 ms, with build-to-write under 2.2 ms) reads
+    high in its own window. Its set is off by the delay, so the next window
+    reads low. They disagree and nothing trims. Similar delays in a row
+    cancel.
+  - Every measured window leaves its record, trim or not.
+- **`prev` is what the last trim left, not the rate it corrected** (codex's
+  must-fix 1). With the raw rate kept, a 2,500 ppm step settled by an
+  81-count trim, and one 65 ms late frame after it then agreed with the stale
+  2,500 and added 35 counts. The record is rebased by the period's actual
+  change, so a clamp counts.
+  - **What's left must clear the same 8 ms floor**, over the window that
+    measured it, or it's no evidence (the verify's must-fix 1: -144, then
+    -150, left 6 ms, and a 65 ms late frame then trimmed 3 counts). The check
+    is exact in 64-bit before any rounding to ppm: -95 then -102 leaves 7.99
+    ms, which rounded up past the floor (the second verify).
+- **A fine trim is also the coarse rule's last trim:** it sets the sign BT's
+  half step reads (the verify).
+- **A period outside 28000-40000** (the legacy PCF trim's bounds are wider)
+  is recovered to the clamp at once, with the evidence discarded.
+- **Past `RTC_FT_MAX_PPM` (10,000), one window is a measure, not a trim**
+  (a host's step). Two agreeing windows are a rate, followed at the cap
+  (codex's must-fix 4). A seed far off, such as a fresh flash's 33,600 never
+  tuned on USB, comes into range instead of stepping 2 s a minute forever.
+- **No half-step rule** for fine windows: the agreement replaces it.
+- **The period** is clamped to 28000-40000, as now. One count is about 31 ppm:
+  1.9 ms a minute, but 111 ms an hour, so a long holdover between frames
+  can't be finer than that.
+- **No guarantee under sustained alternating jitter:** that denies agreement,
+  and then nothing trims.
+
+**R3-4. The cadence (agent).** The radio's `ClockSched` runs a `Cadence` of
+60 s (`every`) and 60 s (`min_gap`) in `sent()`, `maybe_sent()`,
+`reacquired()` and `woke()`. BT's default keeps 600 and 300. The owner floor
+(735 s), the 180 s hold and RETRY (30 s, for a definite rejection or
+lateness) are unchanged.
+- **One STEPPED frame per discontinuity** (`Cadence::one_step`). A host
+  clock step, an offset change or the agent's first observation ends at the
+  first STEPPED frame the board confirms, not after BT's 3,900 s quarantine.
+  The dongle's windows are a minute, so the window that STEPPED frame opens
+  is the only one that spans the discontinuity, and the board writes the PCF
+  at each STEPPED frame (R3-5): one write per discontinuity, not an hour of
+  them (codex's second verify).
+  - The confirmation counts only for the keyboard that gave it: the radio's
+    acquisition and the link's session (`ClockSched::set_target`). A USB set
+    doesn't end a dongle's discontinuity: it could be another keyboard's
+    (codex's third and fourth verifies). A swapped dongle's keyboard answers
+    Stale, so its new session marks one frame again.
+  - A negative receipt (a bad CRC, a stale or busy session) leaves the frame
+    due, untainted.
+  - The taint (a late write or an unknown outcome) already lasts one
+    confirmed frame.
+  - BT's windows reach an hour, so it keeps the quarantine. Frames still go only while the
+session is qualified: a sleeping board doesn't answer, so 60 s frames add
+nothing into a sleeping board.
+- **The log:** every applied frame, with the seconds since the last, whether
+  it carried STEPPED, and the board's trim count: G2's trace (codex). A
+  submitted frame with no answer logs its own line too. That's about 7 KB an hour of
+  active use, inside the log's 1 MB rotation.
+- **`WRITE_LATE`** drops from 25 to 10 ms (G1's build-to-write: max 1.7 ms on
+  the Mac, 2.2 on gremlin). It's a diagnostic: it can only mark later frames,
+  never undo the trim a late frame already made.
+
+**R3-5. The clock chip (firmware).** Revision 3's first draft was wrong here
+(codex's must-fix 3). The pcf-unseen deferral holds writes only while SOF
+owns the rate. Off USB every accepted set writes the PCF at once: at 60 s,
+sixty STOP/write/release/verify runs an hour, each with its bracket.
+- **The rule:** a plain dongle frame's correction under 250 ms leaves the PCF
+  as it is (not stale, not asked for) when the PCF's phase was measured
+  within the last 10 min.
+- **A STEPPED frame always writes,** whatever its offset. It follows a
+  discontinuity in the host's clock, and the board may have drifted onto the
+  new time, so a small offset doesn't mean the PCF holds it (codex's second
+  verify). R3-4 makes that one frame per discontinuity.
+- **"Measured"** means a writer's run of the latest generation whose bracket
+  put the PCF's second within 25 ms of the boundary it aimed at, with no
+  correction voiding it. Both ends of the bracket count, the previous read's
+  start and this read's end, not only the midpoint (codex's second verify). A write's STOP-clear read proves no phase, a missed
+  bracket earns nothing, and a legacy whole-second set ends the eligibility,
+  since this board's clone keeps its old subsecond phase through one (the
+  verify's must-fix 2). A run's start ends it too.
+  - Since that write, the PCF has kept its own crystal's time: within 25 ms
+    of the board's at the bracket, plus about 58 ppm, or 35 ms in 10 min.
+  - The correction is the board's ILRC's error, not the PCF's, so the PCF stays
+    a fit reference for a wake and the discipline. Nothing new waits on
+    `pending`, so sleep isn't held off.
+- **The usual path otherwise:** a larger correction, an older write, a PCF
+  already stale, a writer pending or running (its bracket would learn a moved
+  phase), or a STOP recovery. So a write still lands every 10 min or so while
+  frames come.
+- **The host's acceptance** still moves `host_sync_gen` (a wake's recovery
+  yields to it) and restarts the legacy trim's window.
+
+**R3-6. Expected** (`scripts/lockchan_media_test.c`'s simulation, G1's noise,
+gremlin's late frames):
+- **Steady:** about 40 ms at worst at each frame through a 4 ppm/s warm-up
+  either way (40 and 34 ms in the simulation, scoring the offset the board
+  reports; codex's replay of G1's Mac samples
+  through the real setter gave -40 and +39 ms), and a few ms when the rate
+  holds.
+- **A sudden 1,000 ppm step:** up to about 65 ms for up to five frames.
+- **A cold start from 33,600:** settled by the fifth frame.
+- **After a wake:** the PCF's error until the first frame, about 3 s after the
+  first key.
+- **The limits:** 4 ppm/s is what G2's first run implies, not a bound on the
+  ILRC. A rate step costs its size times 60 s until two windows agree. No
+  minute cadence can hold ±20 ms through an unannounced 2,500 ppm change.
+
+**Gates.**
+- **Host tests** (`scripts/lockchan_media_test.c`):
+  - `rtc_frame_trim_fine`: agreement, a lone late frame, a run of delays, the
+    floor, the first window, the record after a trim and its floor, codex's
+    65 ms cases, the cap's coarse path, the clamp and recovery from outside
+    it, and the coarse sign after a fine trim.
+  - `pcf_keep()`, in `scripts/rtc_slew_test` (the real `rtc.c`): every state
+    and boundary (±250 ms, 599/600 s, the wrap), then through the real setter:
+    kept, BT's written, too large, too old, never measured. The two `rtc.c`
+    harnesses had stopped building at the row ISR rewrite (`matrix.h`, the
+    row hold), now stubbed.
+  - Simulated ramps both ways, a step and a cold start.
+  - The window's lifecycle: fine and not at either end, slewing, a sleep, a
+    drop.
+  - `lockchan_clock_commit_fine`: through a retry, replacement both ways, an
+    invalid replacement, and a link loss.
+- **Agent tests:** the cadence (`a_cadence_sets_the_period_and_the_gap`), the
+  radio's minute frames and log, and BT's default unchanged.
+- **The dev image** must fit below the settings store at 0x3F400 with the
+  128 B heap-gap floor (Music revision 4 left 1,516 B).
+- **G2 run 2 on white:** one flash of `clock-tracking` (Music revision 4 plus
+  this). The running agent has had acknowledged USB sets since its first
+  observation, so its frames aren't STEPPED: the log's marks show it. The
+  daemon's USB syncs refresh the board's owner window while the cable is in,
+  so no wait with it in helps. The first frame comes 735 s after the last USB
+  set the daemon may have delivered, which may be up to 300 s before the
+  unplug, and then after the radio's own qualification (the verifies).
+  - **The run:** Always on, the cable out, an hour or more of normal use,
+    including a break of 10 min or more away from the Mac. Then Balanced,
+    through a deep sleep and its wake.
+  - **Scored apart**, from the log (every applied frame, its interval, the
+    STEPPED mark and the board's trim count; a pending or lost reply logs its
+    own line):
+    - acquisition, up to the first full interval after the first trim;
+    - delivery outliers: an offset past 50 ms answered on the next frame by
+      one of the other sign at least half its size, with the trim count
+      unmoved across both (the simulation asserts the period doesn't move).
+      That's a late delivery the host can't see (gremlin's 71 ms reads about
+      -67 then +65), counted apart. The Mac's G1 saw nothing past 11 ms;
+    - steady minute frames;
+    - the first frame after a hold;
+    - the first after a wake;
+    - any rate step.
+  - **Pass:**
+    - steady frames within ±50 ms (the simulation's and codex's replay's
+      worst warm-up is about 40);
+    - the first after a hold or a wake corrected within one frame;
+    - a cable read within 50 ms at a known time near the end of an interval
+      (the agent paused before the cable goes in, `ak820 clock --raw`: the full
+      date and a bounded RTT checked as well as the offset).
+  - **Before and after the run:** the PCF's verified runs, restarts, bracket
+    failures, UART overruns, the stall counters, and the trim count.
+
+## Revision 2
 
 **The shape: Bluetooth's type 4, carried by raw81.** Type 4 says "at the
 frame's anchor, true local time was T". The board already applies it with
