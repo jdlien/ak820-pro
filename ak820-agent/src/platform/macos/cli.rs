@@ -896,7 +896,7 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String
     let set = backup::read(std::path::Path::new(dir))?;
     let imported = backup::provenance(&set.set)? == backup::Provenance::Imported;
     let _lock = board_lock()?;
-    let (location, mut dev, token) = the_keyboard()?;
+    let (location, dev, token) = the_keyboard()?;
     if location != set.set.location && !imported && !any_port {
         return Err(format!(
             "the set was taken at USB location {}, and the keyboard is at {location}: --any-port if it is the same keyboard on another port",
@@ -908,32 +908,38 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String
     // on a fresh handle checked to be the same keyboard), then the profiles
     // and the live settings, then the lighting's own restore only where the
     // live record definitely didn't land.
-    let mut tries = 0;
-    let km = loop {
-        tries += 1;
-        match keymap::restore(&dev, &set.keymap) {
-            Ok(r) => break r,
-            Err(e @ (keymap::KeymapError::Hid(_) | keymap::KeymapError::ReadBack(_))) if tries < 3 => {
-                println!("the keymap's restore: {e}; again in 4 s, on a fresh handle");
-                drop(dev);
-                // Reopened until it opens or the tries run out; a keyboard
-                // that answers as another stops everything.
-                dev = loop {
-                    std::thread::sleep(std::time::Duration::from_secs(4));
-                    match the_keyboard() {
-                        Ok((l, d, t)) if (l.as_str(), t) == (location.as_str(), token) => break d,
-                        Ok((l, _, t)) => return Err(format!("the keyboard changed during the restore: now build 0x{t:08x} at {l}")),
-                        Err(e) if tries < 3 => {
-                            tries += 1;
-                            println!("reopening the keyboard: {e}; again in 4 s");
-                        }
-                        Err(e) => return Err(format!("the keymap: reopening the keyboard: {e}")),
-                    }
-                };
+    // Three attempts in all: each after the first on a fresh handle, opened
+    // after 4 s and checked to be the same keyboard; an attempt whose open
+    // fails is spent.
+    const ATTEMPTS: u32 = 3;
+    let mut handle = Some(dev);
+    let mut last = String::new();
+    let mut km = None;
+    for attempt in 1..=ATTEMPTS {
+        if attempt > 1 {
+            println!("{last}; attempt {attempt} of {ATTEMPTS} in 4 s, on a fresh handle");
+            handle = None;
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            match the_keyboard() {
+                Ok((l, d, t)) if (l.as_str(), t) == (location.as_str(), token) => handle = Some(d),
+                Ok((l, _, t)) => return Err(format!("the keyboard changed during the restore: now build 0x{t:08x} at {l}")),
+                Err(e) => {
+                    last = format!("reopening the keyboard: {e}");
+                    continue;
+                }
             }
+        }
+        let d = handle.as_ref().expect("opened");
+        match keymap::restore(d, &set.keymap) {
+            Ok(r) => {
+                km = Some(r);
+                break;
+            }
+            Err(e @ (keymap::KeymapError::Hid(_) | keymap::KeymapError::ReadBack(_))) => last = format!("the keymap's restore: {e}"),
             Err(e) => return Err(format!("the keymap: {e}")),
         }
-    };
+    }
+    let (Some(km), Some(dev)) = (km, handle) else { return Err(format!("the keymap: {last}, {ATTEMPTS} attempts")) };
     let mut partial = None;
     match km {
         keymap::Restored::All { macro_bytes } => println!("keymap restored and read back ({macro_bytes} macro bytes)"),

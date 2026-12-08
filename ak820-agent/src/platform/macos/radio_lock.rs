@@ -144,13 +144,18 @@ pub fn share_board() -> Share {
             return Share::Untried(format!("{}: {e}", dir.display()));
         }
     }
-    // A writer waiting: no new share.
+    // A writer waiting: no new share. Its share of the reservation is held
+    // until the board's share is taken, so a writer reserving meanwhile
+    // waits for this share rather than missing it.
     let w = board_wait_path();
-    match open_or_create(&w).map(|f| f.try_lock_shared()) {
-        Ok(Ok(())) => {}
-        Ok(Err(TryLockError::WouldBlock)) => return Share::Excluded,
-        Ok(Err(TryLockError::Error(e))) | Err(e) => return Share::Untried(format!("{}: {e}", w.display())),
-    }
+    let _reservation = match open_or_create(&w) {
+        Ok(f) => match f.try_lock_shared() {
+            Ok(()) => f,
+            Err(TryLockError::WouldBlock) => return Share::Excluded,
+            Err(TryLockError::Error(e)) => return Share::Untried(format!("{}: {e}", w.display())),
+        },
+        Err(e) => return Share::Untried(format!("{}: {e}", w.display())),
+    };
     let file = match open_or_create(&p) {
         Ok(f) => f,
         Err(e) => return Share::Untried(format!("{}: {e}", p.display())),
@@ -163,8 +168,11 @@ pub fn share_board() -> Share {
 }
 
 /// `O_NOFOLLOW` (`<sys/fcntl.h>` on Darwin): an open of a symlink fails
-/// (`ELOOP`) instead of following it.
+/// (`ELOOP`) instead of following it. `O_NONBLOCK`: an open of a FIFO put
+/// where a lock file belongs returns at once (and is refused as not
+/// regular) instead of waiting for a writer.
 const O_NOFOLLOW: i32 = 0x0000_0100;
+const O_NONBLOCK: i32 = 0x0000_0004;
 
 fn take(p: PathBuf) -> Result<Option<RadioLock>, String> {
     if let Some(dir) = p.parent() {
@@ -191,7 +199,7 @@ fn shared_dir(dir: &std::path::Path) -> std::io::Result<()> {
         Ok(()) => {
             // Ours, just made: open it without following and set the mode on
             // what was opened, not on the name.
-            let d = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(dir)?;
+            let d = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(dir)?;
             d.set_permissions(std::fs::Permissions::from_mode(0o1777))
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -223,12 +231,12 @@ fn shared_dir(dir: &std::path::Path) -> std::io::Result<()> {
 /// may be anyone's, is used as it is (Astra, P0 5).
 fn open_or_create(p: &std::path::Path) -> std::io::Result<File> {
     for _ in 0..3 {
-        match OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(p) {
+        match OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(p) {
             Ok(f) => return regular(f),
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
             Err(_) => {}
         }
-        match OpenOptions::new().read(true).write(true).create_new(true).mode(0o666).custom_flags(O_NOFOLLOW).open(p) {
+        match OpenOptions::new().read(true).write(true).create_new(true).mode(0o666).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(p) {
             Ok(f) => {
                 // Readable by every user whatever the umask: ours, just made.
                 f.set_permissions(std::fs::Permissions::from_mode(0o666))?;
@@ -238,7 +246,7 @@ fn open_or_create(p: &std::path::Path) -> std::io::Result<File> {
             Err(e) => return Err(e),
         }
     }
-    regular(OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(p)?)
+    regular(OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(p)?)
 }
 
 /// What was opened must be a regular file (not a FIFO, a device, a directory).
@@ -253,6 +261,22 @@ fn regular(f: File) -> std::io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fifo_where_a_lock_belongs_is_refused_without_waiting() {
+        let dir = std::env::temp_dir().join(format!("ak820-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("board.wait");
+        let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+        extern "C" {
+            fn mkfifo(path: *const std::ffi::c_char, mode: u16) -> i32;
+        }
+        assert_eq!(unsafe { mkfifo(c.as_ptr(), 0o644) }, 0);
+        let t = std::time::Instant::now();
+        assert!(open_or_create(&p).is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_share_and_the_exclusive_lock_exclude_each_other() {

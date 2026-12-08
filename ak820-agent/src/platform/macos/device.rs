@@ -361,11 +361,10 @@ pub fn open_board() -> Result<Device, Error> {
                 source: OsError::new(0, "an update, backup or restore holds the keyboard (the board lock)"),
             })
         }
+        // Not USB evidence: the board wasn't looked for, so the daemon's
+        // radio and lock lights aren't held back by a broken lock.
         Share::Untried(why) => {
-            return Err(Error::Open {
-                path: "the keyboard".into(),
-                source: OsError::new(0, format!("the board lock can't be tried, so staying off the keyboard: {why}")),
-            })
+            return Err(Error::Discovery(format!("the board lock can't be tried, so staying off the keyboard: {why}")))
         }
     };
     let all = discovery::list().map_err(Error::Discovery)?;

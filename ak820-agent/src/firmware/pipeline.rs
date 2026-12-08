@@ -141,12 +141,7 @@ fn ended(outcome: Outcome) -> Result<Run, String> {
 /// A stop before the decision: the owner's Cancel, if it stands, is the
 /// record (the reason a note), so the app's choice and the journal agree.
 fn stop(t: &mut Txn, at: &str, why: String) -> Result<Run, String> {
-    if txn::decision(&t.dir)? == Some(Decision::Cancel) {
-        t.journal.notes.push(format!("cancelled; the update would have stopped anyway: {why}"));
-        t.set(Phase::Cancelled)?;
-    } else {
-        t.fail(at, why)?;
-    }
+    txn::stop_before_decision(t, at, why)?;
     ended(Outcome::Stopped(t.journal.phase.clone()))
 }
 
@@ -202,15 +197,31 @@ fn record_of(root: &Path, id: &str, locked: bool) -> Option<Outcome> {
         return None;
     }
     let blocked = |why: String| Some(Outcome::Blocked(vec![(id.into(), why)]));
-    match txn::classify(&dir) {
+    // A live run writes as this reads: two readings that agree, so one
+    // doesn't straddle a publication (the listing before an attempt
+    // directory, the journal after it).
+    let mut state = None;
+    for _ in 0..20 {
+        let a = txn::classify(&dir);
+        let b = txn::classify(&dir);
+        if format!("{a:?}") == format!("{b:?}") {
+            state = Some(b);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let Some(state) = state else { return Some(Outcome::InProgress) };
+    match state {
         Ok(txn::State::Blocked(why)) | Err(why) => blocked(why),
         Ok(txn::State::Unjournaled { marked: true }) => Some(Outcome::Recorded(None)),
-        Ok(txn::State::Unjournaled { marked: false }) if !locked => None,
+        Ok(txn::State::Unjournaled { marked: false }) | Ok(txn::State::StoppedUnrecorded(_)) if !locked => None,
         Ok(txn::State::Unjournaled { marked: false }) => blocked("claimed, no journal".into()),
-        Ok(_) => match txn::read_journal(&dir) {
-            Ok(j) => Some(Outcome::Recorded(Some(j.phase))),
-            Err(why) => blocked(why),
-        },
+        Ok(txn::State::StoppedUnrecorded(_)) => blocked("stopped, its record lost: recovered at the agent's start".into()),
+        // The phase that was judged, never a reread.
+        Ok(txn::State::Finished(p)) => Some(Outcome::Recorded(Some(p))),
+        Ok(txn::State::BeforeDecision(t) | txn::State::AuthorizedNotStarted(t) | txn::State::Open(t)) => {
+            Some(Outcome::Recorded(Some(t.journal.phase)))
+        }
     }
 }
 
@@ -380,6 +391,7 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
             return ended(Outcome::Stopped(Phase::Cancelled));
         }
         Decision::Authorize => {}
+        Decision::Stopped => return Err(format!("{}: stopped, by nobody but this run", t.dir.display())),
     }
     t.set(Phase::Authorized)?;
 

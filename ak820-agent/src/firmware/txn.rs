@@ -193,7 +193,7 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             return match journal_state(&dir)? {
                 JournalState::Read(j) => Ok(Claim::Existing(*j)),
-                JournalState::Missing if dir.join(RECOVERED).exists() => Ok(Claim::Unjournaled),
+                JournalState::Missing if marked(&dir) => Ok(Claim::Unjournaled),
                 JournalState::Missing => Err(format!("request {} is being claimed (no journal yet)", req.id)),
                 JournalState::Unreadable(e) => Err(format!("request {}'s journal is unreadable: {e}", req.id)),
             };
@@ -202,7 +202,7 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
     }
     sync_dir(root)?;
     let expired = req.expires <= now_unix;
-    let mut j = Journal {
+    let j = Journal {
         request: req,
         phase: Phase::Claimed,
         length: None,
@@ -212,11 +212,12 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         attempts: 0,
         notes: Vec::new(),
     };
-    if expired {
-        j.phase = Phase::Failed { at: "claimed".into(), why: "the request expired before the agent took it".into() };
-    }
     write_journal(&dir, &j)?;
-    Ok(Claim::New(Txn { dir, journal: j }))
+    let mut t = Txn { dir, journal: j };
+    if expired {
+        stop_before_decision(&mut t, "claimed", "the request expired before the agent took it")?;
+    }
+    Ok(Claim::New(t))
 }
 
 impl Txn {
@@ -233,8 +234,13 @@ impl Txn {
 /// Who gets to decide between Cancel and the erase.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
+    /// The app's: the owner cancelled.
     Cancel,
+    /// The agent's: the erase.
     Authorize,
+    /// The agent's: it stopped before the decision (a refusal, a failure),
+    /// so the app's Cancel and the agent's stop can't both win.
+    Stopped,
 }
 
 impl Decision {
@@ -242,6 +248,7 @@ impl Decision {
         match self {
             Decision::Cancel => "cancel",
             Decision::Authorize => "authorize",
+            Decision::Stopped => "stopped",
         }
     }
 }
@@ -257,15 +264,59 @@ pub fn decision(dir: &Path) -> Result<Option<Decision>, String> {
         Ok(m) if !m.file_type().is_file() => return Err(format!("{}: not a regular file", p.display())),
         Ok(_) => {}
     }
+    // Seen above, so gone now is no less evidence than unreadable.
     match fs::read_to_string(&p) {
         Ok(s) => match s.as_str() {
             "cancel" => Ok(Some(Decision::Cancel)),
             "authorize" => Ok(Some(Decision::Authorize)),
+            "stopped" => Ok(Some(Decision::Stopped)),
             other => Err(format!("{}: an unreadable decision {other:?}", p.display())),
         },
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io(&p, e)),
     }
+}
+
+/// A stop before the decision, settled against the owner's Cancel: the
+/// agent publishes `stopped` as its decision, so exactly one of the two
+/// wins. `Ok(true)`: Cancel had won, and the record is Cancelled (the reason
+/// a note); `Ok(false)`: the stop won, and the record is Failed.
+pub fn stop_before_decision(t: &mut Txn, at: &str, why: impl Into<String>) -> Result<bool, String> {
+    let why = why.into();
+    match decide(&t.dir, Decision::Stopped)? {
+        Decision::Stopped => {
+            t.fail(at, why)?;
+            Ok(false)
+        }
+        Decision::Cancel => {
+            t.journal.notes.push(format!("cancelled; the update would have stopped anyway: {why}"));
+            t.set(Phase::Cancelled)?;
+            Ok(true)
+        }
+        Decision::Authorize => Err(format!("{}: a stop at {at} after the erase was decided", t.dir.display())),
+    }
+}
+
+/// The journal's phase as a recovery `at`.
+fn phase_name(p: &Phase) -> &'static str {
+    match p {
+        Phase::Claimed => "claimed",
+        Phase::Verified => "verified",
+        Phase::BackedUp => "backed-up",
+        Phase::AwaitingBootloader => "awaiting-bootloader",
+        Phase::Authorized => "authorized",
+        Phase::Flashing => "flashing",
+        Phase::Flashed => "flashed",
+        Phase::Restoring => "restoring",
+        Phase::Done => "done",
+        Phase::Cancelled => "cancelled",
+        Phase::Failed { .. } => "failed",
+        Phase::Held { .. } => "held",
+    }
+}
+
+/// The never-journaled marker, a regular file.
+fn marked(dir: &Path) -> bool {
+    fs::symlink_metadata(dir.join(RECOVERED)).is_ok_and(|m| m.file_type().is_file())
 }
 
 /// Try to make `want` the transaction's decision; returns the one that
@@ -317,8 +368,10 @@ pub fn try_lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
 /// What a transaction directory holds, judged against its evidence.
 #[derive(Debug)]
 pub enum State {
-    /// Finished, and nothing on disk says otherwise.
-    Finished,
+    /// Finished, and nothing on disk says otherwise: its phase.
+    Finished(Phase),
+    /// The agent published `stopped` and died before journaling why.
+    StoppedUnrecorded(Txn),
     /// Claimed and never journaled, nothing else in it: already marked, or
     /// not yet (an agent mid-claim, or one that died there).
     Unjournaled { marked: bool },
@@ -389,17 +442,26 @@ fn judge(dir: &Path) -> Result<State, String> {
     let j = match journal_state(dir)? {
         JournalState::Missing => {
             // A claim writes its journal before anything else, by way of its
-            // temporary file: only those, and the marker, can be beside a
-            // missing journal.
-            let others: Vec<&String> =
-                entries.iter().filter(|n| *n != RECOVERED && *n != "journal.json.tmp").collect();
+            // temporary file: only those, the marker, a decider's own
+            // unpublished file, and a Cancel or a stop (each may come from
+            // the claim's first instant) can be beside a missing journal.
+            let others: Vec<&String> = entries
+                .iter()
+                .filter(|n| *n != RECOVERED && *n != "journal.json.tmp" && *n != "decision" && !n.starts_with(".decision-"))
+                .collect();
             if !others.is_empty() {
                 return Ok(State::Blocked(format!(
                     "no journal, and evidence beside it: {}",
                     others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
                 )));
             }
-            return Ok(State::Unjournaled { marked: dir.join(RECOVERED).exists() });
+            if decision(dir)? == Some(Decision::Authorize) {
+                return Ok(State::Blocked("no journal, and the erase decided".into()));
+            }
+            if entries.iter().any(|n| n == RECOVERED) && !marked(dir) {
+                return Ok(State::Blocked(format!("no journal, and a {RECOVERED} that isn't the marker")));
+            }
+            return Ok(State::Unjournaled { marked: marked(dir) });
         }
         JournalState::Unreadable(why) => return Ok(State::Blocked(why)),
         JournalState::Read(j) => *j,
@@ -418,14 +480,17 @@ fn judge(dir: &Path) -> Result<State, String> {
         Phase::Claimed | Phase::Verified | Phase::BackedUp => {
             if decided == Some(Decision::Authorize) || !none_on_disk || n != 0 {
                 block("the erase decided, or an attempt, before the backup's end")
+            } else if decided == Some(Decision::Stopped) {
+                Ok(State::StoppedUnrecorded(txn(j)))
             } else {
                 Ok(State::BeforeDecision(txn(j)))
             }
         }
-        // The one phase the decision may come in before it's journaled.
+        // The one phase the erase may be decided in before it's journaled.
         Phase::AwaitingBootloader => match (decided, none_on_disk && n == 0) {
             (_, false) => block("an attempt while waiting for update mode"),
             (Some(Decision::Authorize), true) => Ok(State::AuthorizedNotStarted(txn(j))),
+            (Some(Decision::Stopped), true) => Ok(State::StoppedUnrecorded(txn(j))),
             (Some(Decision::Cancel), true) | (None, true) => Ok(State::BeforeDecision(txn(j))),
         },
         Phase::Authorized => {
@@ -446,19 +511,19 @@ fn judge(dir: &Path) -> Result<State, String> {
         }
         Phase::Done => {
             if authorize && n >= 1 && attempts_match(dir, &entries, n, false)? {
-                Ok(State::Finished)
+                Ok(State::Finished(Phase::Done))
             } else {
                 block("done without a flash")
             }
         }
         Phase::Cancelled => {
-            if !authorize && n == 0 && none_on_disk {
-                Ok(State::Finished)
+            if matches!(decided, None | Some(Decision::Cancel)) && n == 0 && none_on_disk {
+                Ok(State::Finished(Phase::Cancelled))
             } else {
                 block("cancelled against the erase decided or an attempt")
             }
         }
-        Phase::Failed { at, .. } => {
+        Phase::Failed { ref at, .. } => {
             let ok = match at.as_str() {
                 // The pipeline's own stops, all before the decision.
                 "claimed" | "verified" | "backed-up" | "awaiting-bootloader" => {
@@ -471,7 +536,7 @@ fn judge(dir: &Path) -> Result<State, String> {
                 _ => false,
             };
             if ok {
-                Ok(State::Finished)
+                Ok(State::Finished(j.phase.clone()))
             } else {
                 block("failed against its evidence")
             }
@@ -520,7 +585,11 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
     let mut found = Recovery::default();
     for (_, dir) in transaction_dirs(root)? {
         match classify(&dir)? {
-            State::Finished | State::Unjournaled { marked: true } => {}
+            State::Finished(_) | State::Unjournaled { marked: true } => {}
+            State::StoppedUnrecorded(mut t) => {
+                let at = phase_name(&t.journal.phase);
+                t.fail(at, "the agent stopped here and its reason was lost")?;
+            }
             State::Unjournaled { marked: false } => {
                 fs::write(dir.join(RECOVERED), "claimed and never journaled; cancelled at the agent's start\n").map_err(|e| io(&dir, e))?;
                 sync_dir(&dir)?;
@@ -547,9 +616,11 @@ pub fn blockers(root: &Path) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for (id, dir) in transaction_dirs(root)? {
         let why = match classify(&dir)? {
-            State::Finished | State::Unjournaled { marked: true } => continue,
+            State::Finished(_) | State::Unjournaled { marked: true } => continue,
             State::Unjournaled { marked: false } => "claimed, no journal yet".to_string(),
-            State::BeforeDecision(t) | State::AuthorizedNotStarted(t) | State::Open(t) => format!("{:?}", t.journal.phase),
+            State::BeforeDecision(t) | State::AuthorizedNotStarted(t) | State::Open(t) | State::StoppedUnrecorded(t) => {
+                format!("{:?}", t.journal.phase)
+            }
             State::Blocked(why) => why,
         };
         out.push((id, why));
@@ -716,6 +787,51 @@ pub mod tests {
         t.set(Phase::Flashing).unwrap();
         let found = recover(&root, &held(&root)).unwrap();
         assert_eq!(found.blocked.len(), 2, "{:?}", found.blocked);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_agents_stop_and_the_owners_cancel_never_both_win() {
+        let root = scratch("stopcancel");
+        // Cancel first: the stop records Cancelled.
+        let Claim::New(mut t) = claim(&root, request("s1"), 1_000).unwrap() else { panic!() };
+        decide(&t.dir, Decision::Cancel).unwrap();
+        assert!(stop_before_decision(&mut t, "verified", "a refusal").unwrap());
+        assert_eq!(read_journal(&t.dir).unwrap().phase, Phase::Cancelled);
+        // The stop first: Failed, and a Cancel after learns the agent stopped.
+        let Claim::New(mut t) = claim(&root, request("s2"), 1_000).unwrap() else { panic!() };
+        assert!(!stop_before_decision(&mut t, "verified", "a refusal").unwrap());
+        assert!(matches!(read_journal(&t.dir).unwrap().phase, Phase::Failed { .. }));
+        assert_eq!(decide(&t.dir, Decision::Cancel).unwrap(), Decision::Stopped);
+        // An expired request is a stop at its claim.
+        let Claim::New(t) = claim(&root, request("s3"), 3_000).unwrap() else { panic!() };
+        assert!(matches!(t.journal.phase, Phase::Failed { .. }));
+        assert_eq!(decision(&t.dir).unwrap(), Some(Decision::Stopped));
+        // A stop published and its record lost: recovery records the failure.
+        let Claim::New(mut t) = claim(&root, request("s4"), 1_000).unwrap() else { panic!() };
+        t.set(Phase::Verified).unwrap();
+        decide(&t.dir, Decision::Stopped).unwrap();
+        let found = recover(&root, &held(&root)).unwrap();
+        assert!(found.blocked.is_empty() && found.open.is_empty(), "{found:?}");
+        assert!(matches!(read_journal(&root.join("s4")).unwrap().phase, Phase::Failed { ref at, .. } if at == "verified"));
+        assert!(blockers(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancel_before_the_first_journal_is_a_bare_claim_and_authorize_there_blocks() {
+        let root = scratch("prejournal");
+        for (id, d) in [("p1", Decision::Cancel), ("p2", Decision::Stopped), ("p3", Decision::Authorize)] {
+            let dir = root.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            decide(&dir, d).unwrap();
+        }
+        // A directory named like the marker isn't the marker.
+        fs::create_dir_all(root.join("p4/recovered")).unwrap();
+        let found = recover(&root, &held(&root)).unwrap();
+        let blocked: Vec<_> = found.blocked.iter().map(|b| b.0.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        assert_eq!(blocked, ["p3", "p4"]);
+        assert!(marked(&root.join("p1")) && marked(&root.join("p2")));
         let _ = fs::remove_dir_all(&root);
     }
 

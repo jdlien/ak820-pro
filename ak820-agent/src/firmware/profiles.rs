@@ -248,7 +248,11 @@ pub fn xfer(wire: &impl Wire, sub: u8, body: &[u8], echo: &[usize]) -> Result<[u
     // asynchronous), so its effect is unknown.
     match wire.write_report(&out, Duration::from_millis(1000)) {
         Ok(crate::hid::exchange::Sent::Yes) => {}
-        Ok(crate::hid::exchange::Sent::TimedOut) => return Err(super::via_rw::timed_out().into()),
+        // On the Mac a timeout comes from the completion, after the
+        // submission: whether it left is unknown there too.
+        Ok(crate::hid::exchange::Sent::TimedOut) => {
+            return Err(ProfilesError::NoReply(format!("HC_PROFILES sub {sub}'s write timed out (it may have gone out)")))
+        }
         Err(e) => return Err(ProfilesError::NoReply(format!("HC_PROFILES sub {sub}'s write: {e} (it may have gone out)"))),
     }
     loop {
