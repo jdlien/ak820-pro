@@ -4,3 +4,4 @@
 # made once by `scripts/release-windows.ps1 -NewUpdateKey`. Until a key is
 # here, no build accepts any update. A rotation adds the new key here in a
 # release that knows both, and from then every manifest is signed by both.
+affb3c88ece555a6312e809ee167c187d770a0e19d86e684aa181a7dec463666
