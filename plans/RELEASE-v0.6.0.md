@@ -21,13 +21,22 @@ for the Windows app.
 
 ## Waiting on
 
-- `warren/windows-app` on main: codex's checks, gremlin's keyboard on the
-  app, and whichever of the plan's pre-release checks JD wants (W1's timing,
-  W2's SmartScreen on a clean machine, the first-run screen, the firmware
-  guard, Force for a stuck holder).
-- **JD's call:** the CLI zip's `INSTALL.txt` still describes `ak820 install`;
-  if the app is how Windows installs, it should say so. It only changes with a
-  tag.
+- `warren/windows-app` on main: codex's fifth check (a merge and release
+  verdict), then JD's go to land it. Done on it (`1096bbc`): gremlin's
+  keyboard on the app since 12:43 12-08 (USB, Bluetooth and the dongle all
+  passed), the in-app update with the agent on (dev.6 to dev.7, the handover
+  under a second), W1 (480 Task Scheduler rounds, none late), W2 (20 update
+  attacks, each refused for its reason), main merged with `78c7576`.
+- **Decided for v0.6.0 (12-08):**
+  - No clean-Windows check: Windows Sandbox stays off; gremlin's tests and
+    the release script's inventory stand instead.
+  - The CLI zip stays. Its `INSTALL.txt` sends most people to AK820 Agent at
+    `https://downloads.jdlien.com/` and says not to use both (`074a66b`, on
+    Warren's branch, so it lands before the tag).
+  - The first-run screen, the firmware warning and Force for a stuck holder
+    follow the release (codex: none blocking).
+- **After the release:** the dongle's first frame at qualification
+  (`78c7576`) checked on black, on the first build with it there.
 
 ## Release day, in order
 
