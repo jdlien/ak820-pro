@@ -1,7 +1,22 @@
 # AK820 Agent for Windows: a signed installer and a window (2026-12-07)
 
-**Built, 12-07 evening (branch `warren/windows-app`), not yet on a
-keyboard.**
+**On gremlin's keyboard since 12:43 12-08; for v0.6.0 (branch
+`warren/windows-app`).** Since the build below, 12-08:
+- **Codex:** five verifies of the code after its review, every finding
+  dispositioned ([`review-codex-windows-app-code-2026-12-07.md`](review-codex-windows-app-code-2026-12-07.md)).
+- **On the keyboard:** the migration (`ak820 uninstall`, then the app's On);
+  USB, Bluetooth and the dongle; the in-app update with the agent on
+  (dev.6 to dev.7, the agent handed over in under a second).
+- **W1:** 480 Task Scheduler rounds, no request landing after a later one.
+  **W2:** SmartScreen quiet for a signed Setup.exe with a browser's mark;
+  all 20 update attacks refused at their intended stage for their intended
+  reason. Both in `history/windows-app-first-install-20261207/`.
+- **JD's decisions:** no clean-Windows check for v0.6.0 (Windows Sandbox
+  stays off); the CLI zip kept, its `INSTALL.txt` pointing to the app; the
+  first-run screen, the firmware warning and Force after the release.
+- **Release day:** `plans/RELEASE-v0.6.0.md`, step 5.
+
+**Built, 12-07 evening.**
 - **The pieces:**
   - the library's lifecycle (`identity.rs`, `clock_lock.rs`, `lifecycle.rs`,
     and the daemon's and CLI's fences);
@@ -26,10 +41,8 @@ keyboard.**
   daemon refuses to take the clock beside a leftover timekeeper task, and
   `ak820 install` removes one after checking it is the Python agent's own
   (this user's, one action, a Python running the script), disabled first.
-- **Next:**
-  1. codex's review;
-  2. gremlin's migration;
-  3. W2, which needs O2 and JD's update key.
+- **Next (12-07; all done 12-08, above):** codex's review; gremlin's
+  migration; W2.
 
 **Status:** revision 6, the baseline for the spikes. Codex reviewed
 revision 1 and verified revisions 2 to 5, every finding taken

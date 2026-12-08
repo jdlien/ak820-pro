@@ -158,10 +158,13 @@ if ($Dev) {
     $TrustedKey = $env:AK820_UPDATE_TEST_KEY
 } else {
     if (-not (Read-EnvRelease)) { throw "no .env.release: a release needs the signing credentials and the update key" }
-    # After the last import of the environment, before any build: a release never carries the
-    # development key, from wherever it came (codex, the code's fourth verify).
-    if ($env:AK820_UPDATE_TEST_KEY) { throw "AK820_UPDATE_TEST_KEY is set after reading .env.release: a release build must not carry it" }
-    if ($env:AK820_UPDATE_FEED) { throw "AK820_UPDATE_FEED is set: a release is built and checked against the real feed only" }
+    # After the last import of the environment, before the app's build: a release never carries
+    # the development key, from wherever it came, not even empty: option_env! is Some("") for an
+    # empty value, which would turn on the probe and the folder feed (codex, the code's fourth and
+    # fifth verifies). Present at all is refused.
+    foreach ($v in "AK820_UPDATE_TEST_KEY", "AK820_UPDATE_FEED") {
+        if (Test-Path "env:$v") { throw "$v is present after reading .env.release (even empty, a release build must not see it)" }
+    }
     if ([string]::IsNullOrEmpty($env:AK820_UPDATE_KEY)) { throw "AK820_UPDATE_KEY isn't in .env.release (scripts\release-windows.ps1 -NewUpdateKey, once)" }
     $pubs = @(& $tool public)
     if ($LASTEXITCODE -ne 0 -or $pubs.Count -eq 0) { throw "AK820_UPDATE_KEY in .env.release doesn't read" }

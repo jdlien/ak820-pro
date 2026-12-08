@@ -730,3 +730,92 @@ Its verdicts: the in-app update **READY** (it ran at 13:34 and passed); a first 
 - **Cleanup limits (best-effort deletes, `keep_proof` outside the block, a transport error's `.partial`): accepted as debt**; none reaches a handoff.
 - **The clean-Windows check: JD's decision, not for v0.6.0** (Windows Sandbox stays off).
 - **The final tagged production build: release day's** (`plans/RELEASE-v0.6.0.md`).
+
+
+## The fifth verify, of 1096bbc, verbatim
+
+Run 12-08 13:58-14:11 (`plans/review-prompt-windows-app-code-verify5.txt`), asked for a merge and release verdict.
+
+**NOT READY for the requested merge-and-first-release approval.** The Python parser fix is sound, and the revised W2 fixtures now exercise their intended checks. Two holds remain: an empty-value hole in the production guard, and incomplete W1/W2 acceptance evidence. JD’s clean-Windows waiver is respected.
+
+I reviewed the repository at `1096bbc`, including the retained W2 results and fixtures. I independently checked their manifest signatures, package hashes, archive members, and `.nuspec` versions. I did not rerun Windows executables or Cargo tests: the command runner was unavailable. All file access stayed inside the repository; nothing was changed.
+
+The fourth-verify holds stand as follows:
+
+| Hold | Disposition | Evidence |
+|---|---|---|
+| Python-task parsing | **Resolved** | Space/tab splitting preserves the no-break space; unsupported quoting returns `None`. The regression and rejection cases are covered in [cli.rs:1027](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:1027) and [cli.rs:1576](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:1576). |
+| Development configuration absent after import | **Partly** | Nonempty values are rejected after the production import, but the checks test truthiness rather than presence. [release-windows.ps1:160](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:160). Details below. |
+| Properly completed W1 | **Partly** | The 480 rounds are useful bounded evidence. The history explicitly acknowledges that Run, Stop, and dispatched starts were not measured; the other fourth-verify omissions remain. [history README:137](C:/Users/jdlien/code/ak820-pro/history/windows-app-first-install-20261207/README.md:137). |
+| Properly completed W2 | **Partly** | The retained results establish **19 refused attacks plus one accepted control**, not 20 refused attacks. The probe covers check/download, and the successful update establishes one normal apply/restart. Neither completes the remaining adversarial apply-path cases. [results.json:1](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/dist/w2/results.json:1), [history README:119](C:/Users/jdlien/code/ak820-pro/history/windows-app-first-install-20261207/README.md:119). |
+| Clean-Windows checks | **Not performed; waived for v0.6.0** | This is no longer a release blocker under JD’s decision. Gremlin’s evidence and the inventory should retain their stated limits. [review dispositions:731](C:/Users/jdlien/code/ak820-pro/plans/review-codex-windows-app-code-2026-12-07.md:731), [history README:83](C:/Users/jdlien/code/ak820-pro/history/windows-app-first-install-20261207/README.md:83). |
+| Final tagged production build | **Not yet; correctly scheduled for release day** | Version alignment, clean tagged checkout, production build, signing, upload, and read-back remain mandatory. Their timing does not itself prevent merging. [release checklist:32](C:/Users/jdlien/code/ak820-pro/plans/RELEASE-v0.6.0.md:32). |
+
+The CLI-zip decision is implemented: [INSTALL.txt:11](C:/Users/jdlien/code/ak820-pro/ak820-agent/INSTALL.txt:11) directs ordinary users to AK820 Agent and explains migration and mutual exclusion.
+
+**The parser handles every form it claims to support.** Leading spaces/tabs, bare paths, quoted paths containing spaces, and following script options are handled consistently. No-break spaces remain part of the argument. Empty input, empty quotes, unmatched opening quotes, quotes inside bare words, quoted words ending in backslashes, and closing quotes followed immediately by more text are rejected. Rejecting *all* backslash-before-quote forms is conservative—even where CRT escaping could parse one—but consistent with the explicitly restricted recognizer. Absolute-path and exact-basename checks remain in [cli.rs:1009](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/cli.rs:1009). I found no new tokenization false positive in that supported subset.
+
+**The production guard has one residual configuration hole.** An imported, present-but-empty value—such as `AK820_UPDATE_TEST_KEY=""` on PowerShell versions that preserve empty environment variables—passes:
+
+```powershell
+if ($env:AK820_UPDATE_TEST_KEY) { throw ... }
+```
+
+However, Rust distinguishes absence from an empty value: `option_env!(...).is_some()` is true for `Some("")`. That enables the development probe and runtime folder-feed override, although it adds no valid development verification key. This is a production-configuration violation, not evidence of a signature bypass. See the importer at [release-windows.ps1:73](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:73), guard at [163](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:163), probe at [main.rs:43](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/main.rs:43), and feed selection at [update.rs:44](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:44).
+
+Reject **presence**, including empty values, or remove both variables unconditionally after the final production import.
+
+The placement otherwise works for the requested invocation:
+
+- The ordinary helper build happens at [release-windows.ps1:133](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:133), after clearing the inherited test key but **before** importing credentials.
+- The production guard follows the last production import and precedes the agent/app tests and builds at [261](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:261). There is no later credential import.
+- `-Dev -Sign` imports credentials separately and deliberately establishes its development key afterward, at [147](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:147).
+- `-NewUpdateKey` builds its helper before these guards; `-Resume` reuses prepared artifacts. Thus “before any build” is inaccurate wording, but neither branch demonstrates contamination of the normal production app build. The helper’s default verification uses committed keys independently of development configuration: [ak820-release-tool.rs:113](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/bin/ak820-release-tool.rs:113).
+
+**The rewritten W2 cases now reach the intended rejection reasons.** The retained fixture bytes agree with the recorded outcomes:
+
+| Cases | Check reached |
+|---|---|
+| `manifest-byte`, `signature-byte` | Signature verification fails. |
+| `signature-missing` | Signature-file fetch fails. |
+| `signature-empty`, `another-key` | No signature by a trusted key verifies. |
+| `index-unlisted`, `index-size`, `index-delta` | Unlisted version, manifest/index disagreement, and prohibited delta respectively. |
+| `another-id`, `another-channel` | Their signatures verify with the control’s key; manifest identity/channel validation rejects them afterward. |
+| `package-byte`, `package-relabel` | Outer package size/hash mismatch. |
+| `older-relabelled` | Outer hash and member inventory match; the older `.nuspec` version rejects it. |
+| `member-added`, `member-renamed`, `member-twice`, `member-mixed` | Member-set mismatch, member-set mismatch, case-insensitive duplicate, and daemon-member hash mismatch respectively. |
+| `exe-unsigned`, `exe-other-signer` | Package and member checks pass; executable trust rejects them. The recorded foreign publisher is Johannes Schindelin. |
+| `control` | Successful check/download/proof retention; no handoff. |
+
+The fixture definitions are at [w2-update-attacks.ps1:163](C:/Users/jdlien/code/ak820-pro/scripts/w2-update-attacks.ps1:163). The ordering is enforced by [update.rs:169](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:169), [manifest.rs:298](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/manifest.rs:298), and [trust.rs:95](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/trust.rs:95). The raw signer signs the supplied bytes without parsing them and is a separate example, not a shipped application entrypoint: [w2_sign_raw.rs:29](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/examples/w2_sign_raw.rs:29).
+
+Two harness claims remain overstated:
+
+- **Not every assertion checks the stage.** `member-twice`, `exe-unsigned`, and `exe-other-signer` use reason fragments without `refused at download:`; the runner accepts any `refused*` outcome containing them. Their **saved outcomes do have the correct stage**, so this does not invalidate this run. [w2-update-attacks.ps1:222](C:/Users/jdlien/code/ak820-pro/scripts/w2-update-attacks.ps1:222), [248](C:/Users/jdlien/code/ak820-pro/scripts/w2-update-attacks.ps1:248).
+- **The trace inventory omits proof temporary files.** It protects the package, `.partial`, final `.json`/`.sig`, and scratch directory, but not `<version>.json.tmp` or `<version>.sig.tmp`. The control can overwrite a pre-existing temporary proof through `keep_proof()`. Add those paths before claiming every trace is protected. [w2-update-attacks.ps1:82](C:/Users/jdlien/code/ak820-pro/scripts/w2-update-attacks.ps1:82), [update.rs:210](C:/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:210).
+
+**W1’s remaining issue is evidence, not a demonstrated late landing.** The statement “settled by the time the caller is gone” at [history README:156](C:/Users/jdlien/code/ak820-pro/history/windows-app-first-install-20261207/README.md:156) exceeds what this experiment establishes:
+
+- `go` still precedes connection/setup for the actual mutation; the warm-up connection is destroyed. [w1_boundary.rs:63](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:63), [task.rs:572](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/task.rs:572).
+- Kill/wait errors remain ignored, and `done Err(...)` counts as finished. [w1_boundary.rs:109](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:109).
+- Observation lasts two seconds; late landings do not cause failure exit; the fixed scratch task is still overwritten and deleted. [w1_boundary.rs:97](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:97), [136](C:/Users/jdlien/code/ak820-pro/ak820-agent/examples/w1_boundary.rs:136).
+
+Recording these caveats does not complete the previously held gate. Production still accepts an abandoned lifecycle mutex immediately: [lifecycle.rs:134](C:/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/windows/lifecycle.rs:134).
+
+Before first publication:
+
+1. **Close the empty-environment-value gap.**
+2. **Complete the non-waived W1 evidence:** targeted outstanding Scheduler requests, Run/Stop/dispatched starts, replacement/rollback failures, interrupted hooks and installation-presence behavior, relevant cross-user/object-security cases, and surviving clock-participant cases. Retired Python-installer scenarios and deferred Force work need not be resurrected.
+3. **Complete the remaining W2/update acceptance:** changed-package rejection at final handoff, feed changes across authentication/apply, proof-deletion behavior, redirects/interrupted downloads, replay offers, and the specified key/certificate cases. Also record weekly-task updating and an Off agent remaining Off. A normal successful update does not establish these negative cases. These remain in [the acceptance gates](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:613) and [W2’s scope](C:/Users/jdlien/code/ak820-pro/plans/WINDOWS-INSTALLER-PLAN.md:629).
+4. **On release day**, complete the version/firmware preparation, clean `v0.6.0` tag checkout, and `pwsh scripts\release-windows.ps1 -FirstRelease -Upload`. Require successful tests, production signing inventory, manifest verification, staged-upload verification, and final read-back. [release-windows.ps1:327](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:327), [441](C:/Users/jdlien/code/ak820-pro/scripts/release-windows.ps1:441).
+
+The accepted package/proof cleanup debt, old-development-daemon rollback limitation, first-run guidance, online firmware warning, Force, and any later clean-Windows exercise can follow the release. They are not the reasons for this **NOT READY** verdict.
+
+## Dispositions of the fifth verify (Warren, 12-08 afternoon)
+
+Its verdict: **NOT READY** for the merge and first publication. Taken:
+
+- **The empty value: taken.** The release refuses `AK820_UPDATE_TEST_KEY` or `AK820_UPDATE_FEED` *present* after the import (`Test-Path env:`), empty included; PowerShell 7 keeps an empty variable, and `option_env!` is `Some("")` for one. The comment no longer says "before any build".
+- **The harness's stage on three cases, and the proof's `.tmp` files: noted** for the harness's next revision; this run's saved outcomes have the right stage.
+- **W1's wording: taken.** The history record's "settled by the time the caller is gone" is bounded evidence, as codex says; its caveats stand beside it.
+- **The rest of W1's and W2's tables: put to JD** (12-08): whether v0.6.0 waits for them, or ships on the evidence recorded with them after.
