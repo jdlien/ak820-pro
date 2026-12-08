@@ -7,6 +7,21 @@ ones are on `main` or were superseded by the daemon.
 Two `###` items are promoted to `##`. "Sleep after the LED cut in every mode" is here because
 "A day of typing after the LED cut" in the backlog replaced it.
 
+**Moved 2026-12-08** (1 item):
+
+## A Music setting: how the dashboard shows a song (2026-12-07) -- DONE, RELEASED in v0.6.0 12-08 (`ak820pro-jdlien` `b4e2960b4f`: `8e10d62e13` with `clock-tracking` merged on top); passed on black (`history/music-black-20261207/`) and on white, in `clock-tracking` `db2499171c` from 23:14 12-07
+
+Elapsed, Remaining, Music+clock or Off, on a Music row in Bootloader's place
+(Bootloader moves into Diagnostics), with `Fn`+`M` to cycle it:
+[`MUSIC-DISPLAY-PLAN.md`](../plans/MUSIC-DISPLAY-PLAN.md) (revision 4; the reviews and
+their dispositions in
+[`review-codex-music-plan-2026-12-07.md`](../plans/review-codex-music-plan-2026-12-07.md)).
+Nothing owed: the same-pass stress passed on white at ~12:20 12-08 (a DJ mix
+over an hour, two-line title, `Fn`+`M` and Caps Lock at the second's edge
+twice around the values, `stall>25` 0 before and after; the plan's status);
+v0.6.0's release notes carry the plan's "Docs" text. `Fn`+`M` is bound on both boards and in the VIA keymap, and
+the 10px icon is approved.
+
 **Moved 2026-11-09** (25 items):
 
 ## The Win/Mac switch loads each side's last profile (2026-10-27) -- BUILT: `bf29a081`, then each side kept as left (`33d6d4ae`, the eighth record; JD: "don't lose your settings") on `gremlin/os-profiles`, on the keyboard on gremlin (GREMLIN-RESULTS §20w, §20x), MERGED 10-27 (`ce3f842d`); its note below "So a change since the load ... is lost" no longer holds

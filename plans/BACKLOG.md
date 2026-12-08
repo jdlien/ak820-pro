@@ -42,19 +42,6 @@ the live settings only (no profile editing), the table-driven window. Then
 Windows on the same table and channel. The 2.4G dongle later would need
 raw81 commands for the record; Bluetooth has no channel for it.
 
-## A Music setting: how the dashboard shows a song (2026-12-07) -- ON THE MAINLINE 12-07 (`45ffe4f400`; `8e10d62e13` with the VIA keymap; `b4e2960b4f` with `clock-tracking` merged on top 12-08), for v0.6.0; passed on black (`history/music-black-20261207/`); on white since 23:14 12-07 in `clock-tracking` `db2499171c`
-
-Elapsed, Remaining, Music+clock or Off, on a Music row in Bootloader's place
-(Bootloader moves into Diagnostics), with `Fn`+`M` to cycle it:
-[`MUSIC-DISPLAY-PLAN.md`](MUSIC-DISPLAY-PLAN.md) (revision 4; the reviews and
-their dispositions in
-[`review-codex-music-plan-2026-12-07.md`](review-codex-music-plan-2026-12-07.md)).
-Nothing owed: the same-pass stress passed on white at ~12:20 12-08 (a DJ mix
-over an hour, two-line title, `Fn`+`M` and Caps Lock at the second's edge
-twice around the values, `stall>25` 0 before and after; the plan's status);
-v0.6.0's release notes are drafted in the plan's "Docs". `Fn`+`M` is bound on both boards and in the VIA keymap, and
-the 10px icon is approved.
-
 ## The deep sleep's wake can release over a failed band clear (2026-12-07) -- noted by codex, from before the Music setting; not fixed
 
 `lcd_clear_rect()` drops a failed window command, `draw_clock()` clears its

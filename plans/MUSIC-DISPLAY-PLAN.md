@@ -1,7 +1,7 @@
 # How the dashboard shows what's playing: a Music setting (plan, revision 4, 2026-12-07)
 
-**Status: on the mainline since 12-07, for v0.6.0** (`ak820pro-jdlien`
-fast-forwarded from `0d8da8b797` to `45ffe4f400`, revision 4, with the
+**Status: released in v0.6.0 on 12-08, from `b4e2960b4f`.** On the mainline
+since 12-07 (`ak820pro-jdlien` fast-forwarded from `0d8da8b797` to `45ffe4f400`, revision 4, with the
 dongle clock's `radio-clock` under it, then to `8e10d62e13`, the VIA keymap
 regenerated with `Fn`+`M`). On 12-08 the dongle clock's tracking fix
 (`clock-tracking`: main's agent sends dongle frames every 60 s, which only
@@ -507,7 +507,7 @@ setting; the shortcut table gains `Fn`+`M` and how to bind it), done;
 `CLAUDE.md`'s "Stock Fn shortcuts" (`Fn`+`M`; Bootloader in Diagnostics;
 Help's two rows), done on JD's word.
 
-**For v0.6.0's release notes**, ready to paste under the firmware's heading:
+**v0.6.0's release notes**, pasted under the firmware's heading at the release:
 
 > - **Music: how the dashboard shows a song.** A new **Music** row in the
 >   menu, in Bootloader's old place (Bootloader moves into Diagnostics),

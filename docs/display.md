@@ -692,9 +692,9 @@ deliberately not used.
 
 ## The Music setting: who draws the song (12-07)
 
-⚠️ **For v0.6.0: on the mainline since 12-07** (`ak820pro-jdlien`
-`8e10d62e13`; since 12-08 `b4e2960b4f`, the merge with the dongle clock's
-`clock-tracking`); on black since 12-07, on white since 23:14 12-07. The
+**Released in v0.6.0 (12-08)**, from `ak820pro-jdlien` `b4e2960b4f` (the
+Music setting's `8e10d62e13` with the dongle clock's `clock-tracking` merged
+on top); on black since 12-07, on white since 23:14 12-07. The
 menu's Music page and `Fn`+`M` (`MUSIC_MODE`) pick how the dashboard shows a
 song ([`plans/MUSIC-DISPLAY-PLAN.md`](../plans/MUSIC-DISPLAY-PLAN.md)):
 
