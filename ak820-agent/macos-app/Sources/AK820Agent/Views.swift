@@ -167,7 +167,8 @@ struct MainView: View {
         HStack(spacing: 12) {
             HeaderIcon().frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
-                Text("AK820 Agent").font(.headline)
+                (Text("AK820 Agent").font(.headline)
+                    + Text(Model.appVersion.map { "  v\($0)" } ?? "").font(.callout).foregroundStyle(.secondary))
                 if model.service == .requiresApproval {
                     Button("Allow in Login Items…") { model.openLoginItems() }
                         .buttonStyle(.link).font(.callout)

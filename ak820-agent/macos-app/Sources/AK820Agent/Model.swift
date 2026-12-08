@@ -51,6 +51,24 @@ final class Model: ObservableObject {
         // An agent registered from where the app used to be can't start after
         // a move (S1): give it a few seconds, then register again from here.
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.repairIfStale() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.restartIfOutdated() }
+    }
+
+    /// This app's version, as the header shows it.
+    static let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+
+    /// An update replaces the bundle under a running agent, and launchd keeps
+    /// the old process: after the update to 0.6.0 the 0.5.0 agent ran on
+    /// (12-08). At launch, an agent whose version isn't this app's is
+    /// restarted once, from the bundle as it is now.
+    private func restartIfOutdated() {
+        refresh()
+        guard service == .enabled, status.fresh,
+              let line = status["version"], let mine = Model.appVersion else { return }
+        let words = line.split(separator: " ")
+        guard words.count > 1, words[0] == "ak820-agent", words[1] != mine else { return }
+        NSLog("AK820 Agent: the running agent is \(words[1]), this app \(mine): restarting it")
+        restartAgent()
     }
 
     func refresh() {

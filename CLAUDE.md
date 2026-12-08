@@ -781,8 +781,9 @@ installs**: the app registers its own job `com.jdlien.ak820pro.app.agent`
 Terminal: a sandboxed agent shell can't read the notarization profile;
 [`docs/releasing.md`](docs/releasing.md)). ⚠️ Pause or restart that job with
 `launchctl kill SIGSTOP|SIGCONT` or `launchctl kickstart -k
-gui/$UID/com.jdlien.ak820pro.app.agent`, and note that a Sparkle update
-doesn't restart a running agent yet. `ak820 install --clock` still installs the
+gui/$UID/com.jdlien.ak820pro.app.agent`. ⚠️ The 0.6.0 app doesn't restart
+its running agent after a Sparkle update (kickstart it by hand); from the
+next release the app restarts an agent whose version isn't its own at launch. `ak820 install --clock` still installs the
 daemon alone from a clone (label `com.jdlien.ak820pro.agent`; binaries in
 `~/Library/Application Support/ak820pro/bin`), refused beside the app's job.
 Both write the status file to `~/Library/Application Support/ak820pro/` and
