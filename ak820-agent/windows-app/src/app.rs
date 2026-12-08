@@ -26,6 +26,9 @@ pub struct Snapshot {
     pub observe_error: Option<String>,
     /// Why On would be refused (only looked for while the agent is off).
     pub findings: Vec<String>,
+    /// Is the running copy this version's agent? `None`: not installed, or
+    /// no copy.
+    pub copy_current: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -44,6 +47,15 @@ pub struct Shared {
     pub busy: Option<&'static str>,
     pub failure: Option<String>,
     pub updates: Updates,
+    /// The window asked to close during a switch or an update: it closes
+    /// when that is done.
+    pub close_pending: bool,
+    /// When the agent was last switched (or the app started): a start that
+    /// hasn't reported 90 s after it wants Repair.
+    pub since: std::time::Instant,
+    /// The agent was checked by its signature alone though earlier versions
+    /// kept their signed manifests.
+    pub proof_note: Option<String>,
 }
 
 static SHARED: OnceLock<Arc<Mutex<Shared>>> = OnceLock::new();
@@ -52,7 +64,15 @@ static HWND_RAW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize
 pub fn shared() -> Arc<Mutex<Shared>> {
     SHARED
         .get_or_init(|| {
-            Arc::new(Mutex::new(Shared { snap: Snapshot::default(), busy: None, failure: None, updates: Updates::Idle }))
+            Arc::new(Mutex::new(Shared {
+                snap: Snapshot::default(),
+                busy: None,
+                failure: None,
+                updates: Updates::Idle,
+                close_pending: false,
+                since: std::time::Instant::now(),
+                proof_note: None,
+            }))
         })
         .clone()
 }
@@ -90,7 +110,11 @@ fn observe() -> Snapshot {
         Some(o) if o.task.is_none() && o.daemons.is_empty() => Roots::get().map(|r| lifecycle::preflight_on(&r)).unwrap_or_default(),
         _ => Vec::new(),
     };
-    Snapshot { status, observed, observe_error, findings }
+    let copy_current = match (&observed, installed_root()) {
+        (Some(o), Ok(true)) if o.copy => Some(!copy_differs()),
+        _ => None,
+    };
+    Snapshot { status, observed, observe_error, findings, copy_current }
 }
 
 /// The observer: every two seconds, then a poke.
@@ -179,7 +203,14 @@ fn verify(staged: &std::path::Path) -> Result<(), String> {
     match update::daemon_matches_proof(staged)? {
         true => Ok(()),
         false => {
-            log::line("no kept manifest for this version (a first install): the agent's signature alone");
+            log::line("no kept manifest for this version: the agent's signature alone");
+            // after an update a proof is expected: say so in the window
+            let others = std::fs::read_dir(update::proof_dir()).map(|d| d.count() > 0).unwrap_or(false);
+            if others {
+                shared().lock().unwrap().proof_note = Some(
+                    "This version's signed manifest wasn't kept, so the agent was checked by its signature alone.".into(),
+                );
+            }
             Ok(())
         }
     }
@@ -190,7 +221,9 @@ pub fn switch(on: bool) {
     {
         let s = shared();
         let mut s = s.lock().unwrap();
-        if s.busy.is_some() {
+        // never beside another switch or an update's download and handoff
+        // (codex, the code's review, 6)
+        if s.busy.is_some() || matches!(s.updates, Updates::Downloading(_)) {
             return;
         }
         s.busy = Some(if on { "Switching on…" } else { "Switching off…" });
@@ -209,6 +242,7 @@ pub fn switch(on: bool) {
         let mut s = s.lock().unwrap();
         s.busy = None;
         s.snap = snap;
+        s.since = std::time::Instant::now();
         if let Err(f) = result {
             log::line(&format!("{}: {f}", if on { "switching on" } else { "switching off" }));
             s.failure = Some(match f {
@@ -253,16 +287,31 @@ pub fn check_updates() {
         .ok();
 }
 
-/// Ask, then download, authenticate and hand off (the app exits).
+/// Ask, then download, authenticate and hand off (the app exits). Never
+/// during a switch (codex, the code's review, 6).
 pub fn offer_install(owner: Option<HWND>) {
-    let offer = match &shared().lock().unwrap().updates {
-        Updates::Available(o) => o.clone(),
-        _ => return,
+    let offer = {
+        let s = shared();
+        let s = s.lock().unwrap();
+        if s.busy.is_some() {
+            return;
+        }
+        match &s.updates {
+            Updates::Available(o) => o.clone(),
+            _ => return,
+        }
     };
     if !crate::dialog::confirm_update(owner, &offer.version, &offer.notes) {
         return;
     }
-    shared().lock().unwrap().updates = Updates::Downloading(0);
+    {
+        let s = shared();
+        let mut s = s.lock().unwrap();
+        if s.busy.is_some() {
+            return;
+        }
+        s.updates = Updates::Downloading(0);
+    }
     poke();
     std::thread::Builder::new()
         .name("update".into())
@@ -283,18 +332,27 @@ pub fn offer_install(owner: Option<HWND>) {
         .ok();
 }
 
+/// A start that hasn't reported this long after the last switch (or the
+/// app's start) wants Repair.
+const START_GRACE: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// The view, from the shared state.
 pub fn view() -> View {
     let s = shared();
     let s = s.lock().unwrap();
     let snap = &s.snap;
     let installed = matches!(installed_root(), Ok(true));
-    let empty = Observed { task: None, daemons: Vec::new(), copy: false };
+    let empty = Observed { task: None, foreign: false, daemons: Vec::new(), copy: false };
     let o = snap.observed.as_ref().unwrap_or(&empty);
     let t = model::texts(&snap.status, o);
     let fresh = snap.status.fresh(o);
     let clean = lifecycle::clean(o);
     let on = o.task.is_some();
+    let busy = s.busy.is_some() || matches!(s.updates, Updates::Downloading(_));
+    // what only the app can see: another version's agent running, or a
+    // start that never reports (codex, 14)
+    let stale_copy = on && snap.copy_current == Some(false);
+    let not_reporting = on && !fresh && s.since.elapsed() > START_GRACE;
     let mut warnings = Vec::new();
     if !installed {
         warnings.push(
@@ -308,27 +366,39 @@ pub fn view() -> View {
     if !on {
         warnings.extend(snap.findings.iter().cloned());
     }
+    if stale_copy {
+        warnings.push("The agent running isn't this version's: Repair puts this version's in place.".into());
+    }
+    if let Some(n) = &s.proof_note {
+        warnings.push(n.clone());
+    }
     if let Some(f) = &s.failure {
         warnings.push(f.clone());
+    }
+    if s.close_pending {
+        warnings.push("Closing when the switch is done.".into());
     }
     let status = match (s.busy, on, clean) {
         (Some(b), _, _) => b.to_string(),
         (None, _, None) if snap.observed.is_some() => "Needs repair".into(),
+        (None, true, _) if fresh && stale_copy => "Running an older agent".into(),
         (None, true, _) if fresh => "Running".into(),
         (None, true, _) => match lifecycle::last_log_line() {
             Some(l) if l.contains("waiting for the clock") => "Waiting for the clock: held by another program".into(),
             Some(l) if l.contains("not starting") => "Not starting (see the log)".into(),
+            _ if not_reporting => "Not running (see the log)".into(),
             _ => "Starting…".into(),
         },
         (None, false, _) => "Off".into(),
     };
-    let toggle_enabled = installed && s.busy.is_none() && snap.observed.is_some() && (on || snap.findings.is_empty());
+    let toggle_enabled = installed && !busy && snap.observed.is_some() && !o.foreign && (on || snap.findings.is_empty());
     let (updates, update_button) = match &s.updates {
         Updates::Idle => (update::own_version().map(|v| format!("Version {v}")).unwrap_or_else(|| "Development build".into()), Some(("Check", Hit::Check))),
         Updates::Unavailable(_) => ("Development build".into(), None),
         Updates::Checking => ("Checking…".into(), None),
         Updates::UpToDate => (update::own_version().map(|v| format!("Up to date ({v})")).unwrap_or_else(|| "Up to date".into()), Some(("Check", Hit::Check))),
-        Updates::Available(o) => (format!("{} is ready", o.version), Some(("Install", Hit::Install))),
+        Updates::Available(o) if s.busy.is_none() => (format!("{} is ready", o.version), Some(("Install", Hit::Install))),
+        Updates::Available(o) => (format!("{} is ready", o.version), None),
         Updates::Downloading(p) => (format!("Downloading… {p}%"), None),
         Updates::Failed(e) => (format!("Couldn't check: {}", e.chars().take(60).collect::<String>()), Some(("Check", Hit::Check))),
     };
@@ -336,7 +406,7 @@ pub fn view() -> View {
         status,
         on,
         toggle_enabled,
-        repair: installed && s.busy.is_none() && snap.observed.is_some() && clean.is_none(),
+        repair: installed && !busy && snap.observed.is_some() && !o.foreign && (clean.is_none() || stale_copy || not_reporting),
         warnings,
         keyboard: t.keyboard,
         now_playing: t.now_playing,
@@ -362,6 +432,38 @@ pub fn on_hit(hwnd: HWND, h: Hit) {
         Hit::OpenLog => crate::dialog::open(&model::log_path().to_string_lossy()),
         Hit::Help => crate::dialog::open("https://github.com/jdlien/ak820-pro#readme"),
     }
+}
+
+/// The window asked to close: at once, unless a switch or an update is
+/// under way, which would leave no agent if cut short (codex, 6); then it
+/// closes when that is done.
+pub fn on_close(hwnd: HWND) {
+    let s = shared();
+    let mut s = s.lock().unwrap();
+    if s.busy.is_some() || matches!(s.updates, Updates::Downloading(_)) {
+        s.close_pending = true;
+        drop(s);
+        poke();
+        return;
+    }
+    drop(s);
+    ui::destroy(hwnd);
+}
+
+/// After a refresh: a pending close whose work is done.
+pub fn close_if_due(hwnd: HWND) {
+    let s = shared();
+    let s = s.lock().unwrap();
+    let due = s.close_pending && s.busy.is_none() && !matches!(s.updates, Updates::Downloading(_));
+    drop(s);
+    if due {
+        ui::destroy(hwnd);
+    }
+}
+
+/// Is a switch under way (the uninstall hook waits for it)?
+pub fn busy() -> bool {
+    shared().lock().unwrap().busy.is_some()
 }
 
 pub fn set_window(hwnd: HWND) {

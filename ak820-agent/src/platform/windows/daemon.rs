@@ -223,10 +223,16 @@ pub fn main() {
                 ),
                 Err(e) => bail(&opts.log, &format!("not starting: the Task Scheduler ({e})"), 2),
             }
-            match task::xml(task::ROOT, &n.app_task) {
-                Ok(Some(xml)) if lifecycle::definition_is_ours(&xml, n, image) => {}
-                Ok(Some(_)) => bail(&opts.log, "not starting: the app's task runs something else; Repair it in the window", 2),
-                Ok(None) => bail(&opts.log, "not starting: the app's task isn't registered (switch the agent on in the window)", 2),
+            let roots = identity::Roots::get().unwrap_or_else(|e| bail(&opts.log, &format!("not starting: {e}"), 2));
+            match lifecycle::check_app_task(n, &roots) {
+                // its own copy must be the task's; a disabled (fenced) task means a
+                // switch is under way: a start already dispatched stands down
+                // (codex, the code's review, Off's contract)
+                Ok(lifecycle::TaskCheck::Ours { enabled: true, .. }) if identity::same_path(image, &lifecycle::copy_path(&roots)) => {}
+                Ok(lifecycle::TaskCheck::Ours { enabled: false, .. }) => bail(&opts.log, "not starting: the app's task is disabled (a switch is under way, or Repair needed)", 2),
+                Ok(lifecycle::TaskCheck::Ours { .. }) => bail(&opts.log, "not starting: this isn't the app's copy of the agent", 2),
+                Ok(lifecycle::TaskCheck::Foreign(_)) => bail(&opts.log, "not starting: the app's task runs something else; Repair it in the window", 2),
+                Ok(lifecycle::TaskCheck::Absent) => bail(&opts.log, "not starting: the app's task isn't registered (switch the agent on in the window)", 2),
                 Err(e) => bail(&opts.log, &format!("not starting: the Task Scheduler ({e})"), 2),
             }
         }
@@ -293,15 +299,16 @@ fn watch_installation(log: std::path::PathBuf, names: lifecycle::Names, image: s
                         if absent() {
                             let l = Log::at(&log);
                             l.line("AK820 Agent is no longer installed (its uninstall entry is gone): removing this agent's tasks and stopping");
-                            if let Ok(Some(xml)) = task::xml(task::ROOT, &names.app_task) {
-                                if lifecycle::definition_is_ours(&xml, &names, &image) {
-                                    if let Err(e) = task::delete(task::ROOT, &names.app_task) {
-                                        l.line(&format!("[warn] removing {}: {e}", names.app_task));
+                            // only what is verified as ours (codex, the code's review, 1)
+                            if let Ok(roots) = identity::Roots::get() {
+                                if let Ok(Some(xml)) = task::xml(task::ROOT, &names.app_task) {
+                                    if lifecycle::definition_is_ours(&xml, &names, &image) {
+                                        if let Err(e) = task::delete(task::ROOT, &names.app_task) {
+                                            l.line(&format!("[warn] removing {}: {e}", names.app_task));
+                                        }
                                     }
                                 }
-                            }
-                            if let Ok(Some(xml)) = task::xml(task::ROOT, &names.update_task) {
-                                if task::user_of(&xml).is_some_and(|u| u.eq_ignore_ascii_case(&names.sid)) {
+                                if let Ok(lifecycle::TaskCheck::Ours { .. }) = lifecycle::check_update_task(&names, &roots) {
                                     if let Err(e) = task::delete(task::ROOT, &names.update_task) {
                                         l.line(&format!("[warn] removing {}: {e}", names.update_task));
                                     }

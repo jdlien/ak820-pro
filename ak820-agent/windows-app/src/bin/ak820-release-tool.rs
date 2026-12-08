@@ -14,10 +14,25 @@ use std::process::ExitCode;
 
 use ak820_agent_app::manifest::{self, Manifest};
 
-fn seed_from_env() -> Result<[u8; 32], String> {
+/// The active signing keys: `AK820_UPDATE_KEY`, one seed or several separated
+/// by commas (a rotation signs every manifest with both; codex, the code's
+/// review, 13).
+fn seeds_from_env() -> Result<Vec<[u8; 32]>, String> {
     let s = std::env::var("AK820_UPDATE_KEY").map_err(|_| "AK820_UPDATE_KEY isn't set (it comes from .env.release)".to_string())?;
-    let b = manifest::unhex(s.trim())?;
-    <[u8; 32]>::try_from(b.as_slice()).map_err(|_| "AK820_UPDATE_KEY isn't 32 bytes of hex".to_string())
+    s.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let b = manifest::unhex(p)?;
+            <[u8; 32]>::try_from(b.as_slice()).map_err(|_| "AK820_UPDATE_KEY isn't 32 bytes of hex".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|v| if v.is_empty() { Err("AK820_UPDATE_KEY is empty".into()) } else { Ok(v) })
+}
+
+/// The production keys, as committed: never a development key (codex, 12).
+fn committed_keys() -> Vec<ed25519_dalek::VerifyingKey> {
+    manifest::trusted_keys(include_str!("../../../packaging/windows/update-keys.txt"))
 }
 
 fn random_seed() -> Result<[u8; 32], String> {
@@ -38,7 +53,9 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         ["public"] => {
-            println!("{}", manifest::public_of(&seed_from_env()?));
+            for seed in seeds_from_env()? {
+                println!("{}", manifest::public_of(&seed));
+            }
             Ok(())
         }
         ["manifest", out, rest @ ..] if !rest.is_empty() => {
@@ -71,9 +88,14 @@ fn run(args: &[String]) -> Result<(), String> {
         ["sign", file, sig] => {
             let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
             Manifest::parse(&bytes)?;
-            let line = manifest::sign_line(&bytes, &seed_from_env()?);
-            std::fs::write(sig, format!("{line}\n")).map_err(|e| format!("{sig}: {e}"))?;
-            println!("{sig}: signed");
+            let seeds = seeds_from_env()?;
+            let lines: Vec<String> = seeds.iter().map(|s| manifest::sign_line(&bytes, s)).collect();
+            // each line verifies by its own key before anything is written
+            for (seed, line) in seeds.iter().zip(&lines) {
+                manifest::verify(&bytes, line, &manifest::trusted_keys(&manifest::public_of(seed)))?;
+            }
+            std::fs::write(sig, lines.join("\n") + "\n").map_err(|e| format!("{sig}: {e}"))?;
+            println!("{sig}: signed by {} key(s)", lines.len());
             Ok(())
         }
         ["verify", file, sig, key @ ..] => {
@@ -81,7 +103,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let sig_text = std::fs::read_to_string(sig).map_err(|e| format!("{sig}: {e}"))?;
             let keys = match key {
                 [k] => manifest::trusted_keys(k),
-                _ => ak820_agent_app::update::keys(),
+                _ => committed_keys(),
             };
             manifest::verify(&bytes, &sig_text, &keys)?;
             Manifest::parse(&bytes)?;

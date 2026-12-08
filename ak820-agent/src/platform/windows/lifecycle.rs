@@ -94,13 +94,15 @@ fn global(name: &str) -> Vec<u16> {
     format!("Global\\{name}").encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+
 // ---------------------------------------------------------------------------
 // The lifecycle mutex
 // ---------------------------------------------------------------------------
 
 /// The user's lifecycle mutex, held for a whole operation by the app, the
-/// CLI's install and uninstall, and the PowerShell installer. Released (and
-/// closed) on drop, on the thread that took it.
+/// CLI's install and uninstall, and the PowerShell installer: this user and
+/// SYSTEM may open it, no one else. Released (and closed) on drop, on the
+/// thread that took it.
 pub struct LifecycleLock(HANDLE);
 
 impl Drop for LifecycleLock {
@@ -115,10 +117,12 @@ impl Drop for LifecycleLock {
 impl LifecycleLock {
     /// Wait up to `wait` for it. A holder that died leaves it abandoned,
     /// which is taken like a free one (the next operation starts from
-    /// observation). Busy past the wait is an error naming that.
+    /// observation). Busy past the wait is an error naming the controllers
+    /// that could hold it.
     pub fn take(names: &Names, wait: Duration) -> Result<LifecycleLock, String> {
         let w = global(&names.lifecycle);
-        let h = match unsafe { CreateMutexW(None, false, PCWSTR(w.as_ptr())) } {
+        let security = identity::UserOnly::new()?;
+        let h = match unsafe { CreateMutexW(Some(&security.sa), false, PCWSTR(w.as_ptr())) } {
             Ok(h) => h,
             Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
                 return Err("busy: another account holds this user's lifecycle lock".into())
@@ -128,11 +132,23 @@ impl LifecycleLock {
         let ms = wait.as_millis().min(u32::MAX as u128 - 1) as u32;
         let r = unsafe { WaitForSingleObject(h, ms) };
         if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
-            Ok(LifecycleLock(h))
-        } else {
-            unsafe { CloseHandle(h).ok() };
-            Err("busy: another AK820 Agent window, installer or command is switching the agent right now".into())
+            return Ok(LifecycleLock(h));
         }
+        unsafe { CloseHandle(h).ok() };
+        let holders = Roots::get()
+            .and_then(|roots| identity::find(&[APP_EXE, CLI_EXE, "powershell.exe", "pwsh.exe"], &roots))
+            .map(|found| {
+                found
+                    .iter()
+                    .filter(|(_, v)| matches!(v, Verdict::Ours(..)))
+                    .map(|(e, _)| format!("{} (pid {})", e.exe, e.pid))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Err(format!(
+            "busy: another AK820 Agent window, installer or command is switching the agent right now{}",
+            if holders.is_empty() { String::new() } else { format!(" ({})", holders.join(", ")) }
+        ))
     }
 }
 
@@ -141,22 +157,15 @@ impl LifecycleLock {
 // ---------------------------------------------------------------------------
 
 /// The managed daemons running: `ak820-agent.exe` processes of ours whose
-/// image is the app's copy (or anywhere under the app's root). Unknown ones
-/// are returned as errors: callers refuse rather than guess.
+/// image is under the app's root. A process of that name that can't be
+/// identified is an error: callers refuse rather than guess (codex, 3).
 pub fn managed_daemons(roots: &Roots) -> Result<Vec<Proc>, String> {
     let mut ours = Vec::new();
     for (e, v) in identity::find(&[DAEMON_EXE], roots)? {
         match v {
             Verdict::Ours(p, image) if identity::is_under(&image, &roots.app) => ours.push(p),
             Verdict::Ours(..) | Verdict::NotOurs => {}
-            Verdict::Unknown(why) => {
-                // Another account's daemon can't be opened; it isn't ours to
-                // stop, and the preflight's mutex check reports it. Only a
-                // process of ours we can't identify blocks.
-                if !why.contains("access denied") {
-                    return Err(format!("could not identify {} (pid {}): {why}", e.exe, e.pid));
-                }
-            }
+            Verdict::Unknown(why) => return Err(format!("could not identify {} (pid {}): {why}", e.exe, e.pid)),
         }
     }
     Ok(ours)
@@ -198,18 +207,69 @@ pub fn update_task_xml(names: &Names, app_exe: &Path) -> String {
     )
 }
 
-/// Is a registered definition this user's, running exactly `copy`?
-pub fn definition_is_ours(xml: &str, names: &Names, copy: &Path) -> bool {
+fn same_place(a: &Path, b: &Path) -> bool {
+    match (identity::final_path(a), identity::final_path(b)) {
+        (Ok(x), Ok(y)) => identity::same_path(&x, &y),
+        _ => identity::same_path(a, b),
+    }
+}
+
+/// A registered definition, judged: this user's principal, exactly one
+/// action, that action's program and arguments as expected (codex, 1: a
+/// name with the SID in it proves neither).
+pub fn definition_is(xml: &str, names: &Names, program: &dyn Fn(&Path) -> bool, args: &str) -> bool {
     let user_ok = task::user_of(xml).is_some_and(|u| u.eq_ignore_ascii_case(&names.sid));
-    let cmd_ok = task::command_of(xml).is_some_and(|c| {
-        let c = PathBuf::from(c);
-        identity::final_path(&c)
-            .ok()
-            .zip(identity::final_path(copy).ok())
-            .map(|(a, b)| identity::same_path(&a, &b))
-            .unwrap_or_else(|| identity::same_path(&c, copy))
-    });
-    user_ok && cmd_ok
+    let one_action = xml.matches("<Exec>").count() == 1 && !xml.contains("<ComHandler>") && !xml.contains("<SendEmail>") && !xml.contains("<ShowMessage>");
+    let cmd_ok = task::command_of(xml).is_some_and(|c| program(Path::new(&c)));
+    let args_ok = task::arguments_of(xml).unwrap_or_default().trim() == args;
+    user_ok && one_action && cmd_ok && args_ok
+}
+
+/// Is a registered definition the app task as this user's, running `copy`?
+pub fn definition_is_ours(xml: &str, names: &Names, copy: &Path) -> bool {
+    definition_is(xml, names, &|c| same_place(c, copy), DAEMON_ARGS)
+}
+
+/// What a task's name holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskCheck {
+    Absent,
+    /// Ours, with its definition and whether it's enabled.
+    Ours { xml: String, enabled: bool },
+    /// Something else under our name: never touched.
+    Foreign(String),
+}
+
+/// The app task, checked.
+pub fn check_app_task(names: &Names, roots: &Roots) -> Result<TaskCheck, String> {
+    let copy = copy_path(roots);
+    match task::xml(task::ROOT, &names.app_task)? {
+        None => Ok(TaskCheck::Absent),
+        Some(xml) if definition_is_ours(&xml, names, &copy) => {
+            let enabled = task::enabled(task::ROOT, &names.app_task)?.unwrap_or(false);
+            Ok(TaskCheck::Ours { xml, enabled })
+        }
+        Some(_) => Ok(TaskCheck::Foreign(format!(
+            "the task \\{} runs something other than AK820 Agent's own copy; it is left alone (remove it in Task Scheduler)",
+            names.app_task
+        ))),
+    }
+}
+
+/// The update task, checked: this user's, `--update-check` of an
+/// `AK820 Agent.exe` under Velopack's root.
+pub fn check_update_task(names: &Names, roots: &Roots) -> Result<TaskCheck, String> {
+    let ours = |c: &Path| {
+        identity::is_under(c, &roots.velopack) && c.file_name().is_some_and(|n| n.eq_ignore_ascii_case(APP_EXE))
+    };
+    match task::xml(task::ROOT, &names.update_task)? {
+        None => Ok(TaskCheck::Absent),
+        Some(xml) if definition_is(&xml, names, &ours, "--update-check") => Ok(TaskCheck::Ours { xml, enabled: true }),
+        Some(_) => Ok(TaskCheck::Foreign(format!(
+            "the task \\{} runs something other than AK820 Agent's update check; it is left alone",
+            names.update_task
+        ))),
+    }
 }
 
 /// What the window shows about the agent, observed.
@@ -217,6 +277,8 @@ pub fn definition_is_ours(xml: &str, names: &Names, copy: &Path) -> bool {
 pub struct Observed {
     /// The app task: `None` not registered, else enabled or not.
     pub task: Option<bool>,
+    /// A task under our name that isn't ours.
+    pub foreign: bool,
     /// Running managed daemons (pids).
     pub daemons: Vec<u32>,
     /// The copy exists.
@@ -224,16 +286,27 @@ pub struct Observed {
 }
 
 pub fn observe(roots: &Roots, names: &Names) -> Result<Observed, String> {
+    let check = check_app_task(names, roots)?;
     Ok(Observed {
-        task: task::enabled(task::ROOT, &names.app_task)?,
+        task: match &check {
+            TaskCheck::Ours { enabled, .. } => Some(*enabled),
+            TaskCheck::Foreign(_) => Some(false),
+            TaskCheck::Absent => None,
+        },
+        foreign: matches!(check, TaskCheck::Foreign(_)),
         daemons: managed_daemons(roots)?.iter().map(|p| p.pid).collect(),
         copy: copy_path(roots).is_file(),
     })
 }
 
-/// The two clean states: on (registered, enabled, the copy there) and off
-/// (nothing registered, nothing running). Anything else wants Repair.
+/// The two clean states: on (ours, enabled, the copy there) and off
+/// (nothing registered, nothing running). Anything else wants Repair. (The
+/// app adds what only it can see: a copy of another version, a start that
+/// never reports.)
 pub fn clean(o: &Observed) -> Option<bool> {
+    if o.foreign {
+        return None;
+    }
     match (o.task, o.daemons.is_empty(), o.copy) {
         (Some(true), _, true) => Some(true),
         (None, true, _) => Some(false),
@@ -301,7 +374,7 @@ pub fn preflight_on(roots: &Roots) -> Vec<String> {
         Err(e) => found.push(e),
     }
     match clock_lock::held() {
-        Ok(true) if !ours => found.push("Another program holds the keyboard's clock.".into()),
+        Ok(true) if !ours && !agent_held => found.push("Another program holds the keyboard's clock.".into()),
         Ok(_) => {}
         Err(e) => found.push(e),
     }
@@ -316,45 +389,53 @@ pub fn preflight_on(roots: &Roots) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// Ask, then end: its generation's stop event (it puts the lock lights back
-/// and exits), then the task's stop, then its verified handle. Confirmed by
-/// the handle it was verified through.
+/// and exits), then the task's stop (only for our own task), then its
+/// verified handle. Confirmed by the handles it was verified through, and
+/// then by a fresh look (a start already on its way when the task was
+/// fenced shows up there).
 pub fn stop_managed(roots: &Roots, names: &Names, say: &dyn Fn(&str)) -> Result<(), String> {
-    let daemons = managed_daemons(roots)?;
-    if daemons.is_empty() {
-        return Ok(());
-    }
-    for d in &daemons {
-        let w = global(&names.stop_event(d.pid));
-        if let Ok(h) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(w.as_ptr())) } {
-            unsafe {
-                SetEvent(h).ok();
-                CloseHandle(h).ok();
+    for _round in 0..3 {
+        let daemons = managed_daemons(roots)?;
+        if daemons.is_empty() {
+            return Ok(());
+        }
+        for d in &daemons {
+            let w = global(&names.stop_event(d.pid));
+            if let Ok(h) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(w.as_ptr())) } {
+                unsafe {
+                    SetEvent(h).ok();
+                    CloseHandle(h).ok();
+                }
             }
         }
-    }
-    let all_gone = |t: Duration| {
-        let until = Instant::now() + t;
-        daemons.iter().all(|d| d.wait(until.saturating_duration_since(Instant::now())))
-    };
-    if all_gone(Duration::from_secs(6)) {
-        say("the agent stopped");
-        return Ok(());
-    }
-    let _ = task::stop(task::ROOT, &names.app_task);
-    if all_gone(Duration::from_secs(3)) {
-        say("the agent stopped (its task was ended)");
-        return Ok(());
-    }
-    for d in &daemons {
-        if !d.exited() {
+        let all_gone = |t: Duration| {
+            let until = Instant::now() + t;
+            daemons.iter().all(|d| d.wait(until.saturating_duration_since(Instant::now())))
+        };
+        if all_gone(Duration::from_secs(6)) {
+            say("the agent stopped");
+            continue;
+        }
+        if matches!(check_app_task(names, roots)?, TaskCheck::Ours { .. }) {
+            let _ = task::stop(task::ROOT, &names.app_task);
+            if all_gone(Duration::from_secs(3)) {
+                say("the agent stopped (its task was ended)");
+                continue;
+            }
+        }
+        for d in &daemons {
             d.terminate()?;
         }
-    }
-    if all_gone(Duration::from_secs(3)) {
+        if !all_gone(Duration::from_secs(3)) {
+            return Err("the agent did not exit after being asked, stopped and ended".into());
+        }
         say("the agent was ended");
-        return Ok(());
     }
-    Err("the agent did not exit after being asked, stopped and ended".into())
+    if managed_daemons(roots)?.is_empty() {
+        Ok(())
+    } else {
+        Err("an agent kept starting again while being stopped".into())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -366,9 +447,11 @@ pub fn stop_managed(roots: &Roots, names: &Names, say: &dyn Fn(&str)) -> Result<
 pub enum Failure {
     /// Refused before anything changed, with the reasons.
     Refused(Vec<String>),
-    /// Failed, and what was there before is back.
+    /// Failed, and what was there before is back: proven (its task as it
+    /// was, and a running agent running again and reporting).
     Restored(String),
-    /// Failed, and putting things back failed too: the task is left disabled.
+    /// Failed, and what was there before isn't proven back: the task is
+    /// left disabled where it is ours.
     RepairNeeded(String),
 }
 
@@ -382,12 +465,25 @@ impl std::fmt::Display for Failure {
     }
 }
 
-/// The status file's `started` and `pid`, and how old it is.
+/// The status file's `started`, `pid` and age.
 fn status_now(path: &Path) -> Option<(String, Option<u32>, Duration)> {
     let pairs = crate::status::read(path)?;
     let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
     let age = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
     Some((get("started")?, get("pid").and_then(|p| p.parse().ok()), age))
+}
+
+fn status_path() -> PathBuf {
+    super::default_dir().join("ak820-agent.status")
+}
+
+/// What was there before an operation changed anything: what a restore
+/// must prove back.
+struct Before {
+    xml: Option<String>,
+    enabled: bool,
+    running: bool,
+    had_copy: bool,
 }
 
 /// Switch the agent on, or repair it: install the daemon's copy from
@@ -410,9 +506,21 @@ pub fn switch_on(
     if !found.is_empty() {
         return Err(Failure::Refused(found));
     }
+    let (before_xml, before_enabled) = match check_app_task(&names, &roots).map_err(refuse)? {
+        TaskCheck::Foreign(why) => return Err(refuse(why)),
+        TaskCheck::Ours { xml, enabled } => (Some(xml), enabled),
+        TaskCheck::Absent => (None, false),
+    };
+    let running = !managed_daemons(&roots).map_err(refuse)?.is_empty();
+    if running && before_xml.is_none() {
+        return Err(refuse(
+            "an AK820 agent is running without its task; switch it off first (nothing can put it back as it was)".into(),
+        ));
+    }
 
     // 1. Stage and verify the copy: nothing running has been touched yet.
     std::fs::create_dir_all(&roots.app).map_err(|e| refuse(format!("{}: {e}", roots.app.display())))?;
+    Roots::check(&roots.app).map_err(refuse)?;
     let copy = copy_path(&roots);
     let staged = sibling(&roots, ".new");
     let old = sibling(&roots, ".old");
@@ -423,50 +531,29 @@ pub fn switch_on(
         return Err(refuse(format!("the agent's executable failed its check: {e}")));
     }
     say("the new agent copied and checked");
+    let before = Before { xml: before_xml, enabled: before_enabled, running, had_copy: copy.is_file() };
+    let started_at = identity::now_filetime();
 
-    // 2. Fence.
-    let before_xml = task::xml(task::ROOT, &names.app_task).map_err(refuse)?;
-    let before_enabled = task::enabled(task::ROOT, &names.app_task).map_err(refuse)?.unwrap_or(false);
-    let was_running = !managed_daemons(&roots).map_err(refuse)?.is_empty();
-    if before_xml.is_some() {
-        task::set_enabled(task::ROOT, &names.app_task, false).map_err(refuse)?;
-    }
-    let unfence = || {
-        if before_xml.is_some() && before_enabled {
-            let _ = task::set_enabled(task::ROOT, &names.app_task, true);
-        }
-    };
-
-    // 3. Stop ours.
-    if let Err(e) = stop_managed(&roots, &names, say) {
-        unfence();
-        let _ = std::fs::remove_file(&staged);
-        return Err(Failure::Refused(vec![e]));
-    }
-
-    // 4. Keep the old.
-    let had_copy = copy.is_file();
-    if had_copy {
-        let _ = std::fs::remove_file(&old);
-        if let Err(e) = std::fs::rename(&copy, &old) {
-            unfence();
-            let _ = std::fs::remove_file(&staged);
-            if was_running {
-                let _ = task::start(task::ROOT, &names.app_task);
-            }
-            return Err(Failure::Restored(format!("keeping the old agent: {e}")));
-        }
-    }
-
-    // 5 and 6. Replace, start, prove.
-    let status_path = super::default_dir().join("ak820-agent.status");
-    let before = status_now(&status_path).map(|(s, _, _)| s);
+    // 2-6, any failure restored and proven, or Repair needed.
     let attempt = (|| -> Result<u32, String> {
+        // 2. Fence.
+        if before.xml.is_some() {
+            task::set_enabled(task::ROOT, &names.app_task, false)?;
+        }
+        // 3. Stop ours.
+        stop_managed(&roots, &names, say)?;
+        // 4. Keep the old.
+        if before.had_copy {
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(&copy, &old).map_err(|e| format!("keeping the old agent: {e}"))?;
+        }
+        // 5. Replace.
         std::fs::rename(&staged, &copy).map_err(|e| format!("putting the new agent in place: {e}"))?;
         task::register_in(task::ROOT, &names.app_task, &app_task_xml(&names, &copy))?;
         say("registered the agent's task");
+        // 6. Start and prove.
         task::start(task::ROOT, &names.app_task)?;
-        prove(&roots, &copy, &status_path, before.as_deref(), Duration::from_secs(20))
+        prove(&roots, &names, &copy, started_at, Duration::from_secs(20))
     })();
 
     match attempt {
@@ -476,22 +563,30 @@ pub fn switch_on(
             Ok(pid)
         }
         Err(why) => {
-            say(&format!("switching on failed: {why}; putting the old agent back"));
-            Err(roll_back(&roots, &names, &copy, &old, had_copy, before_xml.as_deref(), before_enabled, was_running, why, say))
+            let _ = std::fs::remove_file(&staged);
+            say(&format!("switching on failed: {why}; putting back what was there"));
+            Err(restore(&roots, &names, &copy, &old, &before, why, say))
         }
     }
 }
 
-/// Wait for a fresh status from a process of ours running `copy`.
-fn prove(roots: &Roots, copy: &Path, status: &Path, before: Option<&str>, within: Duration) -> Result<u32, String> {
+/// Wait for the new generation: a process of ours running `copy`, started
+/// after `since`, named by a status file written since, with the task still
+/// ours and enabled.
+fn prove(roots: &Roots, names: &Names, copy: &Path, since: u64, within: Duration) -> Result<u32, String> {
     let until = Instant::now() + within;
     let copy_final = identity::final_path(copy)?;
+    let status = status_path();
     loop {
-        if let Some((started, Some(pid), age)) = status_now(status) {
-            if Some(started.as_str()) != before && age < Duration::from_secs(60) {
+        if let Some((_, Some(pid), age)) = status_now(&status) {
+            if age < within + Duration::from_secs(5) {
                 if let Verdict::Ours(p, image) = identity::classify(pid, roots) {
-                    if identity::same_path(&image, &copy_final) && !p.exited() {
-                        return Ok(pid);
+                    let new_generation = p.created().is_some_and(|c| c >= since);
+                    if identity::same_path(&image, &copy_final) && new_generation && !p.exited() {
+                        match check_app_task(names, roots)? {
+                            TaskCheck::Ours { enabled: true, .. } => return Ok(pid),
+                            _ => return Err("the agent's task changed while it started".into()),
+                        }
                     }
                 }
             }
@@ -506,68 +601,92 @@ fn prove(roots: &Roots, copy: &Path, status: &Path, before: Option<&str>, within
 
 /// The daemon's log's last line: why a daemon that started didn't run.
 pub fn last_log_line() -> Option<String> {
-    let text = std::fs::read_to_string(super::default_dir().join("ak820-agent.log")).ok()?;
-    text.lines().last().map(str::to_string)
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(super::default_dir().join("ak820-agent.log")).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut tail = Vec::new();
+    f.read_to_end(&mut tail).ok()?;
+    String::from_utf8_lossy(&tail).lines().last().map(str::to_string)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn roll_back(
-    roots: &Roots,
-    names: &Names,
-    copy: &Path,
-    old: &Path,
-    had_copy: bool,
-    before_xml: Option<&str>,
-    before_enabled: bool,
-    was_running: bool,
-    why: String,
-    say: &dyn Fn(&str),
-) -> Failure {
+/// Put back what was there before a failed On, and prove it; anything less
+/// is Repair needed (codex, 7).
+fn restore(roots: &Roots, names: &Names, copy: &Path, old: &Path, before: &Before, why: String, say: &dyn Fn(&str)) -> Failure {
+    let since = identity::now_filetime();
     let result = (|| -> Result<(), String> {
-        if task::xml(task::ROOT, &names.app_task)?.is_some() {
-            task::set_enabled(task::ROOT, &names.app_task, false)?;
+        match check_app_task(names, roots)? {
+            TaskCheck::Ours { .. } => task::set_enabled(task::ROOT, &names.app_task, false)?,
+            TaskCheck::Foreign(w) => return Err(w),
+            TaskCheck::Absent => {}
         }
         stop_managed(roots, names, say)?;
-        if had_copy {
+        if before.had_copy && old.is_file() {
             let _ = std::fs::remove_file(copy);
             std::fs::rename(old, copy).map_err(|e| format!("putting the old agent back: {e}"))?;
-        } else {
+        } else if !before.had_copy {
             let _ = std::fs::remove_file(copy);
         }
-        match before_xml {
+        match &before.xml {
             Some(xml) => {
                 task::register_in(task::ROOT, &names.app_task, xml)?;
-                if !before_enabled {
-                    task::set_enabled(task::ROOT, &names.app_task, false)?;
-                }
+                task::set_enabled(task::ROOT, &names.app_task, before.enabled)?;
             }
             None => task::delete(task::ROOT, &names.app_task)?,
         }
-        if was_running && before_xml.is_some() {
+        // the registration as it was
+        match (check_app_task(names, roots)?, &before.xml) {
+            (TaskCheck::Ours { enabled, .. }, Some(_)) if enabled == before.enabled => {}
+            (TaskCheck::Absent, None) => {}
+            _ => return Err("the agent's task isn't as it was".into()),
+        }
+        if before.running {
             task::start(task::ROOT, &names.app_task)?;
+            prove(roots, names, copy, since, Duration::from_secs(20)).map_err(|e| format!("the old agent: {e}"))?;
+        } else if !managed_daemons(roots)?.is_empty() {
+            return Err("an agent is running that wasn't before".into());
         }
         Ok(())
     })();
     match result {
         Ok(()) => Failure::Restored(why),
         Err(e) => {
-            let _ = task::set_enabled(task::ROOT, &names.app_task, false);
-            Failure::RepairNeeded(format!("{why}; then {e}"))
+            if matches!(check_app_task(names, roots), Ok(TaskCheck::Ours { .. })) {
+                let _ = task::set_enabled(task::ROOT, &names.app_task, false);
+            }
+            Failure::RepairNeeded(format!("{why}; then putting it back: {e}"))
         }
     }
 }
 
-/// Switch the agent off: fence, stop, delete the app task. The copy stays.
+/// Switch the agent off: fence, stop, delete the app task, and check that
+/// nothing of it runs or is registered. The copy stays.
 pub fn switch_off(say: &dyn Fn(&str)) -> Result<(), Failure> {
     let refuse = |why: String| Failure::Refused(vec![why]);
     let roots = Roots::get().map_err(refuse)?;
     let names = Names::get().map_err(refuse)?;
     let _lock = LifecycleLock::take(&names, Duration::from_secs(2)).map_err(refuse)?;
-    if task::xml(task::ROOT, &names.app_task).map_err(refuse)?.is_some() {
+    let ours = match check_app_task(&names, &roots).map_err(refuse)? {
+        TaskCheck::Foreign(why) => return Err(refuse(why)),
+        TaskCheck::Ours { .. } => true,
+        TaskCheck::Absent => false,
+    };
+    // refuse on an agent that can't be identified before changing anything
+    managed_daemons(&roots).map_err(refuse)?;
+    let repair = |why: String| Failure::RepairNeeded(why);
+    if ours {
         task::set_enabled(task::ROOT, &names.app_task, false).map_err(refuse)?;
     }
-    stop_managed(&roots, &names, say).map_err(|e| Failure::RepairNeeded(format!("stopping the agent: {e}")))?;
-    task::delete(task::ROOT, &names.app_task).map_err(|e| Failure::RepairNeeded(format!("removing its task: {e}")))?;
+    stop_managed(&roots, &names, say).map_err(|e| repair(format!("stopping the agent: {e}")))?;
+    if ours {
+        task::wait_stopped(task::ROOT, &names.app_task, Duration::from_secs(5)).map_err(repair)?;
+        task::delete(task::ROOT, &names.app_task).map_err(|e| repair(format!("removing its task: {e}")))?;
+    }
+    // the postcondition, observed
+    let o = observe(&roots, &names).map_err(repair)?;
+    if o.task.is_some() || !o.daemons.is_empty() {
+        return Err(repair("the agent's task or process is still there".into()));
+    }
     say("the agent is off");
     Ok(())
 }
@@ -577,17 +696,25 @@ pub fn switch_off(say: &dyn Fn(&str)) -> Result<(), Failure> {
 // ---------------------------------------------------------------------------
 
 /// `--veloapp-install`: the weekly update task, for `app_exe` (Velopack's
-/// `current\AK820 Agent.exe`).
+/// `current\AK820 Agent.exe`). A task of another's under the name is left
+/// alone and refused.
 pub fn register_update_task(app_exe: &Path) -> Result<(), String> {
     let names = Names::get()?;
+    let roots = Roots::get()?;
+    let _lock = LifecycleLock::take(&names, Duration::from_secs(10))?;
+    if let TaskCheck::Foreign(why) = check_update_task(&names, &roots)? {
+        return Err(why);
+    }
     task::register_in(task::ROOT, &names.update_task, &update_task_xml(&names, app_exe))
 }
 
-/// `--veloapp-uninstall`, after the app has closed its other windows: the
-/// update task, the app task (fenced first), the daemon, any bundled CLI
-/// still running, the copy. Best effort and in that order, so a hook cut
-/// short leaves least; every step's outcome is said.
-pub fn uninstall_cleanup(say: &dyn Fn(&str)) {
+/// `--veloapp-uninstall`, with the lifecycle lock already held by the hook
+/// and the app's other windows closed: the update task, the app task
+/// (fenced first), the daemon, any bundled CLI still running, the copy.
+/// Only what is verified as ours is touched; a root that resolves somewhere
+/// else stops every deletion (codex, 4). Best effort and in that order, so
+/// a hook cut short leaves least; every step's outcome is said.
+pub fn uninstall_cleanup(_held: &LifecycleLock, say: &dyn Fn(&str)) {
     let (roots, names) = match (Roots::get(), Names::get()) {
         (Ok(r), Ok(n)) => (r, n),
         (Err(e), _) | (_, Err(e)) => {
@@ -595,22 +722,42 @@ pub fn uninstall_cleanup(say: &dyn Fn(&str)) {
             return;
         }
     };
-    let _lock = LifecycleLock::take(&names, Duration::from_secs(5)).map_err(|e| say(&format!("cleanup: {e}")));
-    match task::delete(task::ROOT, &names.update_task) {
-        Ok(()) => say("removed the update task"),
-        Err(e) => say(&format!("removing the update task: {e}")),
+    let roots_ok = match Roots::check(&roots.app).and(Roots::check(&roots.velopack)) {
+        Ok(()) => true,
+        Err(e) => {
+            say(&format!("cleanup: not deleting any files: {e}"));
+            false
+        }
+    };
+    match check_update_task(&names, &roots) {
+        Ok(TaskCheck::Ours { .. }) => match task::delete(task::ROOT, &names.update_task) {
+            Ok(()) => say("removed the update task"),
+            Err(e) => say(&format!("removing the update task: {e}")),
+        },
+        Ok(TaskCheck::Foreign(why)) => say(&why),
+        Ok(TaskCheck::Absent) => {}
+        Err(e) => say(&format!("the update task: {e}")),
     }
-    if let Ok(Some(_)) = task::xml(task::ROOT, &names.app_task) {
+    let app_task = check_app_task(&names, &roots);
+    if let Ok(TaskCheck::Ours { .. }) = app_task {
         let _ = task::set_enabled(task::ROOT, &names.app_task, false);
     }
     if let Err(e) = stop_managed(&roots, &names, say) {
         say(&format!("stopping the agent: {e}"));
     }
-    match task::delete(task::ROOT, &names.app_task) {
-        Ok(()) => say("removed the agent's task"),
-        Err(e) => say(&format!("removing the agent's task: {e}")),
+    match app_task {
+        Ok(TaskCheck::Ours { .. }) => match task::delete(task::ROOT, &names.app_task) {
+            Ok(()) => say("removed the agent's task"),
+            Err(e) => say(&format!("removing the agent's task: {e}")),
+        },
+        Ok(TaskCheck::Foreign(why)) => say(&why),
+        Ok(TaskCheck::Absent) => {}
+        Err(e) => say(&format!("the agent's task: {e}")),
     }
     end_bundled_cli(&roots, say);
+    if !roots_ok {
+        return;
+    }
     for p in [copy_path(&roots), sibling(&roots, ".old"), sibling(&roots, ".new")] {
         if p.exists() {
             match std::fs::remove_file(&p) {
@@ -619,7 +766,6 @@ pub fn uninstall_cleanup(say: &dyn Fn(&str)) {
             }
         }
     }
-    let _ = std::fs::remove_dir(&roots.app);
 }
 
 /// End a running bundled `ak820.exe` (ours, under Velopack's root): it never
@@ -656,20 +802,34 @@ pub fn installed() -> Result<bool, String> {
     Err(format!("reading the uninstall entry: {}", windows::core::Error::from(r.to_hresult())))
 }
 
+/// Does a program path name a missing file? `None` when that can't be told
+/// (an error other than not-found): not a leftover then.
+fn missing(p: &Path) -> Option<bool> {
+    match std::fs::metadata(p) {
+        Ok(_) => Some(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(true),
+        Err(_) => None,
+    }
+}
+
 /// This user's app tasks whose program no longer exists: what a cut-short
-/// uninstall leaves. Inert (they start nothing), listed by `ak820 status`,
-/// removed by `ak820 uninstall --app-leftovers`.
+/// uninstall leaves. Each is verified as one of ours (principal, one
+/// action, the program's place under our roots and its arguments) before it
+/// counts. Inert (they start nothing), listed by `ak820 status`, removed by
+/// `ak820 uninstall --app-leftovers`.
 pub fn leftovers(names: &Names) -> Result<Vec<String>, String> {
+    let roots = Roots::get()?;
     let mut out = Vec::new();
-    for name in task::names_in(task::ROOT)? {
-        if name != names.app_task && name != names.update_task {
-            continue;
+    let app_prog = |c: &Path| identity::is_under(c, &roots.app) && missing(c) == Some(true);
+    let update_prog = |c: &Path| identity::is_under(c, &roots.velopack) && missing(c) == Some(true);
+    if let Some(xml) = task::xml(task::ROOT, &names.app_task)? {
+        if definition_is(&xml, names, &app_prog, DAEMON_ARGS) {
+            out.push(names.app_task.clone());
         }
-        let Some(xml) = task::xml(task::ROOT, &name)? else { continue };
-        let user_ok = task::user_of(&xml).is_some_and(|u| u.eq_ignore_ascii_case(&names.sid));
-        let missing = task::command_of(&xml).is_none_or(|c| !Path::new(&c).exists());
-        if user_ok && missing {
-            out.push(name);
+    }
+    if let Some(xml) = task::xml(task::ROOT, &names.update_task)? {
+        if definition_is(&xml, names, &update_prog, "--update-check") {
+            out.push(names.update_task.clone());
         }
     }
     Ok(out)
@@ -716,7 +876,7 @@ mod tests {
 
     #[test]
     fn clean_states() {
-        let o = |task, daemons: Vec<u32>, copy| Observed { task, daemons, copy };
+        let o = |task, daemons: Vec<u32>, copy| Observed { task, foreign: false, daemons, copy };
         assert_eq!(clean(&o(Some(true), vec![1], true)), Some(true));
         assert_eq!(clean(&o(Some(true), vec![], true)), Some(true), "on, between restarts");
         assert_eq!(clean(&o(None, vec![], true)), Some(false), "off keeps the copy");

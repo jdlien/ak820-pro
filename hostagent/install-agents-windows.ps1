@@ -70,6 +70,72 @@ function Get-AgentTask($name) {
     Get-ScheduledTask -TaskPath $Folder -TaskName $name -ErrorAction SilentlyContinue
 }
 
+# --- AK820 Agent (the app) and the lifecycle mutex ---------------------------
+# plans/WINDOWS-INSTALLER-PLAN.md, "The installers": this installer takes the
+# user's lifecycle mutex for each whole operation, as the app and `ak820
+# install` do, and its install refuses while any part of an app install is
+# there. A Task Scheduler query that fails is told apart from a missing task.
+$Sid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+
+function Get-TaskOrNull([string]$path, [string]$name) {
+    $svc = New-Object -ComObject Schedule.Service
+    $svc.Connect()
+    try { $folder = $svc.GetFolder($path) }
+    catch { if ($_.Exception.HResult -in 0x80070002, 0x80070003) { return $null } else { throw } }
+    try { return $folder.GetTask($name) }
+    catch { if ($_.Exception.HResult -in 0x80070002, 0x80070003) { return $null } else { throw } }
+}
+
+function Test-NamedMutex([string]$name) {
+    try { [Threading.Mutex]::OpenExisting($name).Dispose(); return $true }
+    catch [Threading.WaitHandleCannotBeOpenedException] { return $false }
+    catch [UnauthorizedAccessException] { return $true }   # another account's holder
+}
+
+function Get-AppInstall {
+    $found = @()
+    if (Get-TaskOrNull '\' "AK820Agent-app-$Sid") { $found += "the AK820 Agent app's agent task is registered" }
+    if (Test-Path (Join-Path $env:LOCALAPPDATA 'AK820Agent')) { $found += "AK820 Agent is installed (%LOCALAPPDATA%\AK820Agent)" }
+    $appDir = Join-Path $env:LOCALAPPDATA 'ak820pro\app\'
+    $daemons = Get-CimInstance Win32_Process -Filter "Name='ak820-agent.exe'" |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase) }
+    if ($daemons) { $found += "the AK820 Agent app's agent is running (pid $(($daemons | ForEach-Object ProcessId) -join ', '))" }
+    return $found
+}
+
+# Stop the Python agents' processes (by their command lines) and the
+# ak820ctl.exe children each started (by parent pid, created after it), and
+# confirm they are gone. A child that outlives its parent finishes by setting
+# the clock, so it is waited for too.
+function Stop-PythonAgents {
+    $procs = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.CommandLine -and ($_.CommandLine -match 'ak820-timekeeper\.py|nowplaying-windows\.py') })
+    $children = @(foreach ($p in $procs) {
+        Get-CimInstance Win32_Process -Filter "Name='ak820ctl.exe' AND ParentProcessId=$($p.ProcessId)" |
+            Where-Object { $_.CreationDate -ge $p.CreationDate }
+    })
+    foreach ($p in $procs + $children) {
+        $h = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+        if ($h) {
+            $null = $h.Handle   # hold the process: its pid can't be reused while this lives
+            Stop-Process -InputObject $h -Force -ErrorAction SilentlyContinue
+            if (-not $h.WaitForExit(10000)) { throw "$($p.Name) (pid $($p.ProcessId)) did not exit" }
+            "stopped $($p.Name) (pid $($p.ProcessId))"
+        }
+    }
+}
+
+$Lifecycle = $null
+if (-not $Status) {
+    $Lifecycle = [Threading.Mutex]::new($false, "Global\ak820pro-lifecycle-$Sid")
+    try {
+        if (-not $Lifecycle.WaitOne(2000)) {
+            throw "busy: AK820 Agent, ak820 install or another installer is switching the agent right now"
+        }
+    } catch [Threading.AbandonedMutexException] { }   # its holder died: ours now
+}
+try {
+
 if ($Status) {
     $rust = Get-AgentTask 'AK820Pro-agent'
     if ($rust) {
@@ -95,8 +161,14 @@ if ($Status) {
 }
 
 if ($Uninstall) {
+    # Always allowed (the app's migration): disable, stop and confirm, then
+    # unregister, all under the lifecycle mutex.
     foreach ($a in $Agents) {
-        if (Get-AgentTask $a.Name) {
+        if (Get-TaskOrNull $Folder $a.Name) { Disable-ScheduledTask -TaskPath $Folder -TaskName $a.Name | Out-Null }
+    }
+    Stop-PythonAgents
+    foreach ($a in $Agents) {
+        if (Get-TaskOrNull $Folder $a.Name) {
             Unregister-ScheduledTask -TaskPath $Folder -TaskName $a.Name -Confirm:$false
             "removed $($a.Name)"
         } else {
@@ -105,6 +177,15 @@ if ($Uninstall) {
     }
     "log files left in $LogDir"
     return
+}
+
+# --- AK820 Agent (the app) ---------------------------------------------------
+# The app's agent owns the keyboard and the clock; the Python agents never run
+# beside it. Its way back is the app's switch, off, then Settings > Apps.
+$app = Get-AppInstall
+if ($app) {
+    throw ("AK820 Agent is here: " + ($app -join '; ') + ". The Python agents never run beside it. " +
+           "Switch the agent off in the AK820 Agent window and uninstall the app first.")
 }
 
 # --- the Rust daemon --------------------------------------------------------
@@ -154,7 +235,8 @@ foreach ($a in $Agents) {
         -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
         -MultipleInstances IgnoreNew
 
-    if (Get-AgentTask $a.Name) {
+    if (Get-TaskOrNull $Folder $a.Name) {
+        Disable-ScheduledTask -TaskPath $Folder -TaskName $a.Name | Out-Null
         Unregister-ScheduledTask -TaskPath $Folder -TaskName $a.Name -Confirm:$false
     }
     Register-ScheduledTask -TaskPath $Folder -TaskName $a.Name `
@@ -171,3 +253,7 @@ foreach ($a in $Agents) {
 }
 ""
 "Check with:  -Status      Logs: $LogDir"
+
+} finally {
+    if ($Lifecycle) { try { $Lifecycle.ReleaseMutex() } catch { }; $Lifecycle.Dispose() }
+}

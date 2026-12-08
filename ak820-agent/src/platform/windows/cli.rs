@@ -1057,12 +1057,13 @@ fn remove_app_leftovers() -> Result<(), String> {
 
 fn uninstall(flags: &[&str]) -> Result<(), String> {
     use super::task;
+    // the bundled copy is a diagnostic for every variant (codex, the code's review)
+    refuse_if_bundled("uninstall")?;
     match flags {
         [] => {}
         ["--app-leftovers"] => return remove_app_leftovers(),
         _ => return Err("uninstall: the one flag is --app-leftovers".into()),
     }
-    refuse_if_bundled("uninstall")?;
     let names = super::lifecycle::Names::get()?;
     let _lifecycle = super::lifecycle::LifecycleLock::take(&names, std::time::Duration::from_secs(2))?;
     if task::info(task::FOLDER, task::AGENT)?.is_none() {

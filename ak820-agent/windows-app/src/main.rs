@@ -81,7 +81,11 @@ fn window() {
         let hwnd = unsafe { FindWindowW(ui::CLASS, None) }.unwrap_or_default();
         match e {
             ui::Event::Hit(h) => app::on_hit(hwnd, h),
-            ui::Event::Refresh => ui::set_view(hwnd, app::view()),
+            ui::Event::Refresh => {
+                ui::set_view(hwnd, app::view());
+                app::close_if_due(hwnd);
+            }
+            ui::Event::Close => app::on_close(hwnd),
         }
     })) {
         Ok(h) => h,
@@ -105,7 +109,7 @@ fn window() {
                 now_playing: Some((true, "Time Passing By".into(), "Timecop1983".into())),
                 clock: "In sync (2 ms)".into(),
                 firmware: "v0.5.0 · healthy".into(),
-                healthy: true,
+                healthy: Some(true),
                 bluetooth: "Not in use".into(),
                 updates: "Up to date (0.6.0)".into(),
                 update_button: Some(("Check", ui::Hit::Check)),
@@ -172,36 +176,71 @@ fn hook_install() {
     }
 }
 
-/// `--veloapp-uninstall`: close the other windows and checks of ours, then
-/// the tasks, the agent, a running bundled CLI, the copy; exit 0 whatever
-/// happens (Velopack goes on regardless).
+/// `--veloapp-uninstall`: first the lifecycle lock (a switch under way in
+/// the window finishes; codex, the code's review, 5 and 6), then close the
+/// other windows and checks of ours, then the tasks, the agent, a running
+/// bundled CLI, the copy; exit 0 whatever happens (Velopack goes on
+/// regardless). Without the lock nothing is changed; the daemon's own
+/// cleanup and `ak820 uninstall --app-leftovers` are the backstops.
 fn hook_uninstall() {
     log::line("uninstalling");
+    let names = match lifecycle::Names::get() {
+        Ok(n) => n,
+        Err(e) => {
+            log::line(&format!("uninstall: {e}; nothing cleaned up"));
+            return;
+        }
+    };
+    let lock = match lifecycle::LifecycleLock::take(&names, Duration::from_secs(40)) {
+        Ok(l) => l,
+        Err(e) => {
+            log::line(&format!("uninstall: {e}; nothing cleaned up (the agent cleans up after itself, or `ak820 uninstall --app-leftovers`)"));
+            return;
+        }
+    };
     close_other_instances();
-    lifecycle::uninstall_cleanup(&|m| log::line(&format!("uninstall: {m}")));
-    let proofs = update::proof_dir();
-    let _ = std::fs::remove_dir_all(&proofs);
+    lifecycle::uninstall_cleanup(&lock, &|m| log::line(&format!("uninstall: {m}")));
+    // the app's own files, only under a root that resolves where it reads
     if let Ok(r) = Roots::get() {
-        let _ = std::fs::remove_dir_all(r.app.join("verify"));
-        let _ = std::fs::remove_dir(&r.app);
+        if Roots::check(&r.app).is_ok() {
+            let _ = std::fs::remove_dir_all(update::proof_dir());
+            let _ = std::fs::remove_dir_all(r.app.join("verify"));
+            let _ = std::fs::remove_dir(&r.app);
+        } else {
+            log::line("uninstall: the app's folder resolves somewhere else; its files are left");
+        }
     }
     app::forget_settings();
+    drop(lock);
     log::line("uninstalled");
 }
 
+/// Close our other windows and checks: each window's process verified as
+/// ours (under Velopack's root) before it is asked (codex, 9), then any
+/// process of ours that didn't go, ended by its verified handle.
 fn close_other_instances() {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let Ok(roots) = Roots::get() else { return };
+    let me = std::process::id();
     if let Ok(h) = unsafe { FindWindowW(ui::CLASS, None) } {
         if !h.is_invalid() {
-            unsafe {
-                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            if pid != me {
+                if let Verdict::Ours(_, image) = identity::classify(pid, &roots) {
+                    if identity::is_under(&image, &roots.velopack) {
+                        unsafe {
+                            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
             }
         }
     }
-    let Ok(roots) = Roots::get() else { return };
     let Ok(found) = identity::find(&[lifecycle::APP_EXE], &roots) else { return };
     for (_, v) in found {
-        if let Verdict::Ours(p, _) = v {
-            if !p.wait(Duration::from_secs(3)) {
+        if let Verdict::Ours(p, image) = v {
+            if identity::is_under(&image, &roots.velopack) && !p.wait(Duration::from_secs(3)) {
                 let _ = p.terminate();
                 p.wait(Duration::from_secs(2));
             }

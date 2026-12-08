@@ -299,9 +299,39 @@ def take_clock_lock():
     raise RuntimeError(f"{CLOCK_LOCK}: could not be opened")
 
 
+CLOCK_OWNER_WIN = "Global\\ak820pro-clock-owner"
+RESYNC_SETTLE_S = 0.25   # the Rust side's RESYNC_SETTLE (hid/exchange.rs)
+
+
+def take_clock_lock_windows():
+    """Windows: the machine's one clock owner, the named mutex every supported
+    participant takes without waiting (plans/WINDOWS-INSTALLER-PLAN.md, "The
+    clock": the agent with --clock, `ak820 clock`, this). Held by an open
+    handle for the process's life; the kernel releases it at exit. Taken by
+    another participant (the name exists, or another account's is denied),
+    this exits 2 and its task's restart policy tries again a minute later.
+    Then a clean start: a late reply to the previous holder reaches only the
+    handles open when it arrives, and no ak820ctl of ours is open yet."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    h = k32.CreateMutexW(None, True, CLOCK_OWNER_WIN)
+    err = ctypes.get_last_error()
+    if not h or err == 183:   # ERROR_ALREADY_EXISTS; 5 (denied) gives no handle
+        log("waiting for the clock: another program holds the keyboard's clock "
+            "(an AK820 agent, an `ak820 clock` read, or another timekeeper); exiting")
+        sys.exit(2)
+    time.sleep(RESYNC_SETTLE_S)
+    return h
+
+
 def main():
     log("timekeeper start")
-    if not _WIN:
+    if _WIN:
+        _clock_lock = take_clock_lock_windows()   # noqa: F841 -- held until exit
+    else:
         _clock_lock = take_clock_lock()   # noqa: F841 -- held until exit
     last_loop = time.time()
     last_sync = 0.0

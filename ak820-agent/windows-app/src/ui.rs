@@ -62,7 +62,7 @@ pub struct View {
     pub now_playing: Option<(bool, String, String)>,
     pub clock: String,
     pub firmware: String,
-    pub healthy: bool,
+    pub healthy: Option<bool>,
     pub bluetooth: String,
     pub updates: String,
     pub update_button: Option<(&'static str, Hit)>,
@@ -237,7 +237,10 @@ struct Window {
     pressed: Option<Hit>,
     height: f32,
     dark: bool,
-    on_event: Box<dyn Fn(Event)>,
+    on_event: Option<Box<dyn Fn(Event)>>,
+    /// Events that arrived while the handler was running (a dialog's
+    /// nested loop), replayed after it.
+    deferred: Vec<Event>,
 }
 
 /// What the window tells the app.
@@ -246,6 +249,9 @@ pub enum Event {
     Hit(Hit),
     /// A worker posted `WM_APP_REFRESH`: rebuild the view.
     Refresh,
+    /// The window was asked to close: the app decides when (never in the
+    /// middle of a switch; codex, the code's review, 6).
+    Close,
 }
 
 thread_local! {
@@ -517,7 +523,7 @@ fn paint(win: &mut Window) -> windows::core::Result<f32> {
     row(y, '\u{E121}', ORANGE, "Clock", &view.clock, right)?;
     y += ROW_H;
     hairline(y)?;
-    row(y, '\u{E930}', if view.healthy { GREEN } else { RED }, "Firmware", &view.firmware, right)?;
+    row(y, '\u{E930}', match view.healthy { Some(true) => GREEN, Some(false) => RED, None => GRAY }, "Firmware", &view.firmware, right)?;
     y += ROW_H + 14.0;
 
     let g2 = rect(x0, y, inner, ROW_H * 2.0);
@@ -742,6 +748,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
             LRESULT(0)
         }
+        WM_CLOSE => {
+            fire_event(Event::Close);
+            LRESULT(0)
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -802,7 +812,8 @@ pub fn create(on_event: Box<dyn Fn(Event)>) -> windows::core::Result<HWND> {
             pressed: None,
             height: 520.0,
             dark,
-            on_event,
+            on_event: Some(on_event),
+            deferred: Vec::new(),
         })
     });
     fit(hwnd, 520.0);
@@ -849,9 +860,32 @@ pub fn run() {
 /// Run the app's handler outside the window's borrow: it may open a dialog,
 /// whose modal loop sends this window more messages.
 fn fire_event(e: Event) {
-    let cb = with(|win| std::mem::replace(&mut win.on_event, Box::new(|_| {})));
-    if let Some(cb) = cb {
-        cb(e);
-        with(|win| win.on_event = cb);
+    let cb = with(|win| {
+        let cb = win.on_event.take();
+        if cb.is_none() {
+            // the handler is running (a dialog's loop): replay this after it
+            if !matches!(e, Event::Refresh) || !win.deferred.iter().any(|d| matches!(d, Event::Refresh)) {
+                win.deferred.push(e);
+            }
+        }
+        cb
+    })
+    .flatten();
+    let Some(cb) = cb else { return };
+    cb(e);
+    let deferred = with(|win| {
+        win.on_event = Some(cb);
+        std::mem::take(&mut win.deferred)
+    })
+    .unwrap_or_default();
+    for d in deferred {
+        fire_event(d);
+    }
+}
+
+/// Close the window for real (the app's answer to `Event::Close`).
+pub fn destroy(hwnd: HWND) {
+    unsafe {
+        let _ = DestroyWindow(hwnd);
     }
 }

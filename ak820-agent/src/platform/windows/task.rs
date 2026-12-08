@@ -394,6 +394,11 @@ pub fn command_of(xml: &str) -> Option<String> {
     between(xml, "<Command>", "</Command>").map(xml_unescape).map(|c| c.trim_matches('"').to_string())
 }
 
+/// The `<Arguments>` of a definition's (first) action, unescaped.
+pub fn arguments_of(xml: &str) -> Option<String> {
+    between(xml, "<Arguments>", "</Arguments>").map(xml_unescape)
+}
+
 /// The `<UserId>` of a definition's principal: a SID once the scheduler has
 /// resolved it, or the name it was registered with.
 pub fn user_of(xml: &str) -> Option<String> {

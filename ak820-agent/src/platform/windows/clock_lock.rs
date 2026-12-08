@@ -14,12 +14,11 @@
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
-    HANDLE,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE,
 };
 use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
-use super::identity::{self, Proc};
+use super::identity::{self, OpenError, Proc};
 
 /// The lock's name, in the `Global\` namespace.
 pub const CLOCK_OWNER: &str = "ak820pro-clock-owner";
@@ -136,6 +135,7 @@ pub fn entry_checks() -> Vec<String> {
         Ok(l) => l,
         Err(e) => return vec![format!("could not list processes ({e})")],
     };
+    let my_session = identity::session_of(me);
     let mut findings = Vec::new();
     for e in list.iter().filter(|e| e.pid != me) {
         let exe = e.exe.to_ascii_lowercase();
@@ -148,18 +148,30 @@ pub fn entry_checks() -> Vec<String> {
         if !python && !cli {
             continue;
         }
+        // Another account's process is covered by the lock (revised) or not
+        // at all (legacy, documented); but only a process proven to be
+        // another account's, by its token or by running in another session,
+        // is passed over. An elevated process of this user's that can't be
+        // read is a finding (codex, the code's review, 3).
+        let other_session = || identity::session_of(e.pid).zip(my_session).is_some_and(|(a, b)| a != b);
         let p = match Proc::try_open(e.pid) {
             Ok(p) => p,
-            // ended meanwhile: nothing
-            Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => continue,
-            // another account's process: covered by the lock (revised) or not
-            // at all (legacy, documented)
-            Err(err) if err.code() == ERROR_ACCESS_DENIED.to_hresult() => continue,
+            Err(OpenError::Gone) => continue,
+            Err(_) if other_session() => continue,
             Err(err) => {
                 findings.push(format!("could not open {} (pid {}) to read its command line ({err})", e.exe, e.pid));
                 continue;
             }
         };
+        match p.user_is_mine() {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) if p.exited() || other_session() => continue,
+            Err(err) => {
+                findings.push(format!("could not tell whose {} (pid {}) is ({err})", e.exe, e.pid));
+                continue;
+            }
+        }
         let cl = match p.command_line() {
             Ok(cl) => cl,
             Err(_) if p.exited() => continue,

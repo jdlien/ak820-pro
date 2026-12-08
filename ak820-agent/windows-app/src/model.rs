@@ -68,6 +68,10 @@ impl AgentStatus {
                 return None;
             }
         }
+        // and a sample under ten minutes old (the plan's "The window")
+        if age_s(read).is_none_or(|a| a > 600) {
+            return None;
+        }
         Some(token)
     }
 
@@ -128,6 +132,11 @@ pub fn release_of(token: &str) -> Option<String> {
         .cloned()
 }
 
+/// Seconds since a status-file time, `None` when it doesn't parse.
+pub fn age_s(t: &str) -> Option<i64> {
+    Some((local_now() - parse_local(t)?).max(0))
+}
+
 /// Minutes ago, in words.
 fn ago(t: &str) -> String {
     let Some(then) = parse_local(t) else { return String::new() };
@@ -162,7 +171,10 @@ fn parse_local(t: &str) -> Option<i64> {
 
 fn local_now() -> i64 {
     let unix = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let lt = ak820_agent::clock::host::utc_local(unix);
+    // local time, as the agent writes its stamps (codex, the code's review, 15:
+    // utc_local is UTC's fields, six hours off on gremlin)
+    use ak820_agent::clock::host::Host;
+    let lt = ak820_agent::platform::windows::SystemHost.local(unix);
     parse_local(&format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         lt.year, lt.month, lt.day, lt.hour, lt.minute, lt.second
@@ -176,7 +188,8 @@ pub struct Texts {
     pub now_playing: Option<(bool, String, String)>,
     pub clock: String,
     pub firmware: String,
-    pub healthy: bool,
+    /// From a current health sample: `None` when there is none.
+    pub healthy: Option<bool>,
     pub bluetooth: String,
 }
 
@@ -215,16 +228,19 @@ pub fn texts(s: &AgentStatus, o: &Observed) -> Texts {
         }
     } else {
         match s.clock_offset_ms() {
-            Some(ms) => format!("In sync ({:.0} ms)", ms.abs()),
+            // a sync this recent is current; an older one says its age
+            Some(ms) if s.get("clock_last_sync").and_then(age_s).is_some_and(|a| a <= 900) => format!("In sync ({:.0} ms)", ms.abs()),
+            Some(ms) => format!("Last synced {} ({:.0} ms)", s.get("clock_last_sync").map(ago).unwrap_or_default(), ms.abs()),
             None => "Waiting for a sync".into(),
         }
     };
     let stall = s.get("health_stall_ge_25ms_nonflash").or(s.get("health_stall_ge_25ms")).unwrap_or("0");
-    let healthy = !fresh || stall == "0" && s.get("health_wdt_consecutive_resets").unwrap_or("0") == "0";
+    let sampled = fresh && s.current_build_token().is_some();
+    let healthy = sampled.then(|| stall == "0" && s.get("health_wdt_consecutive_resets").unwrap_or("0") == "0");
     let firmware = match s.current_build_token().filter(|_| fresh) {
         Some(token) => {
             let release = release_of(token).unwrap_or_else(|| format!("build {}", token.trim_start_matches("0x")));
-            format!("{release} · {}", if healthy { "healthy" } else { "stalling" })
+            format!("{release} · {}", if healthy == Some(false) { "stalling" } else { "healthy" })
         }
         None if fresh && s.on_usb() => "Reading…".into(),
         None if fresh => "Connect by USB to check".into(),
@@ -254,7 +270,7 @@ mod tests {
     }
 
     fn alive(pid: u32) -> Observed {
-        Observed { task: Some(true), daemons: vec![pid], copy: true }
+        Observed { task: Some(true), foreign: false, daemons: vec![pid], copy: true }
     }
 
     #[test]
@@ -276,18 +292,31 @@ mod tests {
         assert_eq!(status(&[("media_last_text", "none")]).now_playing(), None);
     }
 
+    /// A status-file time this many seconds ago, local.
+    fn ago_stamp(secs: i64) -> String {
+        use ak820_agent::clock::host::Host;
+        let unix = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64 - secs;
+        let lt = ak820_agent::platform::windows::SystemHost.local(unix);
+        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", lt.year, lt.month, lt.day, lt.hour, lt.minute, lt.second)
+    }
+
     #[test]
-    fn the_firmware_is_only_known_from_a_sample_after_the_board_came() {
-        let s = status(&[("board", "present"), ("health_build_token", "0xabc"), ("health_read_at", "2026-12-07 22:00:00"), ("board_changed_at", "2026-12-07 22:01:00")]);
-        assert_eq!(s.current_build_token(), None);
-        let s = status(&[("board", "present"), ("health_build_token", "0xabc"), ("health_read_at", "2026-12-07 22:02:00"), ("board_changed_at", "2026-12-07 22:01:00")]);
+    fn the_firmware_is_only_known_from_a_recent_sample_after_the_board_came() {
+        let (before, changed, after) = (ago_stamp(120), ago_stamp(90), ago_stamp(60));
+        let s = status(&[("board", "present"), ("health_build_token", "0xabc"), ("health_read_at", &before), ("board_changed_at", &changed)]);
+        assert_eq!(s.current_build_token(), None, "a sample from before the board came");
+        let s = status(&[("board", "present"), ("health_build_token", "0xabc"), ("health_read_at", &after), ("board_changed_at", &changed)]);
         assert_eq!(s.current_build_token(), Some("0xabc"));
-        let s = status(&[("board", "absent"), ("health_build_token", "0xabc"), ("health_read_at", "2026-12-07 22:02:00")]);
-        assert_eq!(s.current_build_token(), None);
+        let s = status(&[("board", "absent"), ("health_build_token", "0xabc"), ("health_read_at", &after)]);
+        assert_eq!(s.current_build_token(), None, "not on USB");
+        let stale = ago_stamp(700);
+        let s = status(&[("board", "present"), ("health_build_token", "0xabc"), ("health_read_at", &stale)]);
+        assert_eq!(s.current_build_token(), None, "a sample over ten minutes old");
     }
 
     #[test]
     fn the_rows_read_as_the_macs() {
+        let (read, changed) = (ago_stamp(30), ago_stamp(300));
         let s = status(&[
             ("pid", "7"),
             ("board", "present"),
@@ -295,8 +324,9 @@ mod tests {
             ("clock", "this daemon"),
             ("clock_last_offset_ms", "-18.3"),
             ("health_build_token", "0x8c6de7d9"),
-            ("health_read_at", "2026-12-07 22:39:42"),
-            ("board_changed_at", "2026-12-07 22:24:42"),
+            ("health_read_at", &read),
+            ("board_changed_at", &changed),
+            ("clock_last_sync", &read),
             ("health_stall_ge_25ms", "0"),
             ("lockchan", "off"),
         ]);
@@ -305,9 +335,14 @@ mod tests {
         assert_eq!(t.clock, "In sync (18 ms)");
         assert!(t.firmware.ends_with("· healthy"), "{}", t.firmware);
         assert_eq!(t.bluetooth, "Not in use");
-        let dead = texts(&s, &Observed { task: Some(true), daemons: vec![], copy: true });
+        let dead = texts(&s, &Observed { task: Some(true), foreign: false, daemons: vec![], copy: true });
         assert_eq!(dead.keyboard, "—");
         assert_eq!(dead.clock, "Not syncing");
+        assert_eq!(dead.healthy, None, "no current sample without a running agent");
+        let mut old = s.clone();
+        let long_ago = ago_stamp(3 * 3600);
+        old.values.insert("clock_last_sync".into(), long_ago);
+        assert!(texts(&old, &alive(7)).clock.starts_with("Last synced 3 h ago"), "{}", texts(&old, &alive(7)).clock);
     }
 
     #[test]

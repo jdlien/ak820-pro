@@ -120,7 +120,9 @@ impl StopEvent {
     pub fn create_new(name: &str) -> Result<StopEvent, String> {
         use windows::Win32::System::Threading::CreateEventW;
         let wide = global(name);
-        let h = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
+        // this user and SYSTEM only (the plan's "Identity")
+        let security = super::identity::UserOnly::new()?;
+        let h = unsafe { CreateEventW(Some(&security.sa), true, false, PCWSTR(wide.as_ptr())) }
             .map_err(|e| format!("creating the stop event {name}: {e}"))?;
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             unsafe { CloseHandle(h).ok() };

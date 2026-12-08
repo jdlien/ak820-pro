@@ -34,6 +34,8 @@ param(
     [switch]$Sign,
     [switch]$NewUpdateKey,
     [switch]$Upload,
+    # A release with no manifest published yet: the one time a new history may start.
+    [switch]$FirstRelease,
     [string]$Endpoint = "https://wus.codesigning.azure.net/",
     [string]$AccountName = "jdlien-signing",
     [string]$ProfileName = "jdlien-public-trust",
@@ -46,7 +48,7 @@ $AppDir = Join-Path $Agent "windows-app"
 $KeysFile = Join-Path $Agent "packaging\windows\update-keys.txt"
 $Icon = Join-Path $Agent "packaging\windows\AK820Agent.ico"
 $FeedUrl = "https://downloads.jdlien.com/ak820-agent/win/"
-$Signer = "CN=FullSpec Systems"
+$SignerName = "FullSpec Systems"
 $PackId = "AK820Agent"
 
 function Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
@@ -110,6 +112,9 @@ $Out = Join-Path $Dist "feed"
 New-Item -ItemType Directory -Force $Dist, $Out | Out-Null
 Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Stage | Out-Null
+# The mode decides the environment before anything is built: a release never
+# carries a development key (codex, the code's review, 12).
+if (-not $Dev) { Remove-Item env:AK820_UPDATE_TEST_KEY -ErrorAction SilentlyContinue }
 $tool = Build-Tool
 
 if ($Dev) {
@@ -122,31 +127,43 @@ if ($Dev) {
         ($k | Where-Object { $_ -like "AK820_UPDATE_KEY=*" }) | Set-Content $devKey -Encoding ascii
     }
     $env:AK820_UPDATE_KEY = ((Get-Content $devKey) -replace '^AK820_UPDATE_KEY=', '').Trim()
-    $env:AK820_UPDATE_TEST_KEY = (& $tool public).Trim()
+    $env:AK820_UPDATE_TEST_KEY = (& $tool public | Select-Object -First 1).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "the dev key's public half" }
     $TrustedKey = $env:AK820_UPDATE_TEST_KEY
 } else {
-    Remove-Item env:AK820_UPDATE_TEST_KEY -ErrorAction SilentlyContinue
     if (-not (Read-EnvRelease)) { throw "no .env.release: a release needs the signing credentials and the update key" }
     if ([string]::IsNullOrEmpty($env:AK820_UPDATE_KEY)) { throw "AK820_UPDATE_KEY isn't in .env.release (scripts\release-windows.ps1 -NewUpdateKey, once)" }
-    $pub = (& $tool public).Trim()
-    if (-not ((Get-Content $KeysFile) -contains $pub)) { throw "the key in .env.release isn't one update-keys.txt trusts" }
+    $pubs = @(& $tool public)
+    if ($LASTEXITCODE -ne 0 -or $pubs.Count -eq 0) { throw "AK820_UPDATE_KEY in .env.release doesn't read" }
+    foreach ($p in $pubs) {
+        if (-not ((Get-Content $KeysFile) -contains $p.Trim())) { throw "a key in .env.release isn't one update-keys.txt trusts" }
+    }
     $TrustedKey = $null
 }
 
 # ── 1. Provenance (a release) and the version ──────────────────────────────
-$agentVersion = ((cargo metadata --no-deps --format-version 1 --manifest-path (Join-Path $Agent "Cargo.toml") | ConvertFrom-Json).packages | Where-Object name -eq "ak820-agent").version
-$appVersion = ((cargo metadata --no-deps --format-version 1 --manifest-path (Join-Path $AppDir "Cargo.toml") | ConvertFrom-Json).packages | Where-Object name -eq "ak820-agent-app").version
+function Get-CrateVersion([string]$manifest, [string]$name) {
+    $json = cargo metadata --no-deps --format-version 1 --locked --manifest-path $manifest
+    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed for $manifest" }
+    $v = (($json | ConvertFrom-Json).packages | Where-Object name -eq $name).version
+    if (-not $v) { throw "no version for $name" }
+    return $v
+}
+$agentVersion = Get-CrateVersion (Join-Path $Agent "Cargo.toml") "ak820-agent"
+$appVersion = Get-CrateVersion (Join-Path $AppDir "Cargo.toml") "ak820-agent-app"
 if ($agentVersion -ne $appVersion) { throw "the agent ($agentVersion) and the app ($appVersion) disagree on the version" }
 if ($Dev) {
     $Version = if ($DevVersion) { $DevVersion } else { "$appVersion-dev.$(Get-Date -Format yyyyMMddHHmm)" }
 } else {
     $Version = $appVersion
     $dirty = git -C $Root status --porcelain
+    if ($LASTEXITCODE -ne 0) { throw "git status failed" }
     if ($dirty) { throw "the tree isn't clean:`n$dirty" }
     $tag = git -C $Root describe --exact-match --tags HEAD 2>$null
     if ($LASTEXITCODE -ne 0 -or $tag -ne "v$Version") { throw "HEAD isn't the tag v$Version (it is: $tag)" }
     foreach ($inputs in "ak820-agent", "scripts", ".github", "site", "deps.lock") {
         $u = git -C $Root ls-files --others --exclude-standard -- $inputs
+        if ($LASTEXITCODE -ne 0) { throw "git ls-files failed" }
         if ($u) { throw "untracked files in the release's inputs:`n$u" }
     }
 }
@@ -165,8 +182,9 @@ try {
     Invoke-Checked "building the app" { cargo build --release --locked --bin ak820-agent-app }
 } finally { Pop-Location }
 if (-not $Dev) {
-    Push-Location $Agent; $s = git status --porcelain -- Cargo.lock; Pop-Location
-    if ($s) { throw "Cargo.lock changed during the build" }
+    $s = git -C $Root status --porcelain -- "ak820-agent/Cargo.lock" "ak820-agent/windows-app/Cargo.lock"
+    if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+    if ($s) { throw "a Cargo.lock changed during the build:`n$s" }
 }
 
 # ── 3. The three executables: x64, their subsystem, no VC++ runtime ────────
@@ -231,14 +249,27 @@ if (-not $Dev -or $Sign) {
     foreach ($f in $signed) {
         $s = Get-AuthenticodeSignature $f.FullName
         if ($s.Status -ne "Valid") { throw "$($f.Name): signature $($s.Status)" }
-        if ($s.SignerCertificate.Subject -notlike "$Signer*") { throw "$($f.Name): signed by $($s.SignerCertificate.Subject)" }
+        # the same exact identity the app requires (trust.rs's EXPECTED_SIGNER)
+        $name = $s.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+        if ($name -ne $SignerName) { throw "$($f.Name): signed by $name, not $SignerName" }
         if (-not $s.TimeStamperCertificate) { throw "$($f.Name): no timestamp" }
     }
-    Note "every executable signed by $Signer, timestamped ($($signed.Count))"
+    Note "every executable signed by $SignerName, timestamped ($($signed.Count))"
     Remove-Item -Recurse -Force $scratch
 }
 
 # ── 6. The signed update manifest, cumulative ──────────────────────────────
+# A file of the feed fetched raw to a path, or $null for a confirmed absence (404); any other
+# failure, a redirect included, throws.
+function Get-Remote([string]$name, [string]$dest) {
+    try {
+        Invoke-WebRequest "$FeedUrl$name" -OutFile $dest -MaximumRedirection 0 -UseBasicParsing | Out-Null
+        return $dest
+    } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
+        if ($_.Exception.Response.StatusCode.value__ -eq 404) { return $null }
+        throw
+    }
+}
 $Manifest = Join-Path $Out "releases.win.manifest.json"
 $Sig = Join-Path $Out "releases.win.manifest.sig"
 $Previous = Join-Path $Dist "previous.manifest.json"
@@ -253,17 +284,19 @@ if ($Dev) {
         Copy-Item $kept $Previous
     }
 } else {
-    # The published one, verified: a confirmed absence (404) is the first release; anything
-    # else that fails stops here.
+    # The published one, verified. Only a confirmed absence of the manifest itself, with
+    # -FirstRelease said, starts a new history; a manifest without its signature stops here
+    # (codex, the code's review, 8).
     $prevSig = Join-Path $Dist "previous.manifest.sig"
-    try {
-        Invoke-WebRequest "$FeedUrl$(Split-Path -Leaf $Manifest)" -OutFile $Previous -MaximumRedirection 0 -UseBasicParsing | Out-Null
-        Invoke-WebRequest "$FeedUrl$(Split-Path -Leaf $Sig)" -OutFile $prevSig -MaximumRedirection 0 -UseBasicParsing | Out-Null
+    Remove-Item $prevSig -ErrorAction SilentlyContinue
+    if (Get-Remote (Split-Path -Leaf $Manifest) $Previous) {
+        if (-not (Get-Remote (Split-Path -Leaf $Sig) $prevSig)) { throw "the published manifest has no signature: stopping" }
         Invoke-Checked "verifying the published manifest" { & $tool verify $Previous $prevSig }
-    } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
-        if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
-        Note "no published manifest yet: this is the first release"
-        Remove-Item $Previous -ErrorAction SilentlyContinue
+        if ($FirstRelease) { throw "-FirstRelease, but a manifest is published" }
+    } elseif ($FirstRelease) {
+        Note "no published manifest: the first release (-FirstRelease)"
+    } else {
+        throw "no manifest is published; if this is the first release, say -FirstRelease"
     }
 }
 $manifestArgs = @("manifest", $Manifest)
@@ -278,9 +311,11 @@ if ($Dev) {
 } else { Invoke-Checked "verifying the manifest" { & $tool verify $Manifest $Sig } }
 
 # ── 7. Sums ────────────────────────────────────────────────────────────────
+$Index = Join-Path $Out "releases.win.json"
 $Sums = Join-Path $Out "sha256sums-windows-installer.txt"
-$published = @($Package, $Setup, $Manifest, $Sig, (Join-Path $Out "releases.win.json"))
-($published | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path -Leaf $_) }) | Set-Content $Sums -Encoding ascii
+$summed = @($Package, $Setup, $Manifest, $Sig, $Index)
+($summed | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path -Leaf $_) }) | Set-Content $Sums -Encoding ascii
+$published = $summed + @($Sums)
 Step "packed"
 Note "installer: $Setup"
 Note "feed:      $Out"
@@ -292,30 +327,33 @@ if ($Dev) {
 # ── 8. Upload (a release, -Upload) ─────────────────────────────────────────
 if (-not $Upload) { exit 0 }
 if (-not (Test-Path $ReleaseKey)) { throw "no release key at $ReleaseKey" }
-# A published package is never replaced with other bytes: absent (404) uploads, the same bytes
-# skip, anything else stops.
-function Get-Published([string]$name) {
-    try {
-        $r = Invoke-WebRequest "$FeedUrl$name" -MaximumRedirection 0 -UseBasicParsing
-        $tmp = New-TemporaryFile; [IO.File]::WriteAllBytes($tmp, $r.Content)
-        $h = (Get-FileHash $tmp -Algorithm SHA256).Hash; Remove-Item $tmp; return $h
-    } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
-        if ($_.Exception.Response.StatusCode.value__ -eq 404) { return $null }
-        throw
-    }
+# The hash of a published file, fetched raw; $null for a confirmed absence.
+function Get-PublishedHash([string]$name) {
+    $tmp = Join-Path $Dist "readback.tmp"
+    Remove-Item $tmp -ErrorAction SilentlyContinue
+    if (-not (Get-Remote $name $tmp)) { return $null }
+    $h = (Get-FileHash $tmp -Algorithm SHA256).Hash
+    Remove-Item $tmp
+    return $h
 }
+# One publisher at a time: this script, from gremlin (the account is reachable from nowhere
+# else). Every file goes up under a fixed temporary name and is renamed into place, so a cut
+# upload never shows partial bytes under a real name and the next run's put overwrites the
+# leftover (the account can't delete). A package is immutable: absent, it is published; the
+# same bytes, skipped; other bytes, the run stops (codex, the code's review, 10).
 $batch = New-Object System.Collections.Generic.List[string]
-$pkgName = Split-Path -Leaf $Package
-$have = Get-Published $pkgName
-if ($null -eq $have) { $batch.Add("put `"$Package`" `"$pkgName`"") }
-elseif ($have -ne (Get-FileHash $Package -Algorithm SHA256).Hash) { throw "$pkgName is published with other bytes: never replaced" }
-else { Note "$pkgName is already published, the same bytes" }
-$batch.Add("put `"$Setup`" `"$(Split-Path -Leaf $Setup)`"")
-foreach ($f in $Manifest, $Sig, (Join-Path $Out "releases.win.json")) {
-    $n = Split-Path -Leaf $f
-    $batch.Add("put `"$f`" `"$n.uploading`"")
+function Add-Put([string]$path) {
+    $n = Split-Path -Leaf $path
+    $batch.Add("put `"$path`" `"$n.uploading`"")
     $batch.Add("rename `"$n.uploading`" `"$n`"")
 }
+$pkgName = Split-Path -Leaf $Package
+$have = Get-PublishedHash $pkgName
+if ($null -eq $have) { Add-Put $Package }
+elseif ($have -ne (Get-FileHash $Package -Algorithm SHA256).Hash) { throw "$pkgName is published with other bytes: never replaced" }
+else { Note "$pkgName is already published, the same bytes" }
+# then the installer and the sums, then the manifest and its signature, the index last
+foreach ($f in $Setup, $Sums, $Manifest, $Sig, $Index) { Add-Put $f }
 $batchFile = Join-Path $Dist "upload.sftp"
 $batch | Set-Content $batchFile -Encoding ascii
 Step "uploading"
@@ -324,7 +362,7 @@ Invoke-Checked "sftp" { sftp -F none -i $ReleaseKey -o IdentitiesOnly=yes -o Use
 # ── 9. Fetched back ────────────────────────────────────────────────────────
 foreach ($f in $published) {
     $n = Split-Path -Leaf $f
-    $h = Get-Published $n
+    $h = Get-PublishedHash $n
     if ($h -ne (Get-FileHash $f -Algorithm SHA256).Hash) { throw "$n as served isn't what was uploaded" }
 }
 Step "published: $FeedUrl"

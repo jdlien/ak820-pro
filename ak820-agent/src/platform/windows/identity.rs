@@ -256,6 +256,39 @@ pub fn user_sid() -> Result<String, String> {
     sid_string(current_user_sid()?.sid())
 }
 
+/// Security attributes for a per-user named object: a protected DACL
+/// granting this user and SYSTEM, no one else (the plan's "Identity": the
+/// lifecycle mutex and the managed daemon's stop event).
+pub struct UserOnly {
+    sd: windows::Win32::Security::PSECURITY_DESCRIPTOR,
+    pub sa: windows::Win32::Security::SECURITY_ATTRIBUTES,
+}
+
+impl UserOnly {
+    pub fn new() -> Result<UserOnly, String> {
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{})(A;;GA;;;SY)", user_sid()?).encode_utf16().chain(Some(0)).collect();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None) }
+            .map_err(|e| format!("a security descriptor: {e}"))?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        Ok(UserOnly { sd, sa })
+    }
+}
+
+impl Drop for UserOnly {
+    fn drop(&mut self) {
+        unsafe { LocalFree(Some(HLOCAL(self.sd.0))) };
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Processes
 // ---------------------------------------------------------------------------
@@ -295,7 +328,11 @@ pub fn snapshot() -> Result<Vec<Entry>, String> {
     result
 }
 
-/// A process opened with the rights to verify, wait on and end it.
+/// A process opened to identify and wait on it: query and synchronise only
+/// (codex, the code's review, 3: asking for termination up front made an
+/// elevated process of the user's look like another account's). The handle
+/// keeps the pid from being reused while it is held, so [`Proc::terminate`]
+/// can ask for the termination right by pid and still reach this process.
 pub struct Proc {
     pub pid: u32,
     handle: HANDLE,
@@ -310,16 +347,44 @@ impl Drop for Proc {
     }
 }
 
+/// Why a process couldn't be opened, typed (codex, 3: no matching on text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenError {
+    /// It exited between the list and the open.
+    Gone,
+    /// Access denied: another account's, or protected.
+    Denied,
+    Other(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            OpenError::Gone => write!(f, "it exited"),
+            OpenError::Denied => write!(f, "access denied"),
+            OpenError::Other(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 impl Proc {
     pub fn open(pid: u32) -> Result<Proc, String> {
         Proc::try_open(pid).map_err(|e| format!("opening process {pid}: {e}"))
     }
 
-    pub(crate) fn try_open(pid: u32) -> windows::core::Result<Proc> {
-        let handle = unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)
-        }?;
-        Ok(Proc { pid, handle })
+    pub fn try_open(pid: u32) -> Result<Proc, OpenError> {
+        match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) } {
+            Ok(handle) => Ok(Proc { pid, handle }),
+            Err(e) if e.code() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult() => Err(OpenError::Gone),
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Err(OpenError::Denied),
+            Err(e) => Err(OpenError::Other(e.to_string())),
+        }
+    }
+
+    /// The session the process runs in (another account's process in
+    /// another session is that account's).
+    pub fn session(&self) -> Option<u32> {
+        session_of(self.pid)
     }
 
     /// The image's path as the system reports it (not yet resolved).
@@ -353,8 +418,28 @@ impl Proc {
         unsafe { WaitForSingleObject(self.handle, 0) != WAIT_TIMEOUT }
     }
 
+    /// End it. The termination right is asked for now, by pid: safe, since
+    /// this handle keeps the pid from being reused; and the new handle's
+    /// process is checked to be this one by its creation time.
     pub fn terminate(&self) -> Result<(), String> {
-        unsafe { TerminateProcess(self.handle, 1) }.map_err(|e| format!("ending process {}: {e}", self.pid))
+        if self.exited() {
+            return Ok(());
+        }
+        let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, self.pid) }
+            .map_err(|e| format!("ending process {} (it may be elevated): {e}", self.pid))?;
+        let same = created(h).is_some() && created(h) == created(self.handle);
+        let r = if same {
+            unsafe { TerminateProcess(h, 1) }.map_err(|e| format!("ending process {}: {e}", self.pid))
+        } else {
+            Err(format!("process {} isn't the one that was verified", self.pid))
+        };
+        unsafe { CloseHandle(h).ok() };
+        r
+    }
+
+    /// When it started (100 ns ticks): a generation's identity.
+    pub fn created(&self) -> Option<u64> {
+        created(self.handle)
     }
 
     /// Its command line (`ProcessCommandLineInformation`, Windows 8.1 on,
@@ -362,6 +447,27 @@ impl Proc {
     pub fn command_line(&self) -> Result<String, String> {
         command_line(self.handle).map_err(|e| format!("process {}'s command line: {e}", self.pid))
     }
+}
+
+fn created(h: HANDLE) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) }.ok()?;
+    Some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+}
+
+/// The system time now, in the units of [`Proc::created`].
+pub fn now_filetime() -> u64 {
+    let ft = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
+}
+
+/// A process's session, or `None` when it can't be told.
+pub fn session_of(pid: u32) -> Option<u32> {
+    let mut s = 0u32;
+    unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s) }.ok()?;
+    Some(s)
 }
 
 fn command_line(h: HANDLE) -> Result<String, String> {
@@ -410,19 +516,15 @@ pub fn classify(pid: u32, roots: &Roots) -> Verdict {
     let p = match Proc::try_open(pid) {
         Ok(p) => p,
         // gone between the snapshot and the open: nothing to act on
-        Err(e) if e.code() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult() => {
-            return Verdict::NotOurs
-        }
-        // another account's process, or a protected one: not ours to touch,
-        // but nothing proves what it runs, so it counts as unknown
-        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
-            return Verdict::Unknown(format!("process {pid}: access denied (another account's?)"))
-        }
-        Err(e) => return Verdict::Unknown(format!("opening process {pid}: {e}")),
+        Err(OpenError::Gone) => return Verdict::NotOurs,
+        // nothing proves what it runs or whose it is: unknown, and callers
+        // refuse (codex, 3)
+        Err(e) => return Verdict::Unknown(format!("process {pid}: {e}")),
     };
     match p.user_is_mine() {
         Ok(true) => {}
         Ok(false) => return Verdict::NotOurs,
+        Err(_) if p.exited() => return Verdict::NotOurs,
         Err(e) => return Verdict::Unknown(e),
     }
     let image = match p.image().and_then(|i| final_path(&i)) {
