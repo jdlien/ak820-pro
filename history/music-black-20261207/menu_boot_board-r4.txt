@@ -1,0 +1,2 @@
+on the Bootloader page; clicking to enter it
+PASS: 0C45:7140 after 3.4 s

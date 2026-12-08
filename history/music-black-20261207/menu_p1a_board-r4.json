@@ -1,0 +1,1497 @@
+{
+ "steps": [
+  {
+   "what": "open (reset pass)",
+   "ms": 422,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 0,
+   "inv": 0
+  },
+  {
+   "what": "to Diagnostics",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 11,
+   "inv": 0
+  },
+  {
+   "what": "Diagnostics",
+   "ms": 319,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 1,
+   "inv": 0
+  },
+  {
+   "what": "to Reset counters",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 4,
+   "inv": 0
+  },
+  {
+   "what": "Reset counters",
+   "ms": 212,
+   "owner": "menu",
+   "screen": 26,
+   "cursor": 0,
+   "inv": 0
+  },
+  {
+   "what": "reset",
+   "ms": 213,
+   "owner": "menu",
+   "screen": 26,
+   "cursor": 1,
+   "inv": 0
+  },
+  {
+   "what": "back to Diagnostics",
+   "ms": 421,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 4,
+   "inv": 0
+  },
+  {
+   "what": "Reset counters again",
+   "ms": 211,
+   "owner": "menu",
+   "screen": 26,
+   "cursor": 0,
+   "inv": 0
+  },
+  {
+   "what": "cancel it",
+   "ms": 214,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 4,
+   "inv": 0
+  },
+  {
+   "what": "close (reset pass)",
+   "ms": 107,
+   "owner": "dash",
+   "screen": 0,
+   "cursor": 255,
+   "inv": 0
+  },
+  {
+   "what": "open",
+   "ms": 423,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 4645
+  },
+  {
+   "what": "down 1",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5605
+  },
+  {
+   "what": "down 2",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5765
+  },
+  {
+   "what": "down 3",
+   "ms": 112,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5861
+  },
+  {
+   "what": "down 4",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5861
+  },
+  {
+   "what": "down 5",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 5,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5861
+  },
+  {
+   "what": "down 6",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 6,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5861
+  },
+  {
+   "what": "down 7",
+   "ms": 324,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 7,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5861
+  },
+  {
+   "what": "down 8",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 8,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5861
+  },
+  {
+   "what": "down 9",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 9,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 5861
+  },
+  {
+   "what": "down 10",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 10,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6277
+  },
+  {
+   "what": "down 11",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 11,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6277
+  },
+  {
+   "what": "down 12",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 12,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6277
+  },
+  {
+   "what": "down 13",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 13,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6277
+  },
+  {
+   "what": "wrap down",
+   "ms": 320,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6277
+  },
+  {
+   "what": "wrap up",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 13,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "back to the top",
+   "ms": 322,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to Power",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Power",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 18,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to another mode",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 18,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "commit it",
+   "ms": 424,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Power again",
+   "ms": 320,
+   "owner": "menu",
+   "screen": 18,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to the original",
+   "ms": 112,
+   "owner": "menu",
+   "screen": 18,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "commit the original",
+   "ms": 319,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to Clock",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 5,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Clock",
+   "ms": 323,
+   "owner": "menu",
+   "screen": 19,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Clock ticking, 5 s",
+   "ms": 0,
+   "owner": "menu",
+   "screen": 19,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to another clock",
+   "ms": 217,
+   "owner": "menu",
+   "screen": 19,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "commit it",
+   "ms": 427,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 5,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Clock again",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 19,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to the original",
+   "ms": 216,
+   "owner": "menu",
+   "screen": 19,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "commit the original",
+   "ms": 322,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 5,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Clock to cancel",
+   "ms": 323,
+   "owner": "menu",
+   "screen": 19,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "move",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 19,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "cancelled",
+   "ms": 215,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 5,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to Battery",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 6,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Battery",
+   "ms": 319,
+   "owner": "menu",
+   "screen": 61,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Battery's preview, 3 s",
+   "ms": 0,
+   "owner": "menu",
+   "screen": 61,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to the other readout",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 61,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "commit it",
+   "ms": 422,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 6,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Battery again",
+   "ms": 316,
+   "owner": "menu",
+   "screen": 61,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to the original",
+   "ms": 112,
+   "owner": "menu",
+   "screen": 61,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "commit the original",
+   "ms": 325,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 6,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to Profiles",
+   "ms": 317,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 7,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles' row, its compare, 3 s",
+   "ms": 0,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 7,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles",
+   "ms": 322,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 2",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 3",
+   "ms": 112,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 4",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 5",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 5,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 6",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 6,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 7",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 7,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 8",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 8,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 0",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles row 1",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 66,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Profiles back",
+   "ms": 216,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 7,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to Music",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 8,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music",
+   "ms": 317,
+   "owner": "menu",
+   "screen": 27,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music to Back",
+   "ms": 112,
+   "owner": "menu",
+   "screen": 27,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music to Elapsed",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 27,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music to Remaining",
+   "ms": 214,
+   "owner": "menu",
+   "screen": 27,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music to Music+clock",
+   "ms": 213,
+   "owner": "menu",
+   "screen": 27,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music+clock's preview ticking, 3 s",
+   "ms": 0,
+   "owner": "menu",
+   "screen": 27,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music to Off",
+   "ms": 216,
+   "owner": "menu",
+   "screen": 27,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Music cancelled",
+   "ms": 215,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 8,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to Help",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 12,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Help",
+   "ms": 319,
+   "owner": "menu",
+   "screen": 21,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Shortcuts",
+   "ms": 319,
+   "owner": "menu",
+   "screen": 29,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Shortcuts page 2",
+   "ms": 317,
+   "owner": "menu",
+   "screen": 29,
+   "cursor": 7,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Shortcuts page 1",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 29,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "Shortcuts back",
+   "ms": 320,
+   "owner": "menu",
+   "screen": 21,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "to More info",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 21,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 6714
+  },
+  {
+   "what": "More info",
+   "ms": 322,
+   "owner": "menu",
+   "screen": 25,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "More info page 2",
+   "ms": 319,
+   "owner": "menu",
+   "screen": 25,
+   "cursor": 7,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "More info page 1",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 25,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "More info back",
+   "ms": 316,
+   "owner": "menu",
+   "screen": 21,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Help back",
+   "ms": 215,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 12,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "to Diagnostics",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 11,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Diagnostics",
+   "ms": 322,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "System info",
+   "ms": 320,
+   "owner": "menu",
+   "screen": 22,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "System info back",
+   "ms": 323,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "to Health",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Health page",
+   "ms": 317,
+   "owner": "debug",
+   "screen": 0,
+   "cursor": 255,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "back from Health",
+   "ms": 427,
+   "owner": "menu",
+   "screen": 20,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Diagnostics back",
+   "ms": 216,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 11,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "to Reset settings",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 10,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Reset settings",
+   "ms": 213,
+   "owner": "menu",
+   "screen": 74,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Reset settings cancelled",
+   "ms": 324,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 10,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "to Lighting",
+   "ms": 319,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Lighting",
+   "ms": 320,
+   "owner": "menu",
+   "screen": 40,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Effect",
+   "ms": 322,
+   "owner": "menu",
+   "screen": 42,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "preview the next effect",
+   "ms": 112,
+   "owner": "menu",
+   "screen": 42,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Effect cancelled",
+   "ms": 217,
+   "owner": "menu",
+   "screen": 40,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "to Brightness",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 40,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "Brightness",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 43,
+   "cursor": 175,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7013
+  },
+  {
+   "what": "brightness up",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 43,
+   "cursor": 179,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7290
+  },
+  {
+   "what": "brightness down",
+   "ms": 107,
+   "owner": "menu",
+   "screen": 43,
+   "cursor": 163,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Brightness cancelled",
+   "ms": 215,
+   "owner": "menu",
+   "screen": 40,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Brightness again",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 43,
+   "cursor": 175,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Brightness cancelled again",
+   "ms": 217,
+   "owner": "menu",
+   "screen": 40,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to Hue",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 40,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Hue",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 44,
+   "cursor": 137,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "hue up 1",
+   "ms": 108,
+   "owner": "menu",
+   "screen": 44,
+   "cursor": 138,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "hue up 2",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 44,
+   "cursor": 139,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "hue up 3",
+   "ms": 106,
+   "owner": "menu",
+   "screen": 44,
+   "cursor": 140,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "hue up 4",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 44,
+   "cursor": 141,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "hue down, fast",
+   "ms": 108,
+   "owner": "menu",
+   "screen": 44,
+   "cursor": 117,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Hue cancelled",
+   "ms": 213,
+   "owner": "menu",
+   "screen": 40,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Lighting back",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to Screen",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Screen",
+   "ms": 315,
+   "owner": "menu",
+   "screen": 41,
+   "cursor": 70,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "screen up",
+   "ms": 108,
+   "owner": "menu",
+   "screen": 41,
+   "cursor": 71,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Screen cancelled",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to Connection",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Connection, off BT",
+   "ms": 213,
+   "owner": "menu",
+   "screen": 55,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Connection back",
+   "ms": 426,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Connection, on BT 2",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "BT 2 again: nothing",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to BT 3",
+   "ms": 111,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "BT 3: a select (not sent: the stand-in)",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 3,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to BT 1",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "BT 1",
+   "ms": 107,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to Pair a device",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Pair a device (BT 2)",
+   "ms": 211,
+   "owner": "menu",
+   "screen": 60,
+   "cursor": 16,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "stop it",
+   "ms": 426,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to Pair a device again",
+   "ms": 110,
+   "owner": "menu",
+   "screen": 52,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Pair a device again",
+   "ms": 212,
+   "owner": "menu",
+   "screen": 60,
+   "cursor": 17,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to Indicators",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Indicators",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 51,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Lock lights",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 53,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "lock lights up",
+   "ms": 108,
+   "owner": "menu",
+   "screen": 53,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "lock lights up, fast",
+   "ms": 108,
+   "owner": "menu",
+   "screen": 53,
+   "cursor": 11,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Lock lights cancelled",
+   "ms": 215,
+   "owner": "menu",
+   "screen": 51,
+   "cursor": 1,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "to Charging light",
+   "ms": 109,
+   "owner": "menu",
+   "screen": 51,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Charging light",
+   "ms": 318,
+   "owner": "menu",
+   "screen": 54,
+   "cursor": 0,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "charging light up, fast",
+   "ms": 107,
+   "owner": "menu",
+   "screen": 54,
+   "cursor": 6,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Charging light cancelled",
+   "ms": 217,
+   "owner": "menu",
+   "screen": 51,
+   "cursor": 2,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "Indicators back",
+   "ms": 321,
+   "owner": "menu",
+   "screen": 17,
+   "cursor": 4,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  },
+  {
+   "what": "close",
+   "ms": 108,
+   "owner": "dash",
+   "screen": 0,
+   "cursor": 255,
+   "inv": 0,
+   "over15": 0,
+   "pass_max_us": 7498
+  }
+ ],
+ "meas": {
+  "piece_us": 4453,
+  "op_us": 21882,
+  "pass_max_us": 7498,
+  "over15": 0,
+  "repaint_ms": 360,
+  "tgen": 94,
+  "settled": 85,
+  "superseded": 9,
+  "band_ms": 1,
+  "page": 0,
+  "dbg_gen": 4,
+  "dbg_done_gen": 4,
+  "committed": 201,
+  "passes": 24662,
+  "token": 2,
+  "health_gen": 2,
+  "dbg_sec": 34,
+  "rtc_sec": 4,
+  "aliased": false
+ },
+ "fails": [],
+ "slow": []
+}
