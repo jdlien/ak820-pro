@@ -77,3 +77,76 @@ An interrupted program operation can leave the application erased and the keyboa
 gates, taken; the feed (the latest release's signed manifest) for an older
 app, taken; the bootloader instruction per firmware version and the BUSY
 retry, taken.
+
+## Verify 1 (on revision 2)
+
+## Must-fix
+
+- **M1 — Restart recovery is incomplete.** The helper can verify, reboot into `8009`, and exit before the agent records `flashed`. The journal then says `flashing`, but its only writer-gone rule expects `7140`. Persist the backup and erase authorization before handoff. On restart, reconcile the writer lock, this attempt’s durable checksum and exit result, and the device at the recorded port. Restore a verified target already in QMK. Hold on missing or conflicting evidence. Also handle a pre-erase cancellation that leaves the board in ROM. [Plan:64](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:64) · [sonixflasher.c:1058](/Users/jdlien/code/ak820-pro/SonixFlasherC/sonixflasher.c:1058)
+- **M1 — `setsid()` does not establish survival under launchd.** It changes the POSIX session and process group. The repository supplies no survival test for either `kickstart -k` or SMAppService unregister/bootout. Bootout also removes the coordinator until registration resumes. Gate both operations on the installed job with a harmless writer, identify the *same* writer through completion, then verify restore after restart or re-registration. Use a separately managed writer if either teardown kills it. [Plan:72](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:72) · [Model.swift:100](/Users/jdlien/code/ak820-pro/ak820-agent/macos-app/Sources/AK820Agent/Model.swift:100) · [Model.swift:164](/Users/jdlien/code/ak820-pro/ak820-agent/macos-app/Sources/AK820Agent/Model.swift:164)
+- **M2 — Rename claims one directory entry.** A repeated ID can replace a prior claim on macOS, distinct IDs can both be claimed, and a crash can strand a claim before its journal exists. Require exclusive creation per ID, recovery of claimed requests, and one board-wide writer lock. Serialize Cancel with durable erase authorization and acknowledge which won. Drain outstanding I/O and gate every board CLI entry point. Mac `info` opens directly, and non-seizing clients receive each other’s reports. [Plan:94](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:94) · [cli.rs:113](/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/macos/cli.rs:113) · [device.rs:16](/Users/jdlien/code/ak820-pro/ak820-agent/src/platform/macos/device.rs:16)
+- **M3/M5 — The normal identity chain is resolved. The unclaimed-bootloader path bypasses it.** Location-bound open and a fresh target token protect the normal restore. A lone `7140` identifies a Sonix family and supplies no source token, panel, asset CRC or backup provenance. The window offers erase even without a backup. Default to cold exit for identification and backup. Reserve interrupted-flash recovery for a matching transaction. [Plan:171](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:171) · [Plan:247](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:247) · [sonixflasher.c:118](/Users/jdlien/code/ak820-pro/SonixFlasherC/sonixflasher.c:118) · [flash.sh:125](/Users/jdlien/code/ak820-pro/flash.sh:125)
+- **M4 — Authenticate the bytes actually programmed.** The agent must verify the manifest signature and selected row itself, including on resume. Its pathname hash followed by the helper’s size check still permits a same-size replacement. Have the helper hash a private buffer against the authenticated digest, reject invalid size or alignment, and program that buffer. The C code reopens the path and can pad it. [Plan:135](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:135) · [sonixflasher.c:628](/Users/jdlien/code/ak820-pro/SonixFlasherC/sonixflasher.c:628) · [sonixflasher.c:839](/Users/jdlien/code/ak820-pro/SonixFlasherC/sonixflasher.c:839)
+- **M4 — The release contract needs a compatible schema and signer.** v0.6.0’s JSON omits image length and asset CRC. The CRC is in `FIRMWARE.txt`, and the uploader rejects changed published bytes. Backfill under a new signed filename or start eligibility later. Sign the final staged bytes in JD’s Mac Terminal after `--prepare`, using `sign_update -p --account ak820-agent`, and verify before upload. Pin the Sparkle public key in the agent on both platforms. Windows currently trusts a different key and signature format. [release-firmware.sh:118](/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:118) · [manifest fields:151](/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:151) · [immutability check:202](/Users/jdlien/code/ak820-pro/scripts/release-firmware.sh:202) · [release-macos.sh:131](/Users/jdlien/code/ak820-pro/scripts/release-macos.sh:131) · [Windows keys:25](/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/update.rs:25) · [signature parser:168](/Users/jdlien/code/ak820-pro/ak820-agent/windows-app/src/manifest.rs:168)
+- **M5/M6 — Correct restore order and power admission.** Stage profile pages, apply/flush/read back live settings, then commit the saved side. Revision 2 reverses the first two operations. Keep the partial-result rules and disclose oversized macros before consent. The battery-log loss is now disclosed. For power, an unknown level cannot be compared to a threshold, and a failed telemetry read cannot establish slider position from that reply. Require fresh positive power evidence at bootloader handoff, accounting for the ten-minute manual wait. Refuse unresolved supply and battery-with-cut. [Plan:165](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:165) · [Plan:218](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:218) · [ak820profiles.py:628](/Users/jdlien/code/ak820-pro/hostagent/ak820profiles.py:628) · [ak820battery.py:195](/Users/jdlien/code/ak820-pro/hostagent/ak820battery.py:195) · [flash.sh:224](/Users/jdlien/code/ak820-pro/flash.sh:224)
+
+## Should-fix
+
+- **S1 resolved. S2 partial. S3 needs one wording correction.** Bundling, signed libusb, the clean-Mac check and corresponding-source delivery are specified. The latest signed manifest enables discovery, but choosing a panel cannot establish whether an unknown source would be downgraded. Define historical lookup or refusal, and document how a v0.6.0 user reaches the first updater-capable app through **Show the Update**. The bounded BUSY retry and `Fn+Esc` are correct. For v0.2–v0.5, Bootloader is on **page two of the top-level menu**. [Plan:200](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:200) · [Plan:106](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:106) · [Updates.swift:45](/Users/jdlien/code/ak820-pro/ak820-agent/macos-app/Sources/AK820Agent/Updates.swift:45) · [ak820bootloader.py:64](/Users/jdlien/code/ak820-pro/hostagent/ak820bootloader.py:64) · [menu evidence:62](/Users/jdlien/code/ak820-pro/plans/SETTINGS-PROFILES-PLAN.md:62)
+
+## Note
+
+**M7 — All four gates can fail, but several can pass without proving their claim.** F1’s cross-restore is observable. Its zero-erase check needs an instrumented handoff reachable by a valid control. F2 needs both teardown cases above, exactly one writer, and a crash after QMK returns. F3 needs counted outcomes for duplicate ID and Cancel, including zero erases when Cancel wins. F4 has observable clean-install, device-selection and foreign-reply checks. Specify a Windows coordinator termination and restart for its interruption test. This was a read-only review. No job or keyboard was exercised. [Phase gates:259](/Users/jdlien/code/ak820-pro/plans/FIRMWARE-UPDATE-PLAN.md:259)
+
+**NOT READY**
+### Dispositions (revision 3)
+
+- **M1, restart recovery: taken.** An `authorized` phase written before the
+  writer starts (the backup set published, power admitted, Cancel
+  arbitrated); the writer's own evidence (`writer.json`, `writer-result.json`);
+  a restart that reconciles the writer, its evidence and the device at the
+  location, restores a verified target found on QMK, reflashes only a
+  verified image onto the bootloader at the location, and holds on anything
+  else; a cancelled transaction's bootloader left by `--reboot-only`.
+- **M1, `setsid`: taken.** Survival is spike S1, on the installed app, under
+  both `kickstart -k` and SMAppService's unregister and register, with the
+  same writer identified through completion; a separately managed launchd
+  job if either kills it.
+- **M2, the claim: taken.** An exclusive `mkdir` per ID as the claim; a
+  board-wide writer lock held by every entry point that opens the board (the
+  agent's traffic and every board CLI command); a claimed request with no
+  complete journal recovered as cancelled; Cancel and the erase decided in
+  one step under the lock, with the result naming which won; the agent's
+  outstanding exchange finished and the queue drained before it holds the
+  lock.
+- **M3/M5, the unclaimed bootloader: taken.** It isn't flashed; it's taken
+  out (`--reboot-only`, or the cold power-off) and then updated as normal,
+  with its own backup. Only a matching interrupted transaction flashes a
+  board found in the bootloader.
+- **M4, the programmed bytes: taken.** The agent verifies the signature and
+  the row itself, at the claim and at every resume (`ed25519-dalek` and
+  `sha2`, the Windows app's crates, pinned; proposed to JD as the agent's
+  first macOS dependencies); the fork reads the image into memory, rejects a
+  bad size or alignment, checks its SHA-256 and length, and programs that
+  buffer without reopening the file.
+- **M4, the release contract: taken.** A new signed schema,
+  `firmware-release.json` (lengths, the assets' CRC, and the history of every
+  released token), beside the manifest the script never rewrites; signed in
+  JD's Terminal after `--prepare` with `sign_update -p --account
+  ak820-agent`, verified before upload; the Sparkle public key pinned in the
+  agent on both platforms. v0.6.0 can be backfilled under the new name.
+- **M5/M6, the restore order and power: taken.** The pages staged, the live
+  settings applied, flushed and read back, then the commit with the side, as
+  `ak820profiles.py` does; the oversized macros said before the start; power
+  admitted only on fresh positive evidence (on USB, or battery with a known
+  level and no cut), read before the jump and every minute through the
+  manual wait, the newest under a minute old when the bootloader appears.
+- **S2: taken.** The feed's history resolves every released token; an
+  unknown one is a dev or unreleased build, confirmed by the owner; the
+  route to the first updater app through `minimumFirmware` and **Show the
+  Update**. **S3: fixed,** Bootloader at the top of the second page for
+  v0.2.0 to v0.5.0.
+- **M7, the gates: taken.** F1's handoff an instrumented fake flasher with a
+  valid control and counted zero invocations; S1 before F2; F2's teardown
+  cases with exactly one writer and a crash after QMK returns; F3's counted
+  duplicate and Cancel outcomes; F4's coordinator terminated and restarted.

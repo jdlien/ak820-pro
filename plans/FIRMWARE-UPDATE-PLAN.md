@@ -1,6 +1,6 @@
 # Firmware updates from AK820 Agent (2026-12-08)
 
-**Status: a plan, revision 2 (after codex's review,
+**Status: a plan, revision 3 (after codex's review and its verify,
 [`review-codex-firmware-update-plan-2026-12-08.md`](review-codex-firmware-update-plan-2026-12-08.md)); not built.**
 The goal: the owner of a keyboard on an older release updates its firmware
 from the app, without a clone, a terminal or `flash.sh`. Mac first; Windows
@@ -11,6 +11,9 @@ v0.6.0", and then the only way to get it is `flash.sh` from a clone.
 
 **Decided (JD, 12-08):** the firmware is signed (F-A); `sonixflasher` is
 bundled, not rewritten (F-B), the repository being GPLv3 since `dbf4982`.
+**Proposed here:** the agent verifies the signature itself, with
+`ed25519-dalek` and `sha2`, the crates the Windows app already pins: the
+agent's first dependencies on macOS.
 
 ## What `flash.sh` does, which is the spec
 
@@ -43,7 +46,9 @@ slot in use, the saved battery level (shown as "Charge" on USB until a full
 charge or 30 min unplugged), the clock's learned rate (back within minutes
 on USB), and the battery log, which the app doesn't keep (a diagnostic for
 the bench; `flash.sh` still dumps it). The keymap, the knob, the macros, the
-lighting, the profiles and the live settings are kept.
+lighting, the profiles and the live settings are kept, except macros too
+big for the new firmware's buffer, which stay in the backup (said before the
+start when the backup's macros exceed it).
 
 ## The design
 
@@ -52,92 +57,142 @@ lighting, the profiles and the live settings are kept.
 **The agent, on the app's request.** It owns the board's raw HID
 (exclusively on the Mac) and is the one clock owner, so no second process
 flashes beside it. The CLI (`ak820 firmware status|backup|restore|update`)
-runs the same core for testing and for a clone, and refuses beside a running
-agent, as `ak820 clock` does, through the same lock.
+runs the same core for testing and for a clone.
 
-**One transaction, journaled.** Every update is a transaction with an ID,
-recorded in the agent's state folder (`firmware/<id>/journal.json`, written
-by write-then-rename at each phase): the request, the source board (its
-token and USB location), the target (tag, flavour, token, image digest), the
-backup set, the phase, and the result. The phases: `requested`, `verified`,
-`backed-up`, `awaiting-bootloader`, `flashing`, `flashed`, `restoring`, `done`
-or `failed:<phase>`. **A restarted agent reads the journal first** and
-resumes: a transaction before `flashing` is cancelled safely (nothing
-erased); one in `flashing` waits for the flasher (below) or, if it's gone,
-finds the board in the bootloader and flashes the verified image again; one
-in `flashed` or `restoring` restores from the journal's backup set. It never
-backs up again after `awaiting-bootloader`, so factory defaults can't
-replace the owner's snapshot.
+**One board-wide writer lock** (`firmware/board.lock`, flock, held from the
+claim to the end of the restore): every entry point that talks to the board,
+the agent's own clock, media, health, radio and lock-light traffic, and every
+CLI command that opens it (`info`, `health`, `clock`, `lighting` among them),
+takes or checks it, and refuses while a transaction holds it. Taking it,
+the agent finishes its outstanding exchange, drains the queue, and holds the
+clock's owner lock; releasing it, it resumes all of them, and the clock syncs
+as the board re-enumerates. Its status file keeps its heartbeat throughout,
+so the app never takes it for stale.
 
-**The flasher outlives the agent.** It runs as its own process in a new
-session (`setsid`), so a restart of the agent's launchd job doesn't take it
-down, holding the transaction's lock file with its PID, its output to
-`firmware/<id>/flasher.log`, and its exit status written there. A gate (F2)
-kills the agent's job mid-flash, by `launchctl kickstart -k`, and requires
-the flash to finish and the restarted agent to restore.
+**One transaction, journaled.** Each is a directory, `firmware/<id>/`, made
+with an exclusive `mkdir` (the claim: a second claim of the same ID fails),
+holding `journal.json` written by write-then-rename and `fsync` at each
+phase: `claimed`, `verified`, `backed-up`, `authorized`,
+`awaiting-bootloader`, `flashing`, `flashed`, `restoring`, `done`, or
+`failed:<phase>`. It records the request, the source board (token and USB
+location), the target (tag, flavour, token, length, digest), the published
+backup set, and the result.
 
-**Nothing else touches the board during it.** From `verified` to `done` the
-agent sends no clock, media, health, radio or lock-light traffic, holds the
-clock's owner lock (no other owner can start), and refuses a CLI that wants
-the board. It resumes all of them after, and the clock syncs as the board
-re-enumerates. Its status file keeps its heartbeat throughout, so the app
-never takes it for stale.
+**The writer and its evidence.** At `authorized` (the backup set published,
+the power admitted, Cancel arbitrated: below) the agent starts the flasher.
+The flasher records its own evidence in the transaction's directory, each by
+write-then-rename: `writer.json` (its PID, start time and the image digest)
+before it opens the device, and `writer-result.json` (the checksum line, its
+exit status, the time) when it ends.
+
+**A restart reconciles; it never guesses.** A restarted agent reads every
+unfinished journal first and compares three things: the writer (alive, by
+its PID and start time; or its result file), the evidence of this attempt,
+and the device at the recorded location. Then:
+- before `authorized`: the transaction is cancelled, and nothing has been
+  erased. A board left in the bootloader by a cancelled transaction is told
+  to go back (`--reboot-only`, below), or the window gives the cold power-off;
+- the writer alive: wait for it;
+- the writer's result a verified checksum, and the board on QMK at the
+  location with the target's token: restore from the journal's set;
+- the board in the bootloader at the location, and no verified result: flash
+  the journal's verified image again;
+- anything else (the board absent, at another location, with another token,
+  or the evidence missing or contradictory): **hold**, say so in the window,
+  and touch nothing until the owner chooses. Never a second backup after
+  `authorized`: factory defaults can't replace the owner's snapshot.
+
+**The writer outlives the agent: to be proven, not assumed.** The plan
+starts it in its own session (`setsid`), but `setsid` changes the POSIX
+session and process group, not what launchd tears down. **Spike S1, before
+F2:** on the installed app, a harmless writer (a process that only writes
+its evidence, a minute long) started by the agent, then the agent's job
+killed by `launchctl kickstart -k`, then by the app's SMAppService
+unregister and register: the same writer (PID and start time) must finish
+and leave its result, and the restarted agent must reconcile it. If either
+teardown kills it, the writer runs as a separately managed launchd job
+instead (one the app registers for the flash), and S1 runs again on that.
 
 **The app stays out of the way.** While the status file shows a transaction
-past `requested`, the app doesn't repair or restart the agent, doesn't let
-the switch turn it off (it says why), and holds a Sparkle installation until
-the transaction ends (the update's own window waits; a background check
-doesn't terminate the app mid-update).
+past `claimed`, the app doesn't repair, restart or unregister the agent,
+doesn't let the switch turn it off (it says why), and holds a Sparkle
+installation until the transaction ends (the update's window waits; a
+background check doesn't terminate the app mid-transaction).
 
 ### The request
 
-The app publishes `firmware/requests/<id>.json` by write-then-rename: the ID,
+The app writes `firmware/requests/<id>.json` by write-then-rename: the ID,
 the source board as the app saw it (token and USB location), the target tag
-and flavour, the signed manifest's bytes and signature, an expiry (10 min),
-and the staged image's path. The agent **claims** a request by renaming it
-into its transaction folder; a second request while one runs gets a `busy`
-result, an expired or mismatched one a `refused` result, and a retried ID
-gets the recorded result, never a second run. **Cancel** is
-`firmware/requests/<id>.cancel`, honoured until the flasher starts: the agent
-checks it before authorizing the erase, never after.
+and flavour, the signed manifest and its signature, an expiry (10 min), and
+the staged image's path. The agent claims it with the exclusive `mkdir`
+above, under the writer lock: a request whose ID already has a directory
+gets that transaction's recorded result, never a second run; a second ID
+while one runs gets `busy`; an expired or mismatched one gets `refused`. A
+request claimed by an agent that then died before its journal is complete is
+recovered at the next start as `claimed`, which cancels cleanly.
+
+**Cancel** is `firmware/requests/<id>.cancel`. The agent decides between it
+and the erase under the writer lock: it checks for the cancel file and
+writes `authorized` in one step, so exactly one wins, and the result names
+which (`cancelled` or `authorized`). After `authorized` a Cancel is refused,
+and the window says the flash has started.
 
 ### Which build, and the firmware feed
 
-- **The running build:** health page 6's token over USB, read fresh, through
-  the signed manifests (below) and the bundled `firmware-releases.json`. It
-  gives the release and the flavour. An unknown token (a dev build, or a
-  release newer than the app's table that the feed doesn't name) asks which
-  panel, with how to tell (the screen upside down or colour-inverted on the
-  wrong one). A firmware addition for later: the panel variant in a health
-  page.
-- **The feed:** the latest release's `firmware-manifest.json` and its
-  signature (`releases/latest/download/`), so an older app learns of a newer
-  firmware without an app update. Each release's manifest binds the tag, each
-  flavour's file name, token and SHA-256, and the assets' CRC.
-- **What it refuses:** a manifest with a bad or missing signature, a row that
-  doesn't match, a target older than the running release (no downgrades
-  here), a flavour the release doesn't ship (fpb is optional at release), and
-  a release whose assets differ from the board's (that flash stays
-  `ak820ctl`'s; the app points to the release notes). The app only offers
-  signed manifests. v0.6.0's can be signed after the fact (its manifest is on
-  the release; the signature is uploaded beside it), so it becomes a target
-  too; older releases stay `flash.sh`'s.
+- **The feed:** the latest release's `firmware-release.json` and its
+  signature, `firmware-release.json.sig`, at `releases/latest/download/`. A
+  new schema beside the existing manifest, which the release script never
+  rewrites once it is published: the tag; each flavour's file name, token,
+  length and SHA-256; the assets' CRC; and the **history**, every released
+  build's token, tag and flavour (today's `firmware-releases.json`), so an
+  older app learns of a newer firmware, and of every released token, without
+  an app update.
+- **The running build:** health page 6's token over USB, read fresh, looked
+  up in the feed's history (and the bundled table). A released token gives
+  the release and the flavour. **An unknown token** is a dev build or an
+  unreleased one: the app says so, asks which panel (how to tell: the screen
+  upside down or colour-inverted on the wrong one), and asks the owner to
+  confirm that it may replace newer code with the latest release. A firmware
+  addition for later: the panel variant in a health page.
+- **What it refuses:** a feed with a bad or missing signature, a row that
+  doesn't match, a released source newer than the target (no downgrades), a
+  flavour the release doesn't ship (fpb is optional at release), and a target
+  whose assets' CRC differs from the source release's (that flash stays
+  `ak820ctl`'s; the app points to the release notes; an unknown source with
+  a changed CRC is refused too).
+- **Eligibility** starts with the first release that publishes
+  `firmware-release.json`. v0.6.0 can be added after the fact under that
+  name (its manifest omits the length and the assets' CRC, which
+  `FIRMWARE.txt` and the files give), signed and uploaded beside it.
+- **Reaching the updater app:** the first app release that can update the
+  firmware names the oldest firmware it works with (v0.6.0's, or older if
+  its guard allows) as its `minimumFirmware`, so Sparkle offers it without
+  the firmware warning, and it then offers the firmware itself. An owner on
+  a firmware older than that sees the guard's warning, and **Show the
+  Update** installs the app anyway.
 
 ### The signature (F-A)
 
-`release-firmware.sh` signs the exact bytes of `firmware-manifest.json` with
-the same Ed25519 key that signs the Mac app's updates (Sparkle's
-`sign_update`, account `ak820-agent`, in JD's keychain, so the step runs in
-JD's Terminal as `release-macos.sh` does), and uploads
-`firmware-manifest.json.sig`. The apps verify it with the public key they
-already embed (`SUPublicEDKey`; CryptoKit's Curve25519 on the Mac, Warren's
-Ed25519 verifier on Windows), so one key authorizes both the app and the
-firmware. The app downloads the image to the agent's staging folder, checks
-its length and SHA-256 against the verified manifest, and hands the agent the
-manifest and its signature; **the agent checks the staged image's SHA-256
-(CommonCrypto on the Mac, CNG on Windows) right before it starts the
-flasher**, so what is flashed is what was signed, even if the file changed
-in between.
+**Made:** after `release-firmware.sh --prepare` writes the release's
+`firmware-release.json`, in JD's Terminal (the key is in his keychain;
+`release-macos.sh`'s reason), `sign_update -p --account ak820-agent` over
+its final bytes gives the Ed25519 signature, which the script verifies
+against the public key before it uploads both. The key is Sparkle's: one key
+authorizes both the app and the firmware.
+
+**Checked by the agent, on both platforms,** with that public key pinned in
+the agent (the Mac app's `SUPublicEDKey`; on Windows the same key, beside
+the app's own update key, which stays for the app's updates). The agent
+verifies the signature and the selected row itself: when it claims the
+request, and again on every resume. The app's own check is only for its
+window.
+
+**The bytes programmed are the bytes signed.** The agent hands our fork of
+the flasher the image's path, its length and the row's SHA-256. The fork
+reads the whole file into memory, rejects a size or alignment the chip can't
+take (no padding), hashes the buffer, compares it with the digest, and only
+then erases, programming from that buffer and never reopening the file. A
+replaced or truncated file fails before the erase.
 
 ### The backups
 
@@ -147,9 +202,9 @@ in between.
   the encoders and macros, the lighting, the profiles block and the live
   record, and a `set.json` naming the source token, the USB location, the
   time and each component's result. **Published (renamed into place) only
-  when every part is written and read back,** and the agent proceeds only
-  past a published set. A failed backup keeps the previous set and refuses
-  the erase. The last three sets are kept.
+  when every part is written and read back,** and nothing past `backed-up`
+  happens without a published set. A failed backup keeps the previous set
+  and refuses the erase. The last three sets are kept.
 - **Validated before the erase:** each profile record's CRC, and the
   profiles against the target's geometry (`fits`: seven profiles since
   10-27), so nothing that can't be restored is found out after the erase.
@@ -162,19 +217,21 @@ in between.
 ### The guards
 
 - **The USB cable in,** the board answering on USB, and one AK820 on the bus.
-- **Power:** read fresh from the board just before the request is accepted.
-  Refused when it runs on battery with the RGB cut latched, or with the level
-  unknown below the cut's threshold; refused when the power state can't be
-  read, unless the slider is on the cable position (the board then runs from
-  USB). The message says how to fix it: charge it, or move the slider to the
-  cable.
+- **Power: fresh, positive evidence.** The board's power state is read just
+  before the bootloader request (the dev jump), and every minute while the
+  window waits for a manual one, and the newest reading must be under a
+  minute old when the bootloader appears (the board leaves QMK then, and
+  can't be asked again). Admitted: on USB power, or on battery with the level
+  known and the RGB cut not latched. Refused: battery with the cut latched,
+  an unknown level, or no reading. The message says how to fix it: charge
+  it, or move the slider to the cable position (a brown-out reset, before
+  anything is erased).
 - **The same keyboard, end to end:** the USB location (`locationID` on the
   Mac, the device tree's location path on Windows) is recorded at the backup.
   The bootloader must appear at that location, and the agent refuses when two
-  `0C45:7140` or two `0C45:8009` devices are present. Our fork of
-  `sonixflasher` gains a `--location` option and opens only that device (no
-  first-match), and the board must come back as `0C45:8009` at the same
-  location **with the manifest's token, read before the first restore
+  `0C45:7140` or two `0C45:8009` devices are present. Our fork opens only the
+  device at `--location`, and the board must come back as `0C45:8009` at the
+  same location **with the target's token, read before the first restore
   write**, or the restore doesn't start.
 - **Detection without enumerating HID:** an IORegistry match on the Mac, with
   the vendor and product on the same node (the bootloader can be in IOUSB with
@@ -188,39 +245,53 @@ A dev build's jump when the board answers it, with `ak820bootloader.py`'s
 BUSY retry. Otherwise the app asks, worded for the firmware the board runs:
 - v0.6.0 and later: "Put the keyboard in update mode: press **Fn+Esc**, or
   press **Fn** and click the knob, then choose **Diagnostics › Bootloader**."
-- v0.2.0 to v0.5.0: the same with **Bootloader** on the menu's first page.
+- v0.2.0 to v0.5.0: the same with **Bootloader** at the top of the menu's
+  second page.
 - Before the menu, or unknown: **Fn+Esc** alone.
 
 Then the window says the keyboard will look off until the update finishes.
-It waits ten minutes for the bootloader at the recorded location, Cancel
-open throughout; a silent jump request still needs the bootloader seen.
+It waits ten minutes for the bootloader at the recorded location, with Cancel
+open until `authorized`; a silent jump request still needs the bootloader
+seen.
+
+**A board found in the bootloader with no transaction** (one the owner put
+there by hand, or a cancelled one) isn't flashed: nothing identifies it, its
+panel, or its owner's settings. The window says the keyboard is in update
+mode and takes it out, with the fork's `--reboot-only` (back to the firmware
+it has, nothing erased) or, if that fails, the cold power-off (`cable`, then
+unplug ~10 s). Then the update starts as normal, with its own backup. Only a
+matching interrupted transaction flashes a board it finds in the bootloader.
 
 ### The flasher (F-B: bundled)
 
 `sonixflasher` from our fork of the pinned `fpb/SonixFlasherC`
-(`fix_for_macos_tahoe`), with two changes: `--location`, and the image
-opened, size-checked and aligned **before** the erase (the pinned code
-erases first, so a vanished or short file leaves the board blank). Built with
-libusb on the Mac; **libusb's dylib bundled and signed with it**, never
-Homebrew's; checked by running the notarized app on a Mac without Homebrew.
-Success is all three of: its "Flash Verification Checksum: OK", its exit
-status, and the board back on QMK with the expected token (it ignores its own
-reboot call's result). **GPL:** the app ships `sonixflasher`'s and libusb's
-licences, and each release publishes their exact source and the build script
-beside the DMG (GPLv3 §6(d)); a release gate in `release-macos.sh`.
+(`fix_for_macos_tahoe`), with four changes: `--location` (only that device);
+`--sha256` and `--length` (the in-memory image, checked before the erase,
+above); `--reboot-only` (back to user mode, nothing erased); and its evidence
+files (`writer.json`, `writer-result.json`). Built with libusb on the Mac;
+**libusb's dylib bundled and signed with it**, never Homebrew's; checked by
+running the notarized app on a Mac without Homebrew. Success is all three of:
+its "Flash Verification Checksum: OK", its exit status, and the board back on
+QMK at the location with the target's token (it ignores its own reboot call's
+result). **GPL:** the app ships `sonixflasher`'s and libusb's licences, and
+each release publishes their exact source and the build script beside the DMG
+(GPLv3 §6(d)); a release gate in `release-macos.sh`.
 
 ### Back to QMK, and the restore
 
 Waits up to 45 s for `0C45:8009` at the location, lets it settle, opens a
-fresh raw-HID handle, checks the token, then:
+fresh raw-HID handle, checks the token, then, in `ak820profiles.py`'s order
+and `flash.sh`'s:
 1. **The keymap,** with retries, read back (the keys and the encoders);
    oversized macros skipped with a visible warning, the rest restored.
-2. **The live settings:** applied, flushed and read back.
-3. **The profiles:** the pages staged, then committed with the saved Win/Mac
-   side, and read back. If the live settings landed and the profiles didn't
-   (the Python's exit 4), the profile set is kept for a retry and the second
-   RGB restore suppressed.
-4. **The lighting's own restore** only where the live record is absent or
+2. **The profiles' pages staged,** the block left unpublished.
+3. **The live settings applied, flushed and read back.**
+4. **The profiles committed,** naming the live settings' Win/Mac side, and
+   read back. A cut anywhere leaves either no profiles or an owner byte that
+   names the live settings' side right. If the live settings landed and the
+   profiles didn't (the Python's exit 4), the profile set is kept for a
+   retry and the second RGB restore suppressed.
+5. **The lighting's own restore** only where the live record is absent or
    its restore failed.
 
 Every step's result goes to the journal and the window. A partial restore
@@ -232,6 +303,8 @@ flashing.
 - **The Firmware row** reads "v0.6.1, update to v0.6.2" when the feed names
   a newer signed release, with an **Update Firmware…** button. Sparkle's
   firmware guard gains the same button.
+- **Before the start:** what the update keeps and can't keep (above), the
+  macros' warning when it applies, and the backup set's location.
 - **The steps:**
   1. Checking: the download, its signature and its hash.
   2. Backing up.
@@ -240,15 +313,10 @@ flashing.
   4. Flashing: don't unplug; a progress bar.
   5. Restoring.
   6. Done, naming the release. A failure says what happened and what to do:
-     the backups are kept, and the board in the bootloader can be flashed
-     again.
+     the backups are kept, and a hold says what the agent found and what it
+     needs.
 - **Reopened mid-transaction,** the window finds the same transaction in the
   status file and shows its phase or its result.
-- **A board found in the bootloader with no transaction** (one the owner put
-  there by hand) gets a plain "the keyboard is in update mode" with two ways
-  out: flash the newest signed release onto it (the backups then the last
-  set, with its age, or none, said plainly), or a cold power-off to leave it
-  (`cable` and unplug ~10 s).
 
 ## Out of scope
 
@@ -256,35 +324,48 @@ The screen's assets (refused, above); dev builds and the bench (`flash.sh`
 stays); going back to an older release; flashing over the dongle or
 Bluetooth.
 
-## Phases and gates (each must be able to fail)
+## Phases and gates (each must be able to fail, and prove its claim)
 
-- **F1, the core and the CLI:** the feed, the signature and the image's
-  checks; the three backups and restores in Rust; the guards; the journal.
-  No flashing.
+- **F1, the core and the CLI:** the feed and its signature, the image's
+  checks, the three backups and restores in Rust, the guards, the journal and
+  the writer lock. No flashing: the handoff calls an **instrumented fake
+  flasher** that counts its invocations and records its arguments.
   - Cross-restore with the Python tools on white, comparing the decoded
     payloads (both stamp `saved`, so not the files), with non-default
     layers, knob mappings, macros and both profile sides.
-  - Injected failures, each requiring **zero bootloader requests and zero
-    erases**, and the previous backup set intact: a corrupt profile record,
-    eight occupied profiles, a failed keymap read, the reserve, an
-    unreadable power state, a bad signature, a wrong image hash, two
-    keyboards on the bus.
+  - A valid control first: a good request reaches the fake flasher exactly
+    once, with the right location, length and digest. Then injected
+    failures, each requiring **zero invocations** and the previous backup
+    set intact: a corrupt profile record, eight occupied profiles, a failed
+    keymap read, the reserve, an unknown power state, a bad signature, a
+    wrong digest, a downgrade, two keyboards on the bus.
+  - A duplicate request ID gets the recorded result and zero second runs; a
+    second ID while one runs gets `busy`; Cancel before `authorized` gives
+    `cancelled` and zero invocations, after it `authorized`.
+- **S1, before F2:** the writer's survival (above), both teardowns, on the
+  installed app.
 - **F2, the flash, from the CLI and the agent on white:**
   - A release build through `Fn`+`Esc`, and a dev build through its jump.
-  - The agent's job killed while a test flasher runs (`kickstart -k`): the
-    flash completes, and the restarted agent restores from the journal's set.
-  - A forced checksum failure: no restore, and the board flashed again from
-    the same verified image.
-  - QMK late to return; a second `0C45:7140` device present (a refusal); the
-    restore interrupted, then Restore Again.
+  - The agent's job torn down mid-flash, by `kickstart -k` and by the app's
+    unregister and register: exactly one writer through each, the flash
+    completes, and the restarted agent restores from the journal's set.
+  - The agent killed after the board returns to QMK and before the restore:
+    the restart restores.
+  - A replaced image (same length) and a short one: refused before the
+    erase. A forced checksum failure: no restore, and the board flashed again
+    from the same verified image.
+  - QMK late to return; a second `0C45:7140` present (refused); the restore
+    interrupted, then Restore Again; a board left in the bootloader with no
+    transaction, taken out by `--reboot-only` with its firmware intact.
   - After each, a cold restart, then the non-default settings read back from
     the board.
 - **F3, the Mac window, in a signed and installed app under SMAppService:**
-  JD updates white. Also quit and reopen mid-update, a duplicate request,
-  Cancel at the handoff, the app's stale repair and a Sparkle update arriving
-  mid-transaction (both held), and the reopened window naming the same
-  transaction and its result.
+  JD updates white. Also quit and reopen mid-update, a duplicate request (one
+  run, counted), Cancel at the handoff (zero erases when it wins, counted),
+  the app's stale repair and a Sparkle update arriving mid-transaction (both
+  held), and the reopened window naming the same transaction and its result.
 - **F4, Windows:** a clean standard-user install, the bootloader through the
   device tree with no HID enumeration, the helper opening only the target,
-  foreign replies rejected, and F2's interruption and read-back checks.
+  foreign replies rejected, the coordinator (the agent's task) terminated and
+  restarted mid-flash, and F2's read-back checks.
 - **Codex on this revision before F1, and on each phase's code.**
