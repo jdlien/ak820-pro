@@ -170,7 +170,8 @@ def board_tier(name, default):
     p = os.path.join(os.path.dirname(__file__), "..", "qmk_firmware-ak820pro", "keyboards", "a_jazz", "ak820pro",
                      "config.h")
     try:
-        m = re.search(rf"^#define\s+{name}\s+(\d+)", open(p).read(), re.M)
+        with open(p, encoding="utf-8") as f:   # config.h has UTF-8 in its comments; Windows' default is cp1252
+            m = re.search(rf"^#define\s+{name}\s+(\d+)", f.read(), re.M)
     except OSError:
         return default
     return int(m.group(1)) if m else default
