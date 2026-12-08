@@ -103,7 +103,7 @@ pub fn restore(wire: &impl Wire, want: &Lighting) -> Result<Restored, HidError> 
 }
 
 #[cfg(test)]
-mod tests {
+pub mod fake {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::time::Duration;
@@ -112,15 +112,15 @@ mod tests {
     use crate::hid::exchange::Sent;
 
     /// A board holding lighting values, which can clamp the brightness.
-    struct Board {
-        l: Cell<Lighting>,
-        max_val: u8,
+    pub struct Board {
+        pub l: Cell<Lighting>,
+        pub max_val: u8,
         queue: RefCell<VecDeque<Vec<u8>>>,
-        saves: Cell<u32>,
+        pub saves: Cell<u32>,
     }
 
     impl Board {
-        fn new(l: Lighting) -> Board {
+        pub fn new(l: Lighting) -> Board {
             Board { l: Cell::new(l), max_val: 255, queue: RefCell::new(VecDeque::new()), saves: Cell::new(0) }
         }
     }
@@ -165,6 +165,13 @@ mod tests {
             Ok(self.queue.borrow_mut().pop_front())
         }
     }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Board;
+    use super::*;
 
     const MINE: Lighting = Lighting { animation_index: 9, hue: 191, sat: 255, val: 125, speed: 60 };
 

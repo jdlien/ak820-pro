@@ -819,7 +819,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod board {
+pub mod board {
     //! A board that speaks `HC_PROFILES` from its own state, as `profiles.c`
     //! answers: the geometry, the pages, the restore's begin, pages and
     //! commit, the live record's read, apply and flush. It can refuse a newer

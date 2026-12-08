@@ -14,6 +14,7 @@ pub mod backup;
 pub mod feed;
 pub mod keymap;
 pub mod lighting;
+pub mod pipeline;
 pub mod profiles;
 pub mod txn;
 pub mod via_rw;
