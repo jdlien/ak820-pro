@@ -8,6 +8,17 @@ media API (SMTC) -- Spotify, Apple Music, foobar2000, any browser.
 Needs: Windows 10 or 11, and the firmware from the SAME release on the
 keyboard. Nothing else -- no Python, no runtime, no driver, no admin rights.
 
+MOST PEOPLE WANT AK820 AGENT INSTEAD of this zip: the same agent with an
+installer, a window to switch it on and off and see what it's doing, and
+updates of its own. Download it from
+
+       https://downloads.jdlien.com/
+
+This zip is the command-line way, and carries the diagnostic tools (step 3).
+Use one or the other, not both: AK820 Agent won't switch on while an agent
+installed from this zip is registered (run `ak820 uninstall` first), and
+`ak820 install` refuses beside AK820 Agent's.
+
 1. Unzip anywhere.
 2. Open a terminal (PowerShell or cmd, NOT elevated) in that folder and run:
 

@@ -158,6 +158,10 @@ if ($Dev) {
     $TrustedKey = $env:AK820_UPDATE_TEST_KEY
 } else {
     if (-not (Read-EnvRelease)) { throw "no .env.release: a release needs the signing credentials and the update key" }
+    # After the last import of the environment, before any build: a release never carries the
+    # development key, from wherever it came (codex, the code's fourth verify).
+    if ($env:AK820_UPDATE_TEST_KEY) { throw "AK820_UPDATE_TEST_KEY is set after reading .env.release: a release build must not carry it" }
+    if ($env:AK820_UPDATE_FEED) { throw "AK820_UPDATE_FEED is set: a release is built and checked against the real feed only" }
     if ([string]::IsNullOrEmpty($env:AK820_UPDATE_KEY)) { throw "AK820_UPDATE_KEY isn't in .env.release (scripts\release-windows.ps1 -NewUpdateKey, once)" }
     $pubs = @(& $tool public)
     if ($LASTEXITCODE -ne 0 -or $pubs.Count -eq 0) { throw "AK820_UPDATE_KEY in .env.release doesn't read" }

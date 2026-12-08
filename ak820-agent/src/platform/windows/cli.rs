@@ -1007,12 +1007,43 @@ fn is_python_task(f: &super::task::Facts, me: &str, script: &str) -> bool {
 /// (another script's option, `-c`, `-m`) is not it (codex, the third
 /// verify, 4).
 fn runs_script(arguments: &str, script: &str) -> bool {
-    let words = super::clock_lock::args_after_program(&format!("python {arguments}"));
-    let Some(first) = words.first() else { return false };
+    let Some(first) = first_argument(arguments) else { return false };
+    let first = first.as_str();
     let p = std::path::Path::new(first);
     !first.starts_with('-')
         && p.is_absolute()
         && p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(script))
+}
+
+/// The first argument of an argument line as the C runtime splits it, for the
+/// one form judged here: leading spaces and tabs, then either a quoted word
+/// (to its closing quote, which must end the word) or a bare word to the next
+/// space or tab. Only space and tab separate, as in the CRT (a no-break space
+/// is part of a word; codex, the fourth verify). Anything the CRT would read
+/// differently is `None`, an unsupported form never judged as the script: a
+/// quoted word ending in a backslash (the CRT reads `\"` as a quote), a
+/// closing quote not followed by a separator (the word would go on), a quote
+/// inside a bare word.
+fn first_argument(line: &str) -> Option<String> {
+    let s = line.trim_start_matches([' ', '\t']);
+    let word = match s.strip_prefix('"') {
+        Some(rest) => {
+            let end = rest.find('"')?;
+            let (word, after) = (&rest[..end], &rest[end + 1..]);
+            if word.ends_with('\\') || !(after.is_empty() || after.starts_with([' ', '\t'])) {
+                return None;
+            }
+            word
+        }
+        None => {
+            let word = s.split([' ', '\t']).next().unwrap_or("");
+            if word.contains('"') {
+                return None;
+            }
+            word
+        }
+    };
+    (!word.is_empty()).then(|| word.to_string())
 }
 
 /// Do two paths name one existing file? `false` when either does not exist.
@@ -1544,6 +1575,14 @@ mod retire_tests {
         assert!(!is_python_task(&mention(r#""C:\x\not-ak820-timekeeper.py""#), me, tk));
         // the retired installer's exact form, unquoted too
         assert!(is_python_task(&mention(r"C:\code\ak820-pro\hostagent\ak820-timekeeper.py"), me, tk));
+        assert!(is_python_task(&mention(r#"  "C:\my code\hostagent\ak820-timekeeper.py"	--log x"#), me, tk));
+        // codex's fourth verify: a no-break space is part of the CRT's word
+        assert!(!is_python_task(&mention("C:\\scripts\\ak820-timekeeper.py\u{a0}backup.py"), me, tk));
+        // forms the CRT reads differently: not judged
+        assert!(!is_python_task(&mention(r#""C:\x\ak820-timekeeper.py\" --log"#), me, tk));
+        assert!(!is_python_task(&mention(r#""C:\x\ak820-timekeeper.py"extra"#), me, tk));
+        assert!(!is_python_task(&mention(r#"C:\x\ak820"-timekeeper.py""#), me, tk));
+        assert!(!is_python_task(&mention(""), me, tk));
         assert!(!is_python_task(&Facts { user_sid: None, actions: vec![], enabled: true }, me, tk));
     }
 }
