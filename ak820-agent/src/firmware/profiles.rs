@@ -817,3 +817,246 @@ mod tests {
         assert_eq!(bv_without(2 | BV_REG, BV_FACE), 2);
     }
 }
+
+#[cfg(test)]
+mod board {
+    //! A board that speaks `HC_PROFILES` from its own state, as `profiles.c`
+    //! answers: the geometry, the pages, the restore's begin, pages and
+    //! commit, the live record's read, apply and flush. It can refuse a newer
+    //! field (an older firmware) and logs the subs in order.
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::hid::exchange::Sent;
+
+    pub struct Board {
+        pub g: Geometry,
+        pub block: RefCell<Vec<u8>>,
+        pub live: RefCell<[u8; REC]>,
+        pub flushed: Cell<bool>,
+        /// A field this firmware doesn't know: (byte, bits), refused as invalid.
+        pub refuses: Cell<Option<(usize, u8)>>,
+        pub staged: RefCell<Option<(u8, Vec<u8>)>>,
+        pub log: RefCell<Vec<u8>>,
+        queue: RefCell<VecDeque<Vec<u8>>>,
+    }
+
+    impl Board {
+        pub fn new(g: Geometry) -> Board {
+            let mut live = [0u8; REC];
+            live[0] = 1;
+            live[26] = crc8(&live[1..26]);
+            let mut block = vec![0u8; g.size()];
+            block[0] = g.magic;
+            block[1] = if paired(g.magic) { 0xFF } else { 0xFF };
+            Board {
+                g,
+                block: RefCell::new(block),
+                live: RefCell::new(live),
+                flushed: Cell::new(false),
+                refuses: Cell::new(None),
+                staged: RefCell::new(None),
+                log: RefCell::new(Vec::new()),
+                queue: RefCell::new(VecDeque::new()),
+            }
+        }
+
+        fn knows(&self, r: &[u8]) -> bool {
+            !matches!(self.refuses.get(), Some((at, bits)) if r[0] != 0 && r[at] & bits != 0)
+        }
+
+        fn answer(&self, req: &[u8]) -> Vec<u8> {
+            let mut r = req[..REPORT_LEN].to_vec();
+            let sub = req[3];
+            self.log.borrow_mut().push(sub);
+            match sub {
+                7 => {
+                    r[4..11].copy_from_slice(&[
+                        self.g.slots as u8,
+                        REC as u8,
+                        self.g.pages() as u8,
+                        PAGE as u8,
+                        self.g.magic,
+                        Side::byte(self.g.side),
+                        if self.g.takes_side { 0x80 } else { 0 },
+                    ]);
+                }
+                0 => {
+                    let p = usize::from(req[4]);
+                    let b = self.block.borrow();
+                    let n = PAGE.min(b.len() - p * PAGE);
+                    r[5] = ST_OK;
+                    r[6..6 + n].copy_from_slice(&b[p * PAGE..p * PAGE + n]);
+                }
+                1 => {
+                    *self.staged.borrow_mut() = Some((req[5], vec![0u8; self.g.size()]));
+                    self.block.borrow_mut()[0] = 0; // the magic cleared
+                    r[6] = ST_OK;
+                }
+                2 => {
+                    let p = usize::from(req[4]);
+                    let mut st = self.staged.borrow_mut();
+                    let (t, buf) = st.as_mut().unwrap();
+                    assert_eq!(*t, req[5], "the page's token");
+                    let n = PAGE.min(buf.len() - p * PAGE);
+                    buf[p * PAGE..p * PAGE + n].copy_from_slice(&req[6..6 + n]);
+                    r[6] = ST_OK;
+                }
+                3 => {
+                    let (_, buf) = self.staged.borrow_mut().take().unwrap();
+                    let ok = (0..self.g.slots).all(|s| self.knows(&buf[2 + s * REC..2 + (s + 1) * REC]));
+                    if ok {
+                        *self.block.borrow_mut() = buf;
+                        r[6] = ST_OK;
+                    } else {
+                        r[6] = ST_INVALID;
+                    }
+                }
+                4 => {
+                    r[4..4 + REC].copy_from_slice(&*self.live.borrow());
+                    r[31] = ST_OK;
+                }
+                5 => {
+                    let mut l = [0u8; REC];
+                    l.copy_from_slice(&req[4..4 + REC]);
+                    if self.knows(&l) && rec_ok(&l) {
+                        *self.live.borrow_mut() = l;
+                        self.flushed.set(false);
+                        r[31] = ST_OK;
+                    } else {
+                        r[31] = ST_INVALID;
+                    }
+                }
+                6 => {
+                    self.flushed.set(true);
+                    r[4] = ST_OK;
+                }
+                _ => r[0] = UNHANDLED,
+            }
+            r
+        }
+    }
+
+    impl Wire for Board {
+        fn write_report(&self, data: &[u8], _: Duration) -> Result<Sent, HidError> {
+            let mut out = vec![0u8];
+            out.extend(self.answer(&data[1..]));
+            self.queue.borrow_mut().push_back(out);
+            Ok(Sent::Yes)
+        }
+        fn read_report(&self, _: Duration) -> Result<Option<Vec<u8>>, HidError> {
+            Ok(self.queue.borrow_mut().pop_front())
+        }
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::board::Board;
+    use super::*;
+
+    fn live_with(clock: u8) -> [u8; REC] {
+        let mut l = [0u8; REC];
+        l[0] = 1;
+        l[1] = 0xBF;
+        l[PR_CLOCK] = clock;
+        l[26] = crc8(&l[1..26]);
+        l
+    }
+
+    fn backup_from(board: &Board) -> Profiles {
+        snapshot(board).unwrap()
+    }
+
+    fn with_profiles(g: Geometry, clock: u8) -> Board {
+        let b = Board::new(g);
+        {
+            let mut blk = b.block.borrow_mut();
+            blk[1] = if paired(g.magic) { 0x00 } else { 0 };
+            for s in [0usize, 2] {
+                let o = 2 + s * REC;
+                blk[o] = 1;
+                blk[o + PR_CLOCK] = clock;
+                blk[o + 26] = crc8(&blk[o + 1..o + 26]);
+            }
+        }
+        *b.live.borrow_mut() = live_with(clock);
+        b
+    }
+
+    fn v4() -> Geometry {
+        Geometry { slots: 8, magic: MAGIC_V4, side: Some(Side::Mac), takes_side: false }
+    }
+
+    #[test]
+    fn a_restore_stages_the_pages_then_applies_and_flushes_then_commits() {
+        let src = with_profiles(v4(), 0x0A);
+        let backup = backup_from(&src);
+        let dst = Board::new(v4());
+        let mut notes = Vec::new();
+        assert_eq!(restore(&dst, &backup, &mut notes).unwrap(), Restored::All);
+        assert_eq!(*dst.block.borrow(), normalized(&backup.block));
+        assert_eq!(*dst.live.borrow(), backup.live);
+        assert!(dst.flushed.get());
+        // The order: geometry, begin, pages, apply, flush, the live read-back,
+        // then the commit, then the block's read-back.
+        let log = dst.log.borrow().clone();
+        let pos = |sub: u8| log.iter().position(|&s| s == sub).unwrap();
+        assert!(pos(1) < pos(2) && pos(2) < pos(5), "the pages staged before the live settings: {log:?}");
+        assert!(pos(5) < pos(6) && pos(6) < pos(3), "applied and flushed before the commit: {log:?}");
+        assert!(log.iter().rposition(|&s| s == 4).unwrap() < pos(3), "the live settings read back before the commit");
+    }
+
+    #[test]
+    fn an_older_firmware_takes_the_settings_without_music() {
+        let src = with_profiles(v4(), 0x0A); // Remaining
+        let backup = backup_from(&src);
+        let dst = Board::new(v4());
+        dst.refuses.set(Some((PR_CLOCK, CK_MUSIC)));
+        let mut notes = Vec::new();
+        assert_eq!(restore(&dst, &backup, &mut notes).unwrap(), Restored::All);
+        assert_eq!(dst.live.borrow()[PR_CLOCK], 0x02, "the live record as Elapsed, its clock kept");
+        assert_eq!(dst.block.borrow()[2 + PR_CLOCK], 0x02, "the profiles too");
+        assert!(notes.iter().any(|n| n.contains("Music")), "{notes:?}");
+    }
+
+    #[test]
+    fn profiles_that_cant_be_restored_leave_the_live_settings_restored() {
+        let src = with_profiles(v4(), 0x02);
+        let mut backup = backup_from(&src);
+        backup.block[2 + 2 * REC + 5] ^= 1; // a damaged record
+        let dst = Board::new(v4());
+        let mut notes = Vec::new();
+        match restore(&dst, &backup, &mut notes).unwrap() {
+            Restored::LiveOnly(why) => assert!(why.contains("damaged"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*dst.live.borrow(), backup.live);
+        assert!(!dst.log.borrow().contains(&3), "nothing committed");
+    }
+
+    #[test]
+    fn a_firmware_without_hc_profiles_says_so() {
+        /// A firmware before profiles: every request answered "unhandled",
+        /// its header kept, as QMK's VIA dispatcher does.
+        struct Old(std::cell::RefCell<Option<Vec<u8>>>);
+        impl Wire for Old {
+            fn write_report(&self, data: &[u8], _: std::time::Duration) -> Result<crate::hid::exchange::Sent, HidError> {
+                let mut r = data.to_vec();
+                r[1] = UNHANDLED;
+                *self.0.borrow_mut() = Some(r);
+                Ok(crate::hid::exchange::Sent::Yes)
+            }
+            fn read_report(&self, _: std::time::Duration) -> Result<Option<Vec<u8>>, HidError> {
+                Ok(self.0.borrow_mut().take())
+            }
+        }
+        let old = Old(std::cell::RefCell::new(None));
+        // Sub 7 unhandled reads as P5a's four slots; sub 0 unhandled is the
+        // firmware before profiles.
+        assert_eq!(geometry(&old).unwrap(), Geometry::new(4, MAGIC_V1));
+        assert!(matches!(read_block(&old, &Geometry::new(4, MAGIC_V1)), Err(ProfilesError::Unhandled)));
+    }
+}
