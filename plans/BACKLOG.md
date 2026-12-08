@@ -3,6 +3,37 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
+## A settings window in AK820 Agent (2026-12-08) -- an idea, after v0.6.0; not built
+
+**The point:** a window on the computer that shows and explains each of the
+keyboard's settings, with room to say what each one does, not a 12-character
+menu row. Worth doing only this way (the agent's own window); VIA's custom
+menus, the cheaper route, would only move the settings into another cramped
+UI, and on the Mac VIA needs the agent paused.
+
+**What exists:** the protocol. `flash.sh` already reads and applies the live
+settings as one 27-byte record over raw HID (`HC_PROFILES` subs 4, 5 and 6:
+read, apply, flush; `hostagent/ak820profiles.py`): the lighting, the screen
+level, the indicators, the clock format and Music, the readout and the font,
+the power mode. Apply defers the EEPROM write until the flush, so a slider
+can apply as it moves. The profiles are a block on subs 0-3 and 7.
+
+**What it takes:**
+- **The app asks the agent.** The agent holds the keyboard's raw HID
+  (exclusively on the Mac) and is the one clock owner, so the window sends
+  requests over a local socket (a named pipe on Windows) and the agent slots
+  them between its clock and text traffic.
+- **The record in Rust:** `ak820profiles.py`'s codec and its older-firmware
+  fallbacks (Music, Icon only, the face), ported once.
+- **One field table** (name, range, choices, the explanation, from
+  `plans/MENU-TEXT.md` and Help's text), which both windows draw from, so a
+  new setting is a firmware change and a row, not two UIs.
+
+**Scope for a few days' hard work:** the Mac first, over the USB cable,
+the live settings only (no profile editing), the table-driven window. Then
+Windows on the same table and channel. The 2.4G dongle later would need
+raw81 commands for the record; Bluetooth has no channel for it.
+
 ## A Music setting: how the dashboard shows a song (2026-12-07) -- ON THE MAINLINE 12-07 (`45ffe4f400`; `8e10d62e13` with the VIA keymap; `b4e2960b4f` with `clock-tracking` merged on top 12-08), for v0.6.0; passed on black (`history/music-black-20261207/`); on white since 23:14 12-07 in `clock-tracking` `db2499171c`
 
 Elapsed, Remaining, Music+clock or Off, on a Music row in Bootloader's place
