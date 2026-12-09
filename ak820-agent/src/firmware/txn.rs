@@ -172,7 +172,7 @@ pub enum JournalState {
 
 /// A file's text, only if it's a regular file: a link, a directory or a FIFO
 /// in its place is refused without being followed or waited on.
-fn read_regular(p: &Path) -> std::io::Result<String> {
+pub fn read_regular(p: &Path) -> std::io::Result<String> {
     let not_regular = || std::io::Error::new(ErrorKind::InvalidData, "not a regular file");
     if !fs::symlink_metadata(p)?.file_type().is_file() {
         return Err(not_regular());
@@ -391,9 +391,23 @@ pub fn decide(dir: &Path, want: Decision) -> Result<Decision, String> {
     }
 }
 
-/// The board lock: held while this lives.
-#[derive(Debug)]
-pub struct BoardLock(#[allow(dead_code)] File);
+/// The board lock: held while this lives. A platform's own exclusive guard
+/// (the Mac's `board.lock` with its reservation) is carried as one, so a
+/// single guard serves recovery, the open, the pipeline and the handoff.
+pub struct BoardLock(#[allow(dead_code)] Box<dyn std::any::Any + Send>);
+
+impl BoardLock {
+    /// A guard the caller already holds, exclusively.
+    pub fn held(guard: impl std::any::Any + Send) -> BoardLock {
+        BoardLock(Box::new(guard))
+    }
+}
+
+impl std::fmt::Debug for BoardLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BoardLock")
+    }
+}
 
 /// Take it without waiting: `Ok(None)` when another client holds it.
 pub fn try_lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
@@ -402,7 +416,7 @@ pub fn try_lock_board(path: &Path) -> Result<Option<BoardLock>, String> {
     }
     let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|e| io(path, e))?;
     match f.try_lock() {
-        Ok(()) => Ok(Some(BoardLock(f))),
+        Ok(()) => Ok(Some(BoardLock::held(f))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(io(path, e)),
     }
@@ -577,8 +591,10 @@ fn judge(dir: &Path) -> Result<State, String> {
                 block("an attempt beyond the one made before flashing is journaled")
             }
         }
+        // A retry makes `attempt-N+1` before it journals `flashing` with N+1,
+        // as the first attempt does: one more, empty, while flashing.
         Phase::Flashing | Phase::Flashed | Phase::Restoring => {
-            if authorize && n >= 1 && attempts_match(dir, &entries, n, false)? {
+            if authorize && n >= 1 && attempts_match(dir, &entries, n, j.phase == Phase::Flashing)? {
                 Ok(State::Open(txn(j)))
             } else {
                 block("flashing without the erase decided or its attempts in order")

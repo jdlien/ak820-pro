@@ -890,7 +890,7 @@ fn firmware_restore_main(dir: &str, flags: &[&str]) -> ExitCode {
 }
 
 fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String> {
-    use crate::firmware::{backup, keymap, lighting, profiles};
+    use crate::firmware::{backup, restore};
     let (anyway, any_port) = firmware_flags(flags, true)?;
     no_agent_running(anyway)?;
     let set = backup::read(std::path::Path::new(dir))?;
@@ -904,91 +904,23 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String
         ));
     }
     println!("restoring {dir} (build {}) onto build 0x{token:08x} at USB location {location}", set.set.source_token);
-    // flash.sh's order: the keymap (three tries, as flash.sh gives it, each
-    // on a fresh handle checked to be the same keyboard), then the profiles
-    // and the live settings, then the lighting's own restore only where the
-    // live record definitely didn't land.
-    // Three attempts in all: each after the first on a fresh handle, opened
-    // after 4 s and checked to be the same keyboard; an attempt whose open
-    // fails is spent.
-    const ATTEMPTS: u32 = 3;
-    let mut handle = Some(dev);
-    let mut last = String::new();
-    let mut km = None;
-    for attempt in 1..=ATTEMPTS {
-        if attempt > 1 {
-            println!("{last}; attempt {attempt} of {ATTEMPTS} in 4 s, on a fresh handle");
-            handle = None;
-            std::thread::sleep(std::time::Duration::from_secs(4));
-            match the_keyboard() {
-                Ok((l, d, t)) if (l.as_str(), t) == (location.as_str(), token) => handle = Some(d),
-                Ok((l, _, t)) => return Err(format!("the keyboard changed during the restore: now build 0x{t:08x} at {l}")),
-                Err(e) => {
-                    last = format!("reopening the keyboard: {e}");
-                    continue;
-                }
-            }
+    // Each attempt after the first on a fresh handle, opened after 4 s and
+    // checked to be the same keyboard.
+    let report = restore::restore_set(dev, &set, dir, |_| {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        match the_keyboard() {
+            Ok((l, d, t)) if (l.as_str(), t) == (location.as_str(), token) => restore::Reopen::Opened(d),
+            Ok((l, _, t)) => restore::Reopen::Abort(format!("the keyboard changed during the restore: now build 0x{t:08x} at {l}")),
+            Err(e) => restore::Reopen::Spent(e),
         }
-        let d = handle.as_ref().expect("opened");
-        match keymap::restore(d, &set.keymap) {
-            Ok(r) => {
-                km = Some(r);
-                break;
-            }
-            Err(e @ (keymap::KeymapError::Hid(_) | keymap::KeymapError::ReadBack(_))) => last = format!("the keymap's restore: {e}"),
-            Err(e) => return Err(format!("the keymap: {e}")),
-        }
+    })?;
+    for l in &report.lines {
+        println!("{l}");
     }
-    let (Some(km), Some(dev)) = (km, handle) else { return Err(format!("the keymap: {last}, {ATTEMPTS} attempts")) };
-    let mut partial = None;
-    match km {
-        keymap::Restored::All { macro_bytes } => println!("keymap restored and read back ({macro_bytes} macro bytes)"),
-        keymap::Restored::MacrosSkipped { used, room } => {
-            println!("keymap restored and read back; the macros use {used} bytes and this firmware holds {room}: not restored");
-            partial = Some(Partial::MacrosSkipped);
-        }
-    }
-    let mut notes = Vec::new();
-    let (lighting_wanted, profiles_left) = match &set.profiles {
-        Some(p) => match profiles::restore(&dev, p, &mut notes) {
-            Ok(profiles::Restored::All) => {
-                println!("profiles and live settings restored and read back");
-                (false, None)
-            }
-            Ok(profiles::Restored::LiveOnly(why)) => {
-                (false, Some(format!("the live settings were restored and the profiles not ({why}); they stay in {dir}: run this restore again")))
-            }
-            Ok(profiles::Restored::Uncertain(why)) => {
-                // Nothing more written, the lighting least of all.
-                (false, Some(format!("the live settings may or may not have landed ({why}): run this restore again")))
-            }
-            Err(profiles::ProfilesError::Unhandled) => {
-                (true, Some(format!("this firmware has no settings profiles: they stay in {dir}")))
-            }
-            Err(e) => (true, Some(format!("the profiles and live settings weren't restored ({e}); they stay in {dir}: run this restore again"))),
-        },
-        None => (true, None),
-    };
-    for n in &notes {
-        println!("  note: {n}");
-    }
-    if let Some(why) = &profiles_left {
-        println!("{why}");
-    }
-    if lighting_wanted {
-        match lighting::restore(&dev, &set.lighting) {
-            Ok(lighting::Restored::AlreadySo) => println!("lighting already as backed up"),
-            Ok(lighting::Restored::Restored) => println!("lighting restored and read back"),
-            Ok(lighting::Restored::Adjusted(got)) => println!("lighting restored; the board reads back {got} (clamped or renumbered)"),
-            Err(e) => {
-                return Err(match profiles_left {
-                    Some(why) => format!("the lighting: {e}; and {why}"),
-                    None => format!("the lighting: {e}"),
-                })
-            }
-        }
-    }
-    Ok(profiles_left.map(Partial::Profiles).or(partial))
+    Ok(report.partial.map(|p| match p {
+        restore::Partial::MacrosSkipped => Partial::MacrosSkipped,
+        restore::Partial::Profiles(why) => Partial::Profiles(why),
+    }))
 }
 
 fn firmware_import(dir: &str, keymap: &str, lighting: &str, profiles: Option<&str>) -> Result<(), String> {

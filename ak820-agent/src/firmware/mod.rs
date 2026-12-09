@@ -11,10 +11,13 @@
 //! still trust what it says about itself.
 
 pub mod backup;
+pub mod evidence;
 pub mod feed;
+pub mod finish;
 pub mod keymap;
 pub mod lighting;
 pub mod pipeline;
 pub mod profiles;
+pub mod restore;
 pub mod txn;
 pub mod via_rw;

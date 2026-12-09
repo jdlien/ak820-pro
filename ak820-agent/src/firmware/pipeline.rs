@@ -236,6 +236,23 @@ fn run_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs,
         let claiming = txn::valid_id(&req.id) && inp.root.join(&req.id).exists();
         return ended(record_of(inp.root, &req.id, false).unwrap_or(if claiming { Outcome::InProgress } else { Outcome::Busy }));
     };
+    run_locked_keyed(board, hw, req, inp, lock, key)
+}
+
+/// An update under a board lock the caller already holds exclusively, taken
+/// before the board's handle was opened: one guard from recovery to the
+/// handoff, and on a handoff past it (F2).
+pub fn run_locked(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs, lock: BoardLock) -> Result<Run, String> {
+    run_locked_keyed(board, hw, req, inp, lock, &feed::UPDATE_KEY)
+}
+
+/// [`run_locked`] with another key: a debug build's test feed only.
+#[cfg(debug_assertions)]
+pub fn run_locked_with_key(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs, lock: BoardLock, key: &[u8; 32]) -> Result<Run, String> {
+    run_locked_keyed(board, hw, req, inp, lock, key)
+}
+
+fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &Inputs, lock: BoardLock, key: &[u8; 32]) -> Result<Run, String> {
     if let Some(o) = record_of(inp.root, &req.id, true) {
         return ended(o);
     }
@@ -500,6 +517,13 @@ mod tests {
         args: RefCell<Vec<(PathBuf, String, u64, String)>>,
         /// The app's Cancel, raced in during the wait.
         cancel_in: Option<PathBuf>,
+        /// F2: what each started flasher leaves (its result, or none), in
+        /// order; whether its process still runs; update mode at the
+        /// location; the keyboard that comes back (none: it doesn't).
+        script: RefCell<VecDeque<Option<(i32, &'static str, bool, bool, &'static str)>>>,
+        alive: Cell<bool>,
+        update_mode: Cell<bool>,
+        back: RefCell<Option<std::rc::Rc<Keyboard>>>,
     }
 
     impl Hw {
@@ -517,6 +541,10 @@ mod tests {
                 flashes: Cell::new(0),
                 args: RefCell::new(Vec::new()),
                 cancel_in: None,
+                script: RefCell::new(VecDeque::new()),
+                alive: Cell::new(false),
+                update_mode: Cell::new(true),
+                back: RefCell::new(None),
             }
         }
         fn seeing(f: impl FnOnce(&mut BootloaderSeen)) -> Hw {
@@ -546,7 +574,49 @@ mod tests {
             self.flashes.set(self.flashes.get() + 1);
             assert!(attempt.is_dir());
             self.args.borrow_mut().push((image.to_path_buf(), location.into(), length, sha256.into()));
+            if let Some(step) = self.script.borrow_mut().pop_front() {
+                use crate::firmware::evidence::{self, tests::{result_json, writer_json}};
+                std::fs::write(attempt.join(evidence::WRITER), writer_json(4242, sha256)).unwrap();
+                if let Some((exit, stage, erase, programmed, checksum)) = step {
+                    std::fs::write(attempt.join(evidence::RESULT), result_json(exit, stage, erase, programmed, checksum, sha256)).unwrap();
+                }
+            }
             Ok(())
+        }
+    }
+
+    /// The keyboard as it comes back, shared so the test can look at it
+    /// after the restore has its handle.
+    struct Back(std::rc::Rc<Keyboard>);
+
+    impl Wire for Back {
+        fn write_report(&self, data: &[u8], t: Duration) -> Result<Sent, HidError> {
+            self.0.write_report(data, t)
+        }
+        fn read_report(&self, t: Duration) -> Result<Option<Vec<u8>>, HidError> {
+            self.0.read_report(t)
+        }
+    }
+
+    impl Board for Back {
+        fn location(&self) -> Result<String, String> {
+            Ok(HERE.into())
+        }
+    }
+
+    impl crate::firmware::finish::Finish for Hw {
+        type Opened = Back;
+        fn writer_alive(&self, pid: i32, _s: i64, _u: i64) -> bool {
+            assert_eq!(pid, 4242);
+            self.alive.get()
+        }
+        fn await_keyboard(&self, location: &str, _deadline: Instant) -> Result<Back, String> {
+            assert_eq!(location, HERE);
+            self.back.borrow().clone().map(Back).ok_or_else(|| "not back".to_string())
+        }
+        fn in_update_mode(&self, location: &str) -> Result<bool, String> {
+            assert_eq!(location, HERE);
+            Ok(self.update_mode.get())
         }
     }
 
@@ -860,5 +930,154 @@ mod tests {
         let hw = Hw::good();
         assert_eq!(rig.run(&Keyboard::new(), &hw, "b1").outcome, Outcome::Busy);
         assert_eq!(hw.flashes.get(), 0);
+    }
+
+    // ---- F2: finishing ----
+
+    use crate::firmware::finish::{finish, Timing};
+
+    fn quick() -> Timing {
+        Timing {
+            writer_start: Duration::from_millis(100),
+            writer_limit: Duration::from_millis(300),
+            keyboard_return: Duration::from_millis(10),
+            reopen_pause: Duration::from_millis(1),
+            poll: Duration::from_millis(5),
+        }
+    }
+
+    /// Handed off, with `script` for the flashers; the keyboard that comes
+    /// back is the target's build, its keymap and lighting not yet restored.
+    fn handed_off(rig: &Rig, id: &str, script: Vec<Option<(i32, &'static str, bool, bool, &'static str)>>) -> (Hw, Txn, std::rc::Rc<Keyboard>) {
+        let hw = Hw::good();
+        *hw.script.borrow_mut() = script.into();
+        let back = std::rc::Rc::new(Keyboard::with_token(0x11111111));
+        back.km.keymap.borrow_mut().fill(0x01);
+        *hw.back.borrow_mut() = Some(back.clone());
+        let run = rig.run(&Keyboard::new(), &hw, id);
+        assert!(matches!(run.outcome, Outcome::HandedOff { .. }), "{:?}", run.outcome);
+        let t = Txn { dir: rig.txn(id), journal: txn::read_journal(&rig.txn(id)).unwrap() };
+        (hw, t, back)
+    }
+
+    const OK: Option<(i32, &str, bool, bool, &str)> = Some((0, "done", true, true, "ok"));
+    const BAD_SUM: Option<(i32, &str, bool, bool, &str)> = Some((1, "verify", true, true, "failed"));
+    const NOT_OPENED: Option<(i32, &str, bool, bool, &str)> = Some((1, "open", false, false, "none"));
+
+    fn classified(t: &Txn) -> String {
+        format!("{:?}", txn::classify(&t.dir).unwrap())
+    }
+
+    #[test]
+    fn a_verified_flash_comes_back_as_the_target_and_restores() {
+        let rig = Rig::new("f2-ok");
+        let (hw, mut t, back) = handed_off(&rig, "u1", vec![OK]);
+        let original = Keyboard::new();
+        let phase = finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap();
+        assert_eq!(phase, Phase::Done, "{:?}", t.journal.notes);
+        assert_eq!(*back.km.keymap.borrow(), *original.km.keymap.borrow(), "the keymap restored");
+        assert_eq!(hw.flashes.get(), 1);
+        assert!(classified(&t).starts_with("Finished(Done)"), "{}", classified(&t));
+    }
+
+    #[test]
+    fn a_failed_checksum_flashes_once_more_from_the_same_image_then_holds() {
+        let rig = Rig::new("f2-retry");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
+        assert_eq!(finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(hw.flashes.get(), 2);
+        let args = hw.args.borrow();
+        assert_eq!(args[0], args[1], "the same verified image, location, length and digest");
+        assert_eq!(t.journal.attempts, 2);
+        assert!(t.dir.join("attempt-2").join("writer-result.json").exists());
+
+        let rig = Rig::new("f2-retry2");
+        let (hw, mut t, back) = handed_off(&rig, "u1", vec![BAD_SUM, BAD_SUM, OK]);
+        let phase = finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(phase, Phase::Held { .. }), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 2, "two attempts, no third");
+        assert!(back.km.keymap.borrow().iter().all(|&b| b == 0x01), "nothing restored");
+        assert!(classified(&t).starts_with("Blocked"), "a hold blocks new updates");
+    }
+
+    #[test]
+    fn a_resume_never_flashes_again() {
+        let rig = Rig::new("f2-resume");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
+        let phase = finish(&mut t, &hw, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(phase, Phase::Held { .. }), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 1);
+    }
+
+    #[test]
+    fn nothing_erased_and_alone_in_update_mode_fails_rather_than_holds() {
+        let rig = Rig::new("f2-unopened");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![NOT_OPENED, NOT_OPENED]);
+        let phase = finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Failed { at, .. } if at == "flashing"), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 2);
+        assert!(classified(&t).starts_with("Finished(Failed"), "{}", classified(&t));
+        // Not alone in update mode: it holds.
+        let rig = Rig::new("f2-unopened2");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![NOT_OPENED]);
+        hw.update_mode.set(false);
+        assert!(matches!(finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
+        assert_eq!(hw.flashes.get(), 1);
+    }
+
+    #[test]
+    fn a_writer_without_its_result_holds_and_a_live_one_is_waited_for() {
+        let rig = Rig::new("f2-lost");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![None]);
+        let phase = finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("without its result")), "{phase:?}");
+        // Alive past the limit: held, never flashed again.
+        let rig = Rig::new("f2-slow");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![None]);
+        hw.alive.set(true);
+        let phase = finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("still running")), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 1);
+        // No evidence at all.
+        let rig = Rig::new("f2-none");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![]);
+        assert!(matches!(finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
+    }
+
+    #[test]
+    fn the_wrong_build_back_or_none_holds_before_any_restore_write() {
+        let rig = Rig::new("f2-token");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let other = std::rc::Rc::new(Keyboard::with_token(0x22222222));
+        other.km.keymap.borrow_mut().fill(0x01);
+        *hw.back.borrow_mut() = Some(other.clone());
+        let phase = finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("0x22222222")), "{phase:?}");
+        assert!(other.km.writes.borrow().is_empty(), "nothing written to it");
+
+        let rig = Rig::new("f2-gone");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        *hw.back.borrow_mut() = None;
+        assert!(matches!(finish(&mut t, &hw, false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
+    }
+
+    #[test]
+    fn a_retrys_directory_made_and_never_journaled_is_cleared_on_the_resume() {
+        let rig = Rig::new("f2-orphan");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        std::fs::create_dir(t.dir.join("attempt-2")).unwrap();
+        assert!(classified(&t).starts_with("Open"), "the pipeline's own order: {}", classified(&t));
+        assert_eq!(finish(&mut t, &hw, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert!(!t.dir.join("attempt-2").exists());
+    }
+
+    #[test]
+    fn a_resume_at_restoring_checks_the_build_again_and_restores() {
+        let rig = Rig::new("f2-restoring");
+        let (hw, mut t, back) = handed_off(&rig, "u1", vec![OK]);
+        t.set(Phase::Flashed).unwrap();
+        t.set(Phase::Restoring).unwrap();
+        assert_eq!(finish(&mut t, &hw, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(*back.km.keymap.borrow(), *Keyboard::new().km.keymap.borrow());
     }
 }
