@@ -9,7 +9,13 @@ backup|restore|show|import` on the Mac): its fake-flasher gate passes, and
 ([`history/firmware-f1-crossrestore-20261208/`](../history/firmware-f1-crossrestore-20261208/README.md)).
 Not covered: a Windows-side profile (white had none). One finding, the same in
 both tools and fixed in both: a restore kept the board's macros when the
-backup had none.
+backup had none. **S1 part one passed 12-08** (launchd: a `setsid` writer
+outlives `kickstart -k` and `bootout`, one in the job's process group dies;
+[`history/firmware-s1-launchd-20261208/`](../history/firmware-s1-launchd-20261208/README.md));
+part two, on the installed app, waits for an app build with F2's code. **The
+flasher's fork** is `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in
+`deps.lock`), with `--location`, `--sha256`/`--length`, `--reboot-only`
+and `--evidence`.
 **Status: a plan, revision 3 (after codex's review and its verify,
 [`review-codex-firmware-update-plan-2026-12-08.md`](review-codex-firmware-update-plan-2026-12-08.md)); not built.**
 The goal: the owner of a keyboard on an older release updates its firmware

@@ -1,0 +1,54 @@
+# S1, part one: a writer outlives its launchd job (2026-12-08)
+
+Spike S1 of [`plans/FIRMWARE-UPDATE-PLAN.md`](../../plans/FIRMWARE-UPDATE-PLAN.md):
+does a process the agent starts survive the agent's job being torn down? This
+part answers it for launchd itself, with a throwaway LaunchAgent. The same
+check on the installed app, with the real agent and the real flasher, is part
+two. It needs an app build that carries F2's code.
+
+## Method
+
+`job.pl`, a LaunchAgent (`job.plist`, `KeepAlive`, `RunAtLoad`, label
+`com.jdlien.ak820pro.s1spike`), stands in for the agent. On its first run it
+starts three writers. Each logs a line a second for 90 seconds, then "done":
+
+- **A**, no `setsid`: in the job's process group, the control.
+- **B**, `setsid`: its own session and process group.
+- **C**, `setsid`, and SIGHUP, SIGINT and SIGTERM ignored: the flasher's mode
+  with `--evidence`.
+
+Then the job was torn down twice, as the plan asks:
+
+1. `launchctl kickstart -k` (launchd restarts the job; the agent's own
+   restart path).
+2. `launchctl bootout` (the job removed; what SMAppService's unregister does).
+
+## Result
+
+| Writer | After `kickstart -k` | After `bootout` | End |
+|---|---|---|---|
+| A, no `setsid` | **killed**: SIGTERM, 7 s in | | |
+| B, `setsid` | alive | alive | "done", all 90 lines |
+| C, `setsid`, signals ignored | alive | alive | "done", all 90 lines |
+
+launchd signals the job's process group, not the processes the job started.
+A writer in its own session survives both teardowns, and one left in the
+job's group dies with it. So the agent must start the flasher with `setsid`,
+as the plan has it. The flasher's ignored signals are a second guard.
+
+One aside: the 90 one-second sleeps took 103 seconds. macOS coalesces the
+timers of background processes. The flasher's own waits (1 to 3 s between
+steps) stretch the same way. That changes nothing for the flash itself.
+
+`writers.txt` and `job.log` are the logs, `job.pl` and `job.plist` the
+spike (`SPIKE_DIR` was a scratch directory).
+
+## Owed: part two, on the installed app
+
+The real job runs the agent from the app bundle (`BundleProgram`,
+`AssociatedBundleIdentifiers`, `ProcessType` Standard), registered by
+SMAppService. Part two runs the agent's own writer launch (the flasher with
+`--evidence`, on a board that isn't in the bootloader, so it opens nothing)
+from an app build. It tears the agent down by `kickstart -k`, then by the
+app's switch (unregister, then register), and checks that the same PID and
+start time leave a result.

@@ -1,0 +1,18 @@
+== A-nosetsid
+1796784250 start 8567 pgid 8565
+1796784251 alive
+...
+1796784256 alive
+1796784257 SIGTERM
+== B-setsid
+1796784250 start 8568 pgid 8568
+1796784251 alive
+...
+1796784353 alive
+1796784353 done
+== C-setsid-ignore
+1796784250 start 8569 pgid 8569
+1796784251 alive
+...
+1796784353 alive
+1796784353 done
