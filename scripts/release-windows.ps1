@@ -43,7 +43,9 @@ param(
     [string]$Endpoint = "https://wus.codesigning.azure.net/",
     [string]$AccountName = "jdlien-signing",
     [string]$ProfileName = "jdlien-public-trust",
-    [string]$ReleaseKey = (Join-Path $HOME ".ssh\ak820_release_ed25519")
+    [string]$ReleaseKey = (Join-Path $HOME ".ssh\ak820_release_ed25519"),
+    # MSYS2, for the flasher's MinGW build (its MINGW64 environment, with mingw-w64-x86_64-hidapi)
+    [string]$Msys = "C:\msys64"
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -275,7 +277,7 @@ if (-not $Dev) {
     if ($s) { throw "a Cargo.lock changed during the build:`n$s" }
 }
 
-# ── 3. The three executables: x64, their subsystem, no VC++ runtime ────────
+# ── 3. The executables: x64, their subsystem, no VC++ runtime ──────────────
 function Test-Pe([string]$path, [int]$subsystem) {
     $b = [IO.File]::ReadAllBytes($path)
     $pe = [BitConverter]::ToInt32($b, 0x3C)
@@ -285,16 +287,56 @@ function Test-Pe([string]$path, [int]$subsystem) {
     $text = [Text.Encoding]::ASCII.GetString($b)
     if ($text -match 'VCRUNTIME1|MSVCP1|ucrtbased') { throw "$path imports the VC++ runtime" }
 }
+# The flasher for firmware updates (plans/FIRMWARE-UPDATE-PLAN.md, F4): our fork of
+# SonixFlasherC at deps.lock's pin (a -Dev build may use another commit, and says so), built
+# static in MSYS2's MINGW64 environment, its version the one the agent drives (FLASHER_VERSION
+# in windows\fw_hw.rs). GPLv3: its licence and hidapi's go into the package beside it.
+function Build-Flasher {
+    $fork = Join-Path $Root "SonixFlasherC"
+    if (-not (Test-Path (Join-Path $fork "sonixflasher.c"))) { throw "no SonixFlasherC clone at $fork (run setup.sh)" }
+    $pinLine = Get-Content (Join-Path $Root "deps.lock") | Where-Object { $_ -match '^SonixFlasherC\s' }
+    $pin = ($pinLine -split '\s+')[3]
+    $head = (git -C $fork rev-parse HEAD)
+    if ($LASTEXITCODE -ne 0) { throw "git rev-parse in $fork failed" }
+    $dirty = git -C $fork status --porcelain --untracked-files=no
+    if ($LASTEXITCODE -ne 0) { throw "git status in $fork failed" }
+    if ($dirty) { throw "SonixFlasherC has local changes:`n$dirty" }
+    if ($head.Trim() -ne $pin) {
+        if (-not $Dev) { throw "SonixFlasherC is at $head, not deps.lock's pin $pin" }
+        Note "SonixFlasherC at $($head.Trim()), not deps.lock's pin $pin (a -Dev build only)"
+    }
+    $want = [regex]::Match((Get-Content (Join-Path $Agent "src\platform\windows\fw_hw.rs") -Raw), 'pub const FLASHER_VERSION: &str = "([^"]+)"').Groups[1].Value
+    if (-not $want) { throw "no FLASHER_VERSION in src\platform\windows\fw_hw.rs" }
+    $bash = Join-Path $Msys "usr\bin\bash.exe"
+    if (-not (Test-Path $bash)) { throw "no MSYS2 at $Msys (-Msys)" }
+    $unix = "/" + $fork.Substring(0, 1).ToLower() + $fork.Substring(2).Replace('\', '/')
+    $was = $env:MSYSTEM
+    $env:MSYSTEM = "MINGW64"
+    try {
+        # mingw64 first on PATH (CLAUDE.md: the xpack toolchain's DLLs make its gcc fail silently)
+        & $bash -lc "export PATH=/mingw64/bin:`$PATH; cd '$unix' && make clean >/dev/null && OS=Windows_NT make"
+        if ($LASTEXITCODE -ne 0) { throw "building the flasher failed" }
+    } finally { $env:MSYSTEM = $was }
+    $exe = Join-Path $fork "sonixflasher.exe"
+    $said = (& $exe --version 2>&1 | Out-String).Trim()
+    if (($said -split '\s+') -notcontains $want -or $said -notmatch '\(hidapi\)') { throw "the flasher says '$said', not $want (hidapi)" }
+    Note "flasher: $said"
+    return $exe
+}
+$flasher = Build-Flasher
 $exes = @(
     @{ Src = Join-Path $Agent "target\release\ak820-agent.exe"; Name = "ak820-agent.exe"; Sub = 2 },
     @{ Src = Join-Path $Agent "target\release\ak820.exe"; Name = "ak820.exe"; Sub = 3 },
-    @{ Src = Join-Path $AppDir "target\release\ak820-agent-app.exe"; Name = "AK820 Agent.exe"; Sub = 2 }
+    @{ Src = Join-Path $AppDir "target\release\ak820-agent-app.exe"; Name = "AK820 Agent.exe"; Sub = 2 },
+    @{ Src = $flasher; Name = "sonixflasher.exe"; Sub = 3 }
 )
 foreach ($e in $exes) {
     Test-Pe $e.Src $e.Sub
     Copy-Item $e.Src (Join-Path $Stage $e.Name)
 }
-Note "staged: $(( $exes | ForEach-Object { $_.Name }) -join ', ')"
+Copy-Item (Join-Path $Root "SonixFlasherC\LICENSE") (Join-Path $Stage "sonixflasher-LICENSE.txt")
+Copy-Item (Join-Path $Msys "mingw64\share\licenses\hidapi\LICENSE-bsd.txt") (Join-Path $Stage "hidapi-LICENSE.txt")
+Note "staged: $(( $exes | ForEach-Object { $_.Name }) -join ', '), and the flasher's and hidapi's licences"
 
 # ── 4. Signing and vpk ─────────────────────────────────────────────────────
 $SignArgs = @()

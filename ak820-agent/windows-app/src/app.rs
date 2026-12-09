@@ -152,9 +152,20 @@ pub fn start_launch_duties() {
                 switch(true);
                 return;
             }
+            // Never under a keyboard update: the refresh restarts the agent.
+            if o.task.is_some() && (copy_differs() || flasher_differs()) && crate::firmware::busy() {
+                log::line("a keyboard update is running: the refresh waits for the app's next start");
+                return;
+            }
             if o.task.is_some() && copy_differs() {
                 log::line("this version's agent differs from the running copy: refreshing it");
                 switch(true);
+            } else if o.task.is_some() && flasher_differs() {
+                log::line("this version's flasher differs from the copy beside the agent: replacing it");
+                let say = |m: &str| log::line(m);
+                if crate::firmware::under_board_lock(|| install_flasher(&say)).is_none() {
+                    log::line("a keyboard update is running: the flasher is replaced at the app's next start");
+                }
             }
         })
         .ok();
@@ -164,6 +175,16 @@ fn copy_differs() -> bool {
     let (Ok(roots), src) = (Roots::get(), daemon_source()) else { return false };
     let copy = lifecycle::copy_path(&roots);
     match (crate::manifest::sha256_file(&src), crate::manifest::sha256_file(&copy)) {
+        (Ok(a), Ok(b)) => a != b,
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    }
+}
+
+/// This version carries a flasher, and the one beside the agent isn't it.
+fn flasher_differs() -> bool {
+    let (Ok(roots), src) = (Roots::get(), flasher_source()) else { return false };
+    match (crate::manifest::sha256_file(&src), crate::manifest::sha256_file(&lifecycle::flasher_path(&roots))) {
         (Ok(a), Ok(b)) => a != b,
         (Ok(_), Err(_)) => true,
         _ => false,
@@ -219,6 +240,30 @@ fn verify(staged: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// The flasher this version carries: Velopack's `current\sonixflasher.exe`.
+pub fn flasher_source() -> PathBuf {
+    daemon_source().with_file_name(ak820_agent::platform::windows::fw_hw::FLASHER_EXE)
+}
+
+/// The check the flasher's copy gets: the signature as this app's own, and
+/// the kept signed manifest's hash for this version when there is one.
+fn verify_flasher(staged: &std::path::Path) -> Result<(), String> {
+    trust::require_like_me(staged)?;
+    if !update::member_matches_proof(staged, ak820_agent::platform::windows::fw_hw::FLASHER_EXE, "the flasher")? {
+        log::line("no kept manifest for this version: the flasher's signature alone");
+    }
+    Ok(())
+}
+
+/// This version's flasher beside the agent's copy (F4): after On or Repair,
+/// and after an app update. Firmware updates need it; the agent itself
+/// doesn't, so a failure is said and On stands.
+fn install_flasher(say: &dyn Fn(&str)) {
+    if let Err(e) = lifecycle::install_flasher(&flasher_source(), &verify_flasher, say) {
+        log::line(&format!("the flasher wasn't put beside the agent: {e}"));
+    }
+}
+
 /// Switch on (or Repair) or off, on a worker.
 pub fn switch(on: bool) {
     {
@@ -235,11 +280,21 @@ pub fn switch(on: bool) {
     poke();
     let work = move || {
         let say = |m: &str| log::line(m);
-        let result = if on {
-            lifecycle::switch_on(&daemon_source(), &verify, &say).map(|_| ())
-        } else {
-            lifecycle::switch_off(&say)
-        };
+        // Never under a keyboard update: both stop the agent that runs it.
+        // Under the board lock, so none can be claimed meanwhile (the Mac's
+        // rule, F2's ninth verify, 4).
+        let result = crate::firmware::under_board_lock(|| {
+            if on {
+                let r = lifecycle::switch_on(&daemon_source(), &verify, &say).map(|_| ());
+                if r.is_ok() {
+                    install_flasher(&say);
+                }
+                r
+            } else {
+                lifecycle::switch_off(&say)
+            }
+        })
+        .unwrap_or_else(|| Err(Failure::Refused(vec![crate::firmware::HELD.into()])));
         let snap = observe();
         let s = shared();
         let mut s = s.lock().unwrap();
@@ -322,6 +377,19 @@ pub fn offer_install(owner: Option<HWND>) {
             let r = update::download(&offer, |p| {
                 shared().lock().unwrap().updates = Updates::Downloading(p);
                 poke();
+            });
+            // Never under a keyboard update, this account's or another's: the
+            // handoff replaces the app's files and ends its processes. The
+            // installation waits for it to end (the Mac's Sparkle rule).
+            let r = r.inspect(|_| {
+                let mut said = false;
+                while crate::firmware::bundle_busy() {
+                    if !said {
+                        log::line("update: a keyboard update is running: the installation waits for it to end");
+                        said = true;
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
             });
             match r.and_then(|file| update::hand_off(&offer, &file).map(|_| ())) {
                 Ok(()) => {}

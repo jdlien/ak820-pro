@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod dialog;
+pub mod firmware;
 pub mod log;
 pub mod manifest;
 pub mod model;

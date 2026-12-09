@@ -234,17 +234,23 @@ pub fn kept_package(version: &str) -> Option<Result<Package, String>> {
 /// member `lib/app/ak820-agent.exe`. `Ok(false)` when there's no proof (a
 /// first install from Setup.exe: the signature alone).
 pub fn daemon_matches_proof(staged: &Path) -> Result<bool, String> {
+    member_matches_proof(staged, "ak820-agent.exe", "the agent's executable")
+}
+
+/// [`daemon_matches_proof`] for any of the package's files (`name` under
+/// `lib/app/`): the flasher's too.
+pub fn member_matches_proof(staged: &Path, name: &str, what: &str) -> Result<bool, String> {
     let Some(v) = own_version() else { return Ok(false) };
     let Some(pkg) = kept_package(&v.to_string()) else { return Ok(false) };
     let pkg = pkg?;
     let member = pkg
         .members
         .iter()
-        .find(|m| m.path.eq_ignore_ascii_case("lib/app/ak820-agent.exe"))
-        .ok_or("the kept manifest lists no ak820-agent.exe")?;
+        .find(|m| m.path.eq_ignore_ascii_case(&format!("lib/app/{name}")))
+        .ok_or_else(|| format!("the kept manifest lists no {name}"))?;
     let (size, sha) = manifest::sha256_file(staged)?;
     if size != member.size || sha != member.sha256 {
-        return Err("the agent's executable isn't the one this version's signed manifest lists".into());
+        return Err(format!("{what} isn't the one this version's signed manifest lists"));
     }
     Ok(true)
 }

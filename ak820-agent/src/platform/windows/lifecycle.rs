@@ -963,7 +963,8 @@ pub fn uninstall_cleanup(_held: &LifecycleLock, say: &dyn Fn(&str)) {
         Err(e) => say(&format!("the agent's task: {e}")),
     }
     end_bundled_cli(&roots, say);
-    for p in [copy_path(&roots), sibling(&roots, ".old"), sibling(&roots, ".new")] {
+    let flasher = flasher_path(&roots);
+    for p in [copy_path(&roots), sibling(&roots, ".old"), sibling(&roots, ".new"), flasher.with_extension("exe.new"), flasher] {
         if p.exists() {
             match std::fs::remove_file(&p) {
                 Ok(()) => say(&format!("removed {}", p.display())),
@@ -1005,6 +1006,51 @@ pub fn installed() -> Result<bool, String> {
         return Ok(false);
     }
     Err(format!("reading the uninstall entry: {}", windows::core::Error::from(r.to_hresult())))
+}
+
+/// The flasher's copy beside the agent's (firmware updates, F4): the agent
+/// starts it from its own folder (`fw_plat::FLASHER_EXE` beside its
+/// executable), outside Velopack's, so applying an app update can't end a
+/// flash.
+pub fn flasher_path(roots: &Roots) -> PathBuf {
+    roots.app.join(super::fw_hw::FLASHER_EXE)
+}
+
+/// Put this version's flasher (`source`, Velopack's `current\`) beside the
+/// agent's copy: copied to `.new`, checked by `verify` (the app's own
+/// signature, the kept manifest's hash), and moved over the old one. The
+/// same bytes already there: nothing to do. The app calls this only while no
+/// update runs (its hands-off rule); a flasher that is running can't be
+/// replaced, so the move fails and it stays as it is. A version without a
+/// flasher removes nothing: the agent refuses an update with none beside it.
+pub fn install_flasher(source: &Path, verify: &dyn Fn(&Path) -> Result<(), String>, say: &dyn Fn(&str)) -> Result<(), String> {
+    let roots = Roots::get()?;
+    Roots::check(&roots.app)?;
+    let names = Names::get()?;
+    let _lock = LifecycleLock::take(&names, Duration::from_secs(2))?;
+    let dst = flasher_path(&roots);
+    let want = sha_of(source)?.ok_or_else(|| format!("this version has no flasher ({})", source.display()))?;
+    if sha_of(&dst)? == Some(want) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&roots.app).map_err(|e| format!("{}: {e}", roots.app.display()))?;
+    Roots::check(&roots.app)?;
+    let staged = dst.with_extension("exe.new");
+    let _ = std::fs::remove_file(&staged);
+    let checked = std::fs::copy(source, &staged)
+        .map_err(|e| format!("copying {}: {e}", source.display()))
+        .and_then(|_| verify(&staged).map_err(|e| format!("the flasher failed its check: {e}")))
+        .and_then(|_| match sha_of(&staged)? {
+            Some(s) if s == want => Ok(()),
+            _ => Err("the flasher changed while it was copied".to_string()),
+        })
+        .and_then(|_| std::fs::rename(&staged, &dst).map_err(|e| format!("putting the flasher in place (is one running?): {e}")));
+    if let Err(e) = checked {
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
+    say("the flasher copied beside the agent");
+    Ok(())
 }
 
 /// This user's app tasks whose program no longer exists: what a cut-short
