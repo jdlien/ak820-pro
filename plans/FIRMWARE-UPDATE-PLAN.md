@@ -16,12 +16,13 @@ part two, on the installed app, runs the fork's harmless `--test-writer`
 (it opens nothing) through two teardowns, before any real flash's teardown;
 it waits for an app build with F2's code. **The flasher's fork** is
 `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in `deps.lock`,
-`ak820pro.6`), with `--location`, `--registry-id`, `--sha256`/`--length`,
+`ak820pro.7`), with `--location`, `--registry-id`, `--sha256`/`--length`,
 `--reboot-only`, `--evidence`, and the tests' `--test-writer` and
 `--test-flip-byte`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first five verifies NOT READY, every finding taken,
-the sixth verify running; the fifth found S1 part two's procedure ready**
+at `7ceb734` and its first six verifies NOT READY, every finding taken,
+the seventh verify running; the fifth and sixth found S1 part two's
+procedure ready**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and
@@ -451,10 +452,13 @@ Bluetooth.
     erase. A forced checksum failure: no restore, and the board flashed again
     from the same verified image. Induced by the developer's switch file
     `firmware/writer-tests/corrupt-next`, taken once by the next first
-    attempt, which passes the fork's `--test-flip-byte 4096`: one byte of
-    the checked image flipped before programming, named in `writer.json`
+    attempt, which passes the fork's `--test-flip-byte 4096`: one byte
+    flipped in what is sent, never in the checked image the expected
+    checksum comes from (`ak820pro.7`; `.6` flipped both, so its board
+    checksum would have matched the altered image), named in `writer.json`
     (`test_flip`); the board's own checksum fails (`cause` "board"), and
-    attempt 2 flashes the image as signed.
+    attempt 2 flashes the image as signed. An attempt with `test_flip` is
+    never accepted as a flash.
   - QMK late to return (held, then `ak820 firmware retry`); a second
     `0C45:7140` present (refused); the restore interrupted, then Restore
     Again; a Cancel in update mode, the transaction's own unerased board sent

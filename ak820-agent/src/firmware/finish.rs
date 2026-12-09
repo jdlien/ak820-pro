@@ -47,6 +47,8 @@ pub enum Reaped {
     /// Started by another process that still runs (or can't be told gone):
     /// it reaps the exit, and holds it (F2's fifth verify, 3).
     ElsewhereLive(i32),
+    /// Who started it can't be read: its exit can't be placed.
+    Unknown(String),
 }
 
 /// What finishing needs beyond F1's [`Hardware`].
@@ -103,7 +105,14 @@ pub struct Authorized {
     pub length: u64,
     pub sha256: String,
     pub bootloader_id: u64,
+    /// When the erase was authorized, on the clock that counts sleep: a
+    /// second erase only soon after, on the power read for the first (F2's
+    /// sixth verify, 3).
+    pub at: Duration,
 }
+
+/// How long after the authorization a second erase may still start.
+pub const RETRY_WINDOW: Duration = Duration::from_secs(300);
 
 /// One attempt's evidence, judged by the flasher's protocol (its stages:
 /// refused, open, init, code-security, erase, program, verify, reboot, done).
@@ -216,8 +225,10 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str, device: Opti
                 "its exit is with the process that started it (PID {pid}), which still runs: try again there, or once it has ended"
             ))
         }
+        Reaped::Unknown(why) if seen.is_none() => return lost(format!("who started the flasher can't be read ({why}): its exit can't be placed")),
         _ => None,
     };
+    let recorded = seen.is_some();
     for code in [seen, held].into_iter().flatten() {
         if code != r.exit.to_string() {
             return lost(format!("the result says exit {} and the process exited {code}", r.exit));
@@ -240,6 +251,17 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str, device: Opti
     }
     if device.is_none_or(|d| d != w.registry_id) {
         return lost(format!("the flasher was given update-mode device {}, not the one authorized ({device:?})", w.registry_id));
+    }
+    // No exit record anywhere, and the process that started it is gone: it
+    // outlived its launcher (its parent at the end was launchd), or its
+    // launcher reaped it and the record was lost (its parent at the end was
+    // still the launcher). Only the first stands alone (F2's sixth verify, 2).
+    if !recorded && matches!(reaped, Reaped::NotOurs) && w.launcher != 0 && r.parent == w.launcher {
+        return lost(format!("its launcher (PID {}) reaped it, and its record of the exit is lost", w.launcher));
+    }
+    // A test attempt (a byte flipped in transit) is never a flash.
+    if w.test_flip >= 0 && r.exit == 0 {
+        return lost(format!("a test attempt (byte {} flipped) reported a flash: that can't be", w.test_flip));
     }
     if r.exit == 0 {
         return if r.verified(sha256) && r.erase_started && r.stage == "done" {
@@ -343,21 +365,23 @@ fn known_exit(t: &mut Txn, hw: &impl Finish, k: u32) -> Result<Reaped, String> {
             }
             Ok(r)
         }
-        Reaped::Running | Reaped::ElsewhereLive(_) => Ok(r),
+        Reaped::Running | Reaped::ElsewhereLive(_) | Reaped::Unknown(_) => Ok(r),
         Reaped::NotOurs => {
             if let Some(c) = t.journal.exits.get(&k) {
                 return Ok(Reaped::Exited(c.clone()));
             }
             // Started by another process: if it still runs, the exit is its.
             let a = t.dir.join(format!("attempt-{k}"));
-            let who: Vec<i64> = read_regular(&a.join(evidence::COORDINATOR))
-                .unwrap_or_default()
-                .split_whitespace()
-                .filter_map(|x| x.parse().ok())
-                .collect();
+            let text = match read_regular(&a.join(evidence::COORDINATOR)) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Reaped::NotOurs),
+                Err(e) => return Ok(Reaped::Unknown(e.to_string())),
+            };
+            let who: Vec<i64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
             Ok(match who[..] {
                 [pid, s, u] if hw.writer_state(pid as i32, s, u) != Liveness::Dead => Reaped::ElsewhereLive(pid as i32),
-                _ => Reaped::NotOurs,
+                [_, _, _] => Reaped::NotOurs,
+                _ => Reaped::Unknown(format!("a malformed record {text:?}")),
             })
         }
     }
@@ -482,11 +506,11 @@ pub fn finish(
                     Ended::Lost(why) => return hold(t, why),
                     Ended::Indeterminate(r) => {
                         let why = if r.cause == "unrelated" {
-                            "the keyboard answered another command, so what this step did is unknown and it may be erased"
+                            "the keyboard answered another command, so what this step did is unknown"
                         } else {
-                            "the flasher lost its connection after the erase began, so the keyboard may be erased"
+                            "the flasher lost its connection after the erase began, so what the keyboard holds is unknown"
                         };
-                        return hold(t, format!("{}; {why}: flash it again", r.summary()));
+                        return hold(t, format!("{}; {why}: it may be erased; the backup is kept, and nothing more is written", r.summary()));
                     }
                     Ended::Untouched(r) | Ended::Retryable(r) => {
                         let retryable = matches!(classify_result(&r), Some(Kind::Retryable));
@@ -494,7 +518,10 @@ pub fn finish(
                         let same = here == Some(device);
                         // The backup set restorable before any second erase.
                         let set_ok = own_set(t).is_ok() && backup::restorable(&t.dir.join("backup"), layers_of(t, key)).is_ok();
-                        if retryable && !resumed && n < MAX_ATTEMPTS && same && set_ok {
+                        // Soon after the authorization, on the same power:
+                        // a Mac that slept since can't vouch for the battery.
+                        let soon = authorized.is_some_and(|a| hw.clock().saturating_sub(a.at) < RETRY_WINDOW);
+                        if retryable && !resumed && soon && n < MAX_ATTEMPTS && same && set_ok {
                             t.journal.notes.push(format!("attempt {n}: {}; flashed again from the same verified image", r.summary()));
                             say(&format!("attempt {n} failed ({}); flashing again", r.summary()));
                             std::fs::create_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?;

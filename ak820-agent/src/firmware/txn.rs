@@ -842,6 +842,14 @@ pub fn ended_untouched(dir: &Path) -> Result<Journal, String> {
     let j = read_journal(dir)?;
     for k in 1..=j.attempts {
         let a = dir.join(format!("attempt-{k}"));
+        // A flasher that never started (its spawn failed): nothing ran.
+        let never = a.join(super::evidence::NOT_STARTED);
+        if fs::symlink_metadata(&never).is_ok_and(|m| m.file_type().is_file())
+            && matches!(super::evidence::writer(&a), Ok(None))
+            && matches!(super::evidence::result(&a), Ok(None))
+        {
+            continue;
+        }
         match super::evidence::result(&a) {
             Ok(Some(r))
                 if !r.erase_started

@@ -24,7 +24,7 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.6";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.7";
 
 pub const SONIX_VID: i64 = 0x0C45;
 /// How long update mode may take to appear after the keyboard leaves USB.
@@ -265,8 +265,11 @@ impl Hardware for MacHw<'_> {
             // The power, read and admitted immediately before every jump:
             // nothing leaves QMK on a reserve or an unknown supply. A reading
             // is the board answering: a positive sighting.
+            // Timed from before the exchange: a reply that waited out a
+            // sleep is as old as the request (F2's sixth verify, 3).
+            let before = awake_or_asleep();
             power = self.power();
-            read_at = awake_or_asleep();
+            read_at = before;
             if !matches!(power, Power::Unknown) {
                 keyboard_seen = Some(read_at);
             }
@@ -371,8 +374,9 @@ impl Hardware for MacHw<'_> {
             // While it waits in QMK, the power once more each minute: the
             // newest reading stands, an unreadable one too (F2's review, 6).
             if source_here && awake_or_asleep().saturating_sub(read_at) >= POWER_FRESH - Duration::from_secs(10) {
+                let before = awake_or_asleep();
                 power = pipeline::read_power(board);
-                read_at = awake_or_asleep();
+                read_at = before;
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -381,6 +385,10 @@ impl Hardware for MacHw<'_> {
 
     fn bootloader_id_at(&self, location: &str) -> Result<Option<u64>, String> {
         bootloader_alone_at(location)
+    }
+
+    fn clock(&self) -> Duration {
+        awake_or_asleep()
     }
 
     fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String> {

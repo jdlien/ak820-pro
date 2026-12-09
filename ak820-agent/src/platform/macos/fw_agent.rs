@@ -86,18 +86,47 @@ static RECOVERED: AtomicBool = AtomicBool::new(false);
 /// The inbox's files with this suffix, oldest first: regular files whose
 /// names are a valid ID and the suffix.
 fn inbox_files(dir: &Path, suffix: &str) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let p = e.path();
-            let stem = p.file_name()?.to_str()?.strip_suffix(suffix)?.to_string();
-            let m = std::fs::symlink_metadata(&p).ok()?;
-            (txn::valid_id(&stem) && m.file_type().is_file()).then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), stem, p))
-        })
-        .collect();
+    inbox_scan(dir, suffix).unwrap_or_default()
+}
+
+/// [`inbox_files`], with a listing that fails (other than an absent inbox)
+/// an error, not an empty inbox: the busy answers can't skip a request it
+/// couldn't see (F2's sixth verify, 5).
+fn inbox_scan(dir: &Path, suffix: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for e in entries {
+        let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        let Some(stem) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(suffix)).map(String::from) else { continue };
+        let m = std::fs::symlink_metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if txn::valid_id(&stem) && m.file_type().is_file() {
+            found.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), stem, p));
+        }
+    }
     found.sort();
-    found.into_iter().map(|(_, id, p)| (id, p)).collect()
+    Ok(found.into_iter().map(|(_, id, p)| (id, p)).collect())
+}
+
+/// A request answered busy, unless its owner's Cancel won its claim (then
+/// the Cancel's answer): checked before and after the busy answer is
+/// published (F2's sixth verify, should-fix 2).
+fn answer_busy(root: &Path, id: &str, why: &str) -> bool {
+    let cancelled = |id: &str| {
+        let d = root.join(id);
+        txn::read_journal(&d).is_err() && txn::decision(&d) == Ok(Some(txn::Decision::Cancel))
+    };
+    let said = if cancelled(id) { "cancelled before it started: nothing was opened" } else { why };
+    let ok = refuse_request(&inbox(), id, said);
+    if ok && said == why && cancelled(id) {
+        let tmp = inbox().join(format!(".{id}.refused.tmp"));
+        let _ = std::fs::write(&tmp, "cancelled before it started: nothing was opened\n")
+            .and_then(|_| std::fs::rename(&tmp, inbox().join(format!("{id}.refused"))));
+    }
+    ok
 }
 
 /// The oldest request not yet answered. One whose answer was published (a
@@ -120,7 +149,7 @@ fn busy_sweep(running: &str, log: &Log) {
     for (id, _) in inbox_files(&inbox(), ".json") {
         if id != running && !root().join(&id).exists() && !inbox().join(format!("{id}.refused")).exists() {
             log.line(&format!("firmware: {id}: busy, another update is running"));
-            refuse_request(&inbox(), &id, "busy: another keyboard update is running");
+            answer_busy(&root(), &id, "busy: another keyboard update is running");
         }
     }
 }
@@ -677,12 +706,19 @@ pub fn answer_waiting_busy(root: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let why = format!("busy: another keyboard update ({}) was running when the agent stopped", interrupted.join(", "));
+    answer_all_waiting(root, &interrupted, &why)
+}
+
+/// Every request waiting in the inbox (none of `except`, none with a record
+/// or an answer) answered busy with `why`: the IDs answered. A listing that
+/// fails is an error.
+pub fn answer_all_waiting(root: &Path, except: &[String], why: &str) -> Result<Vec<String>, String> {
     let mut answered = Vec::new();
-    for (other, _) in inbox_files(&inbox(), ".json") {
-        if interrupted.contains(&other) || root.join(&other).exists() || inbox().join(format!("{other}.refused")).exists() {
+    for (other, _) in inbox_scan(&inbox(), ".json")? {
+        if except.contains(&other) || root.join(&other).exists() || inbox().join(format!("{other}.refused")).exists() {
             continue;
         }
-        if !refuse_request(&inbox(), &other, &why) {
+        if !answer_busy(root, &other, why) {
             return Err(format!("{other}: the busy answer couldn't be published"));
         }
         answered.push(other);

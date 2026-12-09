@@ -92,6 +92,13 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         return true
     }
 
+    /// Extracted: from here Sparkle's installer finishes when the app quits
+    /// (a "Ready to Install" left open, a dismissal), so the quit waits for
+    /// any firmware update (F2's sixth verify, 6).
+    nonisolated func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) {
+        Task { @MainActor in self.pendingInstall = true }
+    }
+
     /// Dismissed while installing: Sparkle still installs it at quit (its
     /// header says so), so the quit waits as for an automatic one.
     nonisolated func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {

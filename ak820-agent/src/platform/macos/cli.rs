@@ -1089,6 +1089,7 @@ fn recover_cli(
     let say = |m: &str| println!("  {m}");
     // Requests the app left waiting while an update stands interrupted: busy,
     // before recovery settles it (F2's fifth verify, 6).
+    let interrupted = txn::interrupted(root)?;
     for id in super::fw_agent::answer_waiting_busy(root)? {
         println!("answered busy: {id} (it arrived while an interrupted update ran)");
     }
@@ -1117,6 +1118,13 @@ fn recover_cli(
         }
     }
     super::fw_agent::settle_all(root, flasher, &say);
+    // And whatever arrived while this recovery ran (F2's sixth verify, 5).
+    if !interrupted.is_empty() {
+        let why = format!("busy: another keyboard update ({}) was being recovered", interrupted.join(", "));
+        for id in super::fw_agent::answer_all_waiting(root, &interrupted, &why)? {
+            println!("answered busy: {id} (it arrived during the recovery)");
+        }
+    }
     let mut standing = txn::blockers(root)?;
     for (id, why) in &standing {
         // Retry advice only where the owner's retry would take it, by its own
@@ -1124,7 +1132,7 @@ fn recover_cli(
         match txn::read_journal(&root.join(id)) {
             Ok(j) => {
                 let phase = txn::phase_name(&j.phase);
-                match txn::owner_retry_alone(root, id, lock) {
+                match txn::owner_retry(root, id, lock) {
                     Ok(_) => println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on"),
                     Err(no) => println!("standing: {id} at {phase} ({why}); a retry won't take it: {no}"),
                 }

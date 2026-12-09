@@ -37,7 +37,21 @@ pub struct Writer {
     /// before and after its open (0: none, an older fork).
     #[serde(default)]
     pub registry_id: u64,
+    /// `--test-flip-byte`'s offset, or -1: a test attempt, never a flash.
+    #[serde(default = "minus_one")]
+    pub test_flip: i64,
+    /// Its parent at the start: the process that will reap it.
+    #[serde(default)]
+    pub launcher: i32,
 }
+
+fn minus_one() -> i64 {
+    -1
+}
+
+/// The marker a coordinator leaves when its flasher provably never started
+/// (the spawn failed): the attempt changed nothing.
+pub const NOT_STARTED: &str = "not-started";
 
 /// How it ended.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -70,6 +84,10 @@ pub struct WriterResult {
     pub sha256: String,
     #[serde(default)]
     pub detail: String,
+    /// Its parent when the result was written: its launcher still (which
+    /// then reaps the exit), or launchd's PID 1 (it outlived its launcher).
+    #[serde(default)]
+    pub parent: i32,
 }
 
 impl WriterResult {

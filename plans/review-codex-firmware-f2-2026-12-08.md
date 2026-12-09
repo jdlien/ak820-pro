@@ -142,3 +142,26 @@ CLI's retry advice by `owner_retry`'s own checks; `--test-reregister` exits
 file) and the restore's attribution (`restoring by process PID`) recorded
 in the gate; the backup set's ownership checked at the first erase too.
 
+**Sixth (NOT READY at `92435cf`; S1 part two's procedure ready):** six
+must-fixes and five should-fixes, taken but the last (the fork's
+`86e2a3d`, `ak820pro.7`):
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | The gate's `--test-flip-byte` flipped the image before the expected checksum was taken from it: the board's checksum would match, and the altered image flash as a success | The flip only in the transmitted chunk; the expectation from the checked image; an attempt with `test_flip` is never accepted as a flash |
+| 2 | A contradictory exit its coordinator reaped and couldn't record was lost once that coordinator died | The fork records its launcher (at the start) and its parent (at the result): the same, its launcher reaped it and the record is lost, held; launchd's, it outlived its launcher, the result stands; an unreadable or malformed coordinator record holds |
+| 3 | A power reply that waited out a sleep was timed at its read; a retry after a sleep went on the first erase's power | Timed from before its exchange; a second erase only within 5 minutes of the authorization, on the sleep-counting clock (`Authorized.at`, `Hardware::clock`) |
+| 4 | A flasher that never started held an intact keyboard in update mode | The spawn's failure is proof it never ran: `not-started` in the attempt, failed, the keyboard sent back (`ended_untouched` accepts it); held if even that can't be recorded |
+| 5 | Listing errors read as an empty inbox; arrivals during `firmware resume` | `inbox_scan` errors; `firmware resume` answers arrivals once its recovery ends |
+| 6 | Quitting at Sparkle's Ready to Install | `didExtractUpdate` counts as an install pending at quit |
+
+Should-fixes taken: the indeterminate hold's words (unknown, the backup
+kept, nothing more written); a busy answer yields to a Cancel that won
+(checked before and after); the jump counts as sent at the write itself
+(`exchange_withholding`'s `wrote`); the app's scan only of transaction
+names; the CLI's advice by `owner_retry` itself. **Accepted, not taken:**
+the fifth, which needs a second AK820 at the same port inside the restore's
+window (identity from the opened handle, kept across a restart), and the
+note's substituted backup set, which needs the owner's own state directory
+edited mid-update.
+

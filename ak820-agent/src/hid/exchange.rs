@@ -343,14 +343,16 @@ pub fn exchange_matched(
     echo: Option<&[u8]>,
     prepare: impl FnOnce(Instant) -> Vec<u8>,
 ) -> Result<Reply, Error> {
-    exchange_withholding(wire, outstanding, channel, command, budget, echo, |at| Some(prepare(at)))
+    exchange_withholding(wire, outstanding, channel, command, budget, echo, &std::cell::Cell::new(false), |at| Some(prepare(at)))
 }
 
 /// As [`exchange_matched`], and `prepare` may **withhold** the request at the
 /// last moment, after the drain and immediately before the write, by
 /// returning `None`: nothing is sent and the answer is [`Error::Withheld`].
 /// For a request whose permission can lapse while the drain runs (the
-/// firmware update's jump: a Cancel, a deadline).
+/// firmware update's jump: a Cancel, a deadline). `wrote` turns true at the
+/// write itself: whether the request can have reached the board.
+#[allow(clippy::too_many_arguments)]
 pub fn exchange_withholding(
     wire: &impl Wire,
     outstanding: &Outstanding,
@@ -358,6 +360,7 @@ pub fn exchange_withholding(
     command: u8,
     budget: Duration,
     echo: Option<&[u8]>,
+    wrote: &std::cell::Cell<bool>,
     prepare: impl FnOnce(Instant) -> Option<Vec<u8>>,
 ) -> Result<Reply, Error> {
     // ⚠️ Before anything else: has this exact question already been asked and
@@ -411,6 +414,7 @@ pub fn exchange_withholding(
     // From here on the board has the command, whatever happens to our read, so
     // the handle owes an answer until one arrives.
     outstanding.note(channel, command);
+    wrote.set(true);
     match wire.write_report(&frame, left.min(WRITE_TIMEOUT))? {
         Sent::Yes => {}
         Sent::TimedOut => {

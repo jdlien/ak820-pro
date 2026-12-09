@@ -96,6 +96,8 @@ pub trait Hardware {
     /// The registry's entry for update mode at `location` now, when it is
     /// alone: exactly one update mode on USB, there, and no keyboard.
     fn bootloader_id_at(&self, location: &str) -> Result<Option<u64>, String>;
+    /// Now, on a clock that counts sleep (the authorization's time).
+    fn clock(&self) -> Duration;
     /// Start the flasher (its own process): the attempt's directory for its
     /// evidence, the location, the verified image, its length and SHA-256.
     /// The flasher checks the length and digest itself, on the bytes it will
@@ -225,12 +227,8 @@ pub fn request_bootloader(wire: &impl Wire, may_send: impl FnOnce() -> bool) -> 
     // (F2's fifth verify, 4). An error before it (the queue's drain) sent
     // nothing.
     let wrote = std::cell::Cell::new(false);
-    let ask = |_| {
-        let ok = may_send();
-        wrote.set(ok);
-        ok.then(|| b"BOOT".to_vec())
-    };
-    match exchange::exchange_withholding(wire, &Outstanding::new(), Channel::Health, HC_BOOTLOADER, Duration::from_millis(2500), None, ask) {
+    let ask = |_| may_send().then(|| b"BOOT".to_vec());
+    match exchange::exchange_withholding(wire, &Outstanding::new(), Channel::Health, HC_BOOTLOADER, Duration::from_millis(2500), None, &wrote, ask) {
         Err(Error::Withheld) => Jump::Withheld,
         Ok(reply) if &reply.report[3..7] == b"BUSY" => Jump::Busy(reply.report[7]),
         Ok(reply) => Jump::Failed(format!("an answer that isn't the jump's: {:02x?}", &reply.report[..8])),
@@ -542,13 +540,27 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     std::fs::create_dir(&attempt).map_err(|e| format!("{}: {e}", attempt.display()))?;
     t.set(Phase::Flashing)?;
     let id = seen.id.expect("identified");
+    let at = hw.clock();
     if let Err(e) = hw.start_flasher(&attempt, &location, id, &kept_image, build.length, &build.sha256) {
-        // Started or not is the writer's evidence's to say (F2): held, not
-        // failed, so nothing reflashes on a guess.
-        t.hold(format!("the flasher's start: {e}"))?;
+        // The start's own failure: the flasher never ran (a spawn that
+        // fails ran nothing). Recorded as such, the keyboard is intact and
+        // sent back (F2's sixth verify, 4); if even that record fails, held.
+        let marked = std::fs::write(attempt.join(super::evidence::NOT_STARTED), format!("{e}\n"))
+            .map_err(|x| x.to_string())
+            .and_then(|_| txn::sync_dir(&attempt));
+        if marked.is_err() {
+            t.hold(format!("the flasher's start: {e}"))?;
+            return Ok(Outcome::Stopped(t.journal.phase.clone()));
+        }
+        t.journal.left_in_update_mode = true;
+        t.journal.notes.push("the flasher never started; nothing was written; the keyboard is sent back to its firmware".into());
+        t.fail("flashing", format!("the flasher never started: {e}"))?;
         return Ok(Outcome::Stopped(t.journal.phase.clone()));
     }
-    Ok(Outcome::HandedOff { attempt, authorized: super::finish::Authorized { length: build.length, sha256: build.sha256, bootloader_id: id } })
+    Ok(Outcome::HandedOff {
+        attempt,
+        authorized: super::finish::Authorized { length: build.length, sha256: build.sha256, bootloader_id: id, at },
+    })
 }
 
 #[cfg(test)]
@@ -662,6 +674,9 @@ mod tests {
         /// The registry entries the keyboard at the location reads as, in
         /// turn (1 once they run out).
         kb_ids: RefCell<VecDeque<u64>>,
+        /// The clock that counts sleep, and whether a flasher fails to start.
+        now: Cell<Duration>,
+        start_fails: Cell<bool>,
     }
 
     impl Hw {
@@ -687,6 +702,8 @@ mod tests {
                 back: RefCell::new(None),
                 reaped: RefCell::new(std::collections::HashMap::new()),
                 kb_ids: RefCell::new(VecDeque::new()),
+                now: Cell::new(Duration::from_secs(1000)),
+                start_fails: Cell::new(false),
             }
         }
         fn seeing(f: impl FnOnce(&mut BootloaderSeen)) -> Hw {
@@ -723,8 +740,14 @@ mod tests {
             assert_eq!(location, HERE);
             Ok(self.boot_id.get())
         }
+        fn clock(&self) -> Duration {
+            self.now.get()
+        }
         fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
             assert_eq!(bootloader_id, 7, "the seen instance");
+            if self.start_fails.get() {
+                return Err("the spawn failed".into());
+            }
             self.flashes.set(self.flashes.get() + 1);
             assert!(attempt.is_dir());
             self.args.borrow_mut().push((image.to_path_buf(), location.into(), length, sha256.into()));
@@ -1156,7 +1179,8 @@ mod tests {
     fn a_failed_checksum_flashes_once_more_from_the_same_image_then_holds() {
         let rig = Rig::new("f2-retry");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
-        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        let a = live(&t, &hw);
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         assert_eq!(hw.flashes.get(), 2);
         let args = hw.args.borrow();
         assert_eq!(args[0], args[1], "the same verified image, location, length and digest");
@@ -1165,7 +1189,8 @@ mod tests {
 
         let rig = Rig::new("f2-retry2");
         let (hw, mut t, back) = handed_off(&rig, "u1", vec![BAD_SUM, BAD_SUM, OK]);
-        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        let a = live(&t, &hw);
+        let phase = finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(phase, Phase::Held { .. }), "{phase:?}");
         assert_eq!(hw.flashes.get(), 2, "two attempts, no third");
         assert!(back.km.keymap.borrow().iter().all(|&b| b == 0x01), "nothing restored");
@@ -1386,7 +1411,7 @@ mod tests {
             &mut t,
             &hw,
             &test_key::public(),
-            Some(&crate::firmware::finish::Authorized { length: 1, sha256: "ab".into(), bootloader_id: 7 }),
+            Some(&crate::firmware::finish::Authorized { length: 1, sha256: "ab".into(), bootloader_id: 7, at: Duration::from_secs(1000) }),
             false,
             &quick(),
             &mut |_| {},
@@ -1443,7 +1468,8 @@ mod tests {
         // The board's own failure while programming: once more.
         let rig = Rig::new("f2-program-fail");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![Some((1, "program", true, false, "none")), OK]);
-        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        let a = live(&t, &hw);
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         assert_eq!(hw.flashes.get(), 2);
     }
 
@@ -1461,7 +1487,12 @@ mod tests {
         let rig = Rig::new("f2-journal-device");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
         t.journal.bootloader_id = Some(9);
-        let a = crate::firmware::finish::Authorized { length: t.journal.length.unwrap(), sha256: t.journal.sha256.clone().unwrap(), bootloader_id: 7 };
+        let a = crate::firmware::finish::Authorized {
+            length: t.journal.length.unwrap(),
+            sha256: t.journal.sha256.clone().unwrap(),
+            bootloader_id: 7,
+            at: Duration::from_secs(1000),
+        };
         let phase = finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("authorized at the handoff")), "{phase:?}");
     }
@@ -1668,5 +1699,85 @@ mod tests {
         // A claim that never journaled, and no Cancel: interrupted.
         std::fs::create_dir(root.join("x1")).unwrap();
         assert_eq!(txn::interrupted(&root).unwrap(), vec!["u1".to_string(), "x1".to_string()]);
+    }
+
+    /// The live caller's authorization for `t`, at the fake's clock now.
+    fn live(t: &Txn, hw: &Hw) -> crate::firmware::finish::Authorized {
+        crate::firmware::finish::Authorized {
+            length: t.journal.length.unwrap(),
+            sha256: t.journal.sha256.clone().unwrap(),
+            bootloader_id: 7,
+            at: hw.now.get(),
+        }
+    }
+
+    #[test]
+    fn a_second_erase_only_soon_after_the_authorization() {
+        // Soon: the retry runs.
+        let rig = Rig::new("f2-window-soon");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
+        let a = live(&t, &hw);
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(hw.flashes.get(), 2);
+        // The Mac slept past the window: the power can't vouch; held.
+        let rig = Rig::new("f2-window-slept");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
+        let a = live(&t, &hw);
+        hw.now.set(hw.now.get() + crate::firmware::finish::RETRY_WINDOW);
+        let phase = finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { .. }), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 1);
+    }
+
+    #[test]
+    fn a_test_attempt_is_never_a_flash() {
+        use crate::firmware::evidence;
+        let rig = Rig::new("f2-test-flip");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let w = t.dir.join("attempt-1").join(evidence::WRITER);
+        let text = std::fs::read_to_string(&w).unwrap().replace("\"registry_id\": 7,", "\"registry_id\": 7,\n  \"test_flip\": 4096,");
+        std::fs::write(&w, text).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("test attempt")), "{phase:?}");
+    }
+
+    #[test]
+    fn a_lost_exit_its_launcher_reaped_holds_and_one_that_outlived_it_stands() {
+        use crate::firmware::evidence;
+        let set = |t: &Txn, launcher: i32, parent: i32| {
+            let a = t.dir.join("attempt-1");
+            std::fs::remove_file(a.join(evidence::EXIT)).unwrap();
+            let w = a.join(evidence::WRITER);
+            let text = std::fs::read_to_string(&w).unwrap().replace("\"registry_id\": 7,", &format!("\"registry_id\": 7,\n  \"launcher\": {launcher},"));
+            std::fs::write(&w, text).unwrap();
+            let r = a.join(evidence::RESULT);
+            let text = std::fs::read_to_string(&r).unwrap().replace("\"detail\": \"\",", &format!("\"detail\": \"\",\n  \"parent\": {parent},"));
+            std::fs::write(&r, text).unwrap();
+        };
+        // Its parent at the end was its launcher: the launcher reaped it.
+        let rig = Rig::new("f2-reaped-lost");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        set(&t, 500, 500);
+        hw.reaped.borrow_mut().clear();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("record of the exit is lost")), "{phase:?}");
+        // launchd's: it outlived its launcher; nobody holds an exit.
+        let rig = Rig::new("f2-outlived");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        set(&t, 500, 1);
+        hw.reaped.borrow_mut().clear();
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+    }
+
+    #[test]
+    fn a_flasher_that_never_started_fails_and_sends_the_keyboard_back() {
+        let rig = Rig::new("f2-not-started");
+        let hw = Hw::good();
+        hw.start_fails.set(true);
+        let run = rig.run(&Keyboard::new(), &hw, "n1");
+        assert!(matches!(&run.outcome, Outcome::Stopped(Phase::Failed { at, why }) if at == "flashing" && why.contains("never started")), "{:?}", run.outcome);
+        let j = txn::read_journal(&rig.txn("n1")).unwrap();
+        assert!(j.left_in_update_mode);
+        assert!(txn::ended_untouched(&rig.txn("n1")).is_ok(), "nothing ran: provably untouched");
     }
 }

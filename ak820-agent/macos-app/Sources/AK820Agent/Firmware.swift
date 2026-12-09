@@ -291,6 +291,14 @@ final class FirmwareUpdater: ObservableObject {
         status.fresh && status["firmware_active"] == "true"
     }
 
+    /// A transaction's directory name, as the agent's `txn::valid_id` has it:
+    /// letters, digits and `-`, never a reserved name (`.DS_Store` and the
+    /// like aren't transactions).
+    static func isTransaction(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 64 && !["requests", "staged", "writer-tests"].contains(name.lowercased())
+            && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    }
+
     /// The phases an update runs through, from its claim to its restore.
     static let running: Set<String> = [
         "claimed", "verified", "backed-up", "awaiting-bootloader", "authorized", "flashing", "flashed", "restoring",
@@ -303,7 +311,7 @@ final class FirmwareUpdater: ObservableObject {
     static func inFlightOnDisk() -> Bool {
         let fm = FileManager.default
         guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return false }
-        for id in ids where !["requests", "staged", "writer-tests"].contains(id) {
+        for id in ids where isTransaction(id) {
             let dir = stateDir.appendingPathComponent(id)
             if let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
                let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data),
@@ -384,7 +392,7 @@ final class FirmwareUpdater: ObservableObject {
         do { ids = try fm.contentsOfDirectory(atPath: stateDir.path) } catch let e as NSError where e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError {
             return false
         } catch { return true }
-        for id in ids where !["requests", "staged", "writer-tests"].contains(id) {
+        for id in ids where isTransaction(id) {
             let dir = stateDir.appendingPathComponent(id)
             if let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
                let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
