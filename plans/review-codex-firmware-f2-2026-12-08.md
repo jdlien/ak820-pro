@@ -384,3 +384,24 @@ save (the inbox unwritable), then the agent's restart, then the disk freed,
 all within the request's ten minutes and with no other run recorded: the
 request then runs as asked, which is what its owner's window still shows.
 
+**Sixteenth (NOT READY at `0bb0723`; no new path to wrong bytes, a wrong
+device, a recovery reflash or an overwritten backup; S1 part two and every
+white procedure ready; the fifteenth's accepted limit kept):** five
+must-fixes and four should-fixes, taken:
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | A flash whose coordinator died before its cross-account record, or whose record failed, went unrecorded | Recorded in `start_flasher`, before the writer can start; if it can't be, nothing starts (never started, sent back) |
+| 2 | A second CLI update could arrive after the first's end but during its send-back (an erase) | The send-back is part of the run: the settling stamps the end again when it's done |
+| 3 | A failed last inbox scan could miss a busy request whose first worker never claimed (an erase) | Each worker's run is kept in the agent's memory (the last hour's), journaled or not, and counts for the busy rule |
+| 4 | Cancel during the Fn+Esc splash in the BUSY wait returned before the watch | Any stop after a BUSY answer goes through the watch's grace, with no prompt |
+| 5 | A private umask made the record unreadable to other accounts | Its mode set on the open file, 0644 |
+
+Should-fixes: the open sheet's Try Again, the Finish picker and the CLI's
+advice judge a retry as the agent does (supersession, another account's
+flash, an unreadable history or listing withholds it); a never-journaled
+owner Cancel no longer withholds the macro offer; a lookup that failed in
+the BUSY wait keeps the Fn+Esc prompt (`leaving`, apart from `prompted`);
+the window reattaches to a request still in the inbox, so its Cancel is
+there.
+

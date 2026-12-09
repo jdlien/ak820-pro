@@ -556,13 +556,11 @@ final class FirmwareUpdater: ObservableObject {
     /// The request of the newest app update, if it stopped because the
     /// macros won't fit.
     static func newestMacroStop() -> FirmwareJournal.Request? {
-        guard let ids = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else { return nil }
-        var newest: (UInt64, FirmwareJournal)?
         // Every update, the CLI's too; one that can't be read could be the
         // newest, so nothing is offered then.
-        for id in ids where isTransaction(id) {
-            let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
-            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { return nil }
+        guard let journals = allJournals() else { return nil }
+        var newest: (UInt64, FirmwareJournal)?
+        for (_, j) in journals {
             let at = j.claimed_ns ?? 0
             if newest == nil || at > newest!.0 { newest = (at, j) }
         }
@@ -576,8 +574,11 @@ final class FirmwareUpdater: ObservableObject {
         let fm = FileManager.default
         for k in stride(from: 1, through: j.attempts ?? 0, by: 1) {
             let a = stateDir.appendingPathComponent("\(id)/attempt-\(k)")
+            // As the agent proves it: the marker, and neither the writer's
+            // record nor a result.
             let never = fm.fileExists(atPath: a.appendingPathComponent("not-started").path)
-                && !fm.fileExists(atPath: a.appendingPathComponent("writer.json").path)
+                && definitelyAbsent(a.appendingPathComponent("writer.json").path)
+                && definitelyAbsent(a.appendingPathComponent("writer-result.json").path)
             if !never { return true }
         }
         return false
@@ -588,7 +589,10 @@ final class FirmwareUpdater: ObservableObject {
     /// counts.
     static func flashedElsewhere(since: UInt64) -> Bool {
         let dir = "/Users/Shared/ak820pro"
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return false }
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: dir) } catch let e as NSError where e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError {
+            return false
+        } catch { return true }
         for n in names where n.hasPrefix("flashed-") && n != "flashed-\(getuid())" {
             guard let text = try? String(contentsOfFile: dir + "/" + n, encoding: .utf8),
                   let at = UInt64(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return true }
@@ -597,24 +601,53 @@ final class FirmwareUpdater: ObservableObject {
         return false
     }
 
-    static func recoverable() -> String? {
+    /// Every update's journal; nil if one can't be read (other than a
+    /// Cancel the owner made before any claim, which has none), since it
+    /// could be the one that matters.
+    static func allJournals() -> [(String, FirmwareJournal)]? {
         let fm = FileManager.default
         guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return nil }
-        var best: (Date, String)?
-        var journals: [(String, FirmwareJournal)] = []
+        var out: [(String, FirmwareJournal)] = []
         for id in ids where isTransaction(id) {
-            let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
-            if let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) { journals.append((id, j)) }
+            let dir = stateDir.appendingPathComponent(id)
+            let url = dir.appendingPathComponent("journal.json")
+            if let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
+                out.append((id, j))
+            } else if fm.fileExists(atPath: dir.appendingPathComponent("owner-cancel").path) && !fm.fileExists(atPath: url.path) {
+                continue
+            } else {
+                return nil
+            }
         }
+        return out
+    }
+
+    /// A later update (this account's, or another's by its machine-wide
+    /// record) has flashed the keyboard since `id` began: its backup isn't
+    /// offered over the newer settings, as the agent refuses it.
+    static func superseded(_ id: String, _ j: FirmwareJournal, among journals: [(String, FirmwareJournal)]) -> Bool {
+        let since = j.firstRun
+        if journals.contains(where: { $0.0 != id && $0.1.firstRun > since && mayHaveFlashed($0.0, $0.1) }) { return true }
+        return flashedElsewhere(since: since)
+    }
+
+    /// The newest app request still in the inbox, not yet answered.
+    static func queuedRequest() -> String? {
+        let inbox = stateDir.appendingPathComponent("requests")
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: inbox.path) else { return nil }
+        return names.filter { $0.hasPrefix("app-") && $0.hasSuffix(".json") }
+            .map { String($0.dropLast(5)) }
+            .filter { !FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\($0).refused").path) }
+            .max()
+    }
+
+    static func recoverable() -> String? {
+        let fm = FileManager.default
+        var best: (Date, String)?
+        guard let journals = allJournals() else { return nil }
         for (id, j) in journals where id.hasPrefix("app-") {
             let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
-            // Superseded: a later update (this account's, or another's by its
-            // machine-wide record) has flashed the keyboard since, so its
-            // backup isn't offered over the newer settings. The agent
-            // refuses it too, by the same rules.
-            let since = j.firstRun
-            if journals.contains(where: { $0.0 != id && $0.1.firstRun > since && mayHaveFlashed($0.0, $0.1) }) { continue }
-            if flashedElsewhere(since: since) { continue }
+            if superseded(id, j, among: journals) { continue }
             let open: Bool
             switch j.phase {
             case .held: open = true
@@ -658,6 +691,11 @@ final class FirmwareUpdater: ObservableObject {
         if Self.active(status), let id = status["firmware_id"], id.hasPrefix("app-") {
             step = .waiting(id: id)
             follow(id)
+        } else if let id = Self.queuedRequest() {
+            // Published and not yet taken (the app closed meanwhile): followed,
+            // so its Cancel is there (F2's sixteenth verify).
+            step = .waiting(id: id)
+            follow(id)
         } else if let id = Self.recoverable() {
             step = .waiting(id: id)
             let queuedURL = Self.stateDir.appendingPathComponent("requests/\(id).retry")
@@ -697,8 +735,11 @@ final class FirmwareUpdater: ObservableObject {
 
     /// Whether the agent can try the ended update again.
     var canRetry: Bool {
-        guard case .finished(_, let ok) = step, !ok else { return false }
-        return phase == "held" || progress.hasPrefix("Stopped (restoring)")
+        guard case .finished(let id, let ok) = step, !ok else { return false }
+        guard phase == "held" || progress.hasPrefix("Stopped (restoring)") else { return false }
+        // As the Finish picker judges it: never over a later flash.
+        guard let journals = Self.allJournals(), let j = journals.first(where: { $0.0 == id })?.1 else { return false }
+        return !Self.superseded(id, j, among: journals)
     }
 
     func reset() {

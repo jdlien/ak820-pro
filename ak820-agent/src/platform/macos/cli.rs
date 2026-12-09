@@ -1144,7 +1144,7 @@ fn recover_cli(
         match txn::read_journal(&root.join(id)) {
             Ok(j) => {
                 let phase = txn::phase_name(&j.phase);
-                match txn::owner_retry(root, id, lock) {
+                match retry_takes(root, id, lock) {
                     Ok(_) => println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on"),
                     Err(no) => println!("standing: {id} at {phase} ({why}); a retry won't take it: {no}"),
                 }
@@ -1153,7 +1153,7 @@ fn recover_cli(
         }
     }
     for (id, at, why) in &ended_badly {
-        if at == "restoring" && txn::owner_retry(root, id, lock).is_ok() {
+        if at == "restoring" && retry_takes(root, id, lock).is_ok() {
             println!("ended unfinished: {id}, {why}; `ak820 firmware retry {id}` restores again");
         } else {
             println!("ended unfinished: {id}, {why}");
@@ -1161,6 +1161,16 @@ fn recover_cli(
     }
     standing.extend(ended_badly.into_iter().map(|(id, _, why)| (id, why)));
     Ok(standing)
+}
+
+/// The owner's retry as `firmware retry` judges it: recovery's checks, and
+/// no other account's flash since (advice says only what a retry will do).
+fn retry_takes(root: &std::path::Path, id: &str, lock: &crate::firmware::txn::BoardLock) -> Result<(), String> {
+    let t = crate::firmware::txn::owner_retry(root, id, lock)?;
+    match super::radio_lock::flashed_elsewhere_since(t.journal.first_run_ns())? {
+        Some(uid) => Err(format!("another account (uid {uid}) has flashed the keyboard since")),
+        None => Ok(()),
+    }
 }
 
 /// A done update's exit: done but for the macros (never agreed to), or a
@@ -1351,9 +1361,6 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     let result = match outcome {
         Ok(pipeline::Outcome::HandedOff { attempt, authorized }) => {
             println!("  flashing ({})", attempt.display());
-            if let Err(e) = super::radio_lock::record_flash() {
-                println!("  this flash couldn't be recorded for other accounts: {e}");
-            }
             let mut t = txn::Txn { dir: dir.clone(), journal: txn::read_journal(&dir)? };
             finish::finish(&mut t, &hw, &f.key, Some(&authorized), false, &finish::Timing::default(), &mut |m| say(m))
         }

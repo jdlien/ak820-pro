@@ -239,6 +239,9 @@ impl Hardware for MacHw<'_> {
         // The BUSY minute on the clock that counts sleep.
         let busy_until = awake_or_asleep() + Duration::from_secs(60);
         let mut prompted = false;
+        // Update mode may be on its way without a prompt: the owner's own
+        // Fn+Esc in the BUSY wait, seen or not to be told apart.
+        let mut leaving = false;
         let mut asked = false;
         let mut sent = false;
         // The power reading and its time, on the clock that counts sleep.
@@ -272,7 +275,12 @@ impl Hardware for MacHw<'_> {
         };
         loop {
             if let Some(why) = stop_now() {
-                if asked && maybe_left(UsbSnapshot::now()) {
+                // After a BUSY answer the owner may have pressed Fn+Esc, its
+                // splash still on USB: the watch's grace, whatever USB shows
+                // now (F2's sixteenth verify, 4).
+                if asked {
+                    leaving = true;
+                    // Stopped: no prompt for Fn+Esc from here.
                     prompted = true;
                     break;
                 }
@@ -295,7 +303,7 @@ impl Hardware for MacHw<'_> {
             power = reading;
             read_at = before;
             if asked && matches!(power, Power::Unknown) && maybe_left(UsbSnapshot::now()) {
-                prompted = true;
+                leaving = true;
                 break;
             }
             if !matches!(power, Power::Unknown) {
@@ -457,7 +465,7 @@ impl Hardware for MacHw<'_> {
                 // The owner was asked for Fn+Esc: the firmware shows its
                 // splash for 1.5 s, on USB still, before it resets into update
                 // mode (F2's tenth verify, 2).
-                let on_its_way = sent || prompted || !source_here;
+                let on_its_way = sent || prompted || leaving || !source_here;
                 if !on_its_way || since.elapsed() > GRACE {
                     return Err(if cancelled {
                         "cancelled".into()
@@ -492,6 +500,12 @@ impl Hardware for MacHw<'_> {
     }
 
     fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str, not_after: Duration) -> Result<(), String> {
+        // Recorded for every account before the writer can start: if it
+        // can't be, nothing starts (the attempt never ran, the keyboard is
+        // sent back), so no flash ever goes unrecorded (F2's sixteenth
+        // verify, 1). A record whose spawn then fails only makes another
+        // account's Restore Again refuse where it needn't have.
+        super::radio_lock::record_flash().map_err(|e| format!("this flash couldn't be recorded for other accounts, so it wasn't started: {e}"))?;
         let args: Vec<std::ffi::OsString> = vec![
             "--vidpid".into(),
             "0c45/7140".into(),

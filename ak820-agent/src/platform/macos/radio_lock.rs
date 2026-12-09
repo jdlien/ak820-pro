@@ -286,6 +286,8 @@ pub fn record_flash() -> Result<(), String> {
     let p = dir.join(format!("flashed-{uid}"));
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).custom_flags(O_NOFOLLOW).open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    // Readable by every account whatever the umask (F2's sixteenth verify, 5).
+    f.set_permissions(std::fs::Permissions::from_mode(0o644)).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::io::Write::write_all(&mut f, format!("{}\n", crate::firmware::txn::wall_ns()).as_bytes()).map_err(|e| e.to_string())?;
     f.sync_all().map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
