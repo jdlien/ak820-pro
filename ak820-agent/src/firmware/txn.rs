@@ -129,6 +129,19 @@ pub struct Journal {
     pub macros_skipped: bool,
 }
 
+impl Journal {
+    /// When its first run began (a reopening keeps the earlier ones).
+    pub fn first_run_ns(&self) -> u64 {
+        self.earlier_runs.first().map(|&(c, _)| c).or(self.claimed_ns).unwrap_or(0)
+    }
+
+    /// Done, but the macros weren't restored without the owner's say: the
+    /// flag, or a journal from before it, its note.
+    pub fn macros_partial(&self) -> bool {
+        self.macros_skipped || self.notes.iter().any(|n| n.starts_with("the macros weren't restored"))
+    }
+}
+
 /// Now on the wall clock, in Unix seconds.
 pub fn unix_now() -> u64 {
     wall_ns() / 1_000_000_000
@@ -847,6 +860,12 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
             }
             State::BeforeDecision(mut t) => {
                 t.journal.notes.push("cancelled at the agent's restart, before anything was erased".into());
+                // Waiting for update mode with no device recorded: it can't be
+                // sent back, so the owner gets the way out (F2's fifteenth
+                // verify, 5).
+                if t.journal.phase == Phase::AwaitingBootloader && t.journal.bootloader_id.is_none() {
+                    t.journal.notes.push("if the keyboard looks off, it's in update mode: the slider to the cable, unplug for 10 s".into());
+                }
                 // Its own update mode, if one was seen, may still be waiting:
                 // the caller's settle sends it back when it can prove it.
                 t.journal.left_in_update_mode = t.journal.bootloader_id.is_some();
@@ -934,16 +953,22 @@ pub fn owner_retry(root: &Path, id: &str, held: &BoardLock) -> Result<Txn, Strin
 /// fourteenth verify, 3). A journal that can't be read is no proof
 /// otherwise.
 pub fn superseded_by(root: &Path, id: &str) -> Result<Option<String>, String> {
-    let mine = read_journal(&root.join(id))?;
-    let since = mine.earlier_runs.first().map(|&(c, _)| c).or(mine.claimed_ns).unwrap_or(0);
+    let since = read_journal(&root.join(id))?.first_run_ns();
     for (other, dir) in transaction_dirs(root)? {
         if other == id {
             continue;
         }
         match journal_state(&dir)? {
             JournalState::Read(j) => {
-                let began = j.earlier_runs.first().map(|&(c, _)| c).or(j.claimed_ns).unwrap_or(0);
-                if began > since && j.attempts > 0 {
+                // An attempt that may have run: anything but a spawn proved
+                // to have failed (F2's fifteenth verify).
+                let ran = (1..=j.attempts).any(|k| {
+                    let a = dir.join(format!("attempt-{k}"));
+                    let never = fs::symlink_metadata(a.join(super::evidence::NOT_STARTED)).is_ok_and(|m| m.file_type().is_file())
+                        && matches!(super::evidence::writer(&a), Ok(None));
+                    !never
+                });
+                if j.first_run_ns() > since && ran {
                     return Ok(Some(other));
                 }
             }

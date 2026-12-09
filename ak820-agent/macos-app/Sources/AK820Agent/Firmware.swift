@@ -31,6 +31,10 @@ struct FirmwareJournal: Decodable {
     let attempts: Int?
     /// Done but for the macros, never agreed to (a partial result).
     let macros_skipped: Bool?
+    /// Earlier runs' [start, end] (Restore Again keeps them).
+    let earlier_runs: [[UInt64]]?
+    /// When its first run began.
+    var firstRun: UInt64 { earlier_runs?.first?.first ?? claimed_ns ?? 0 }
     struct Request: Decodable { let source_token: String; let tag: String; let flavor: String }
     enum Phase: Decodable {
         case word(String)
@@ -45,7 +49,7 @@ struct FirmwareJournal: Decodable {
             if let f = w.failed { self = .failed(at: f.at, why: f.why) } else if let h = w.held { self = .held(why: h.why) } else { self = .word("unknown") }
         }
     }
-    private enum CodingKeys: String, CodingKey { case phase, notes, request, claimed_ns, attempts, macros_skipped }
+    private enum CodingKeys: String, CodingKey { case phase, notes, request, claimed_ns, attempts, macros_skipped, earlier_runs }
 }
 
 @MainActor
@@ -227,7 +231,8 @@ final class FirmwareUpdater: ObservableObject {
         var macrosSkipped = false
         if let data = try? Data(contentsOf: journalURL), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
             journalRead = true
-            macrosSkipped = j.macros_skipped ?? false
+            // A journal from before the flag says it in its notes.
+            macrosSkipped = j.macros_skipped ?? j.notes.contains { $0.hasPrefix("the macros weren't restored") }
             notes = j.notes
             // The offer it ran, from its own record: kept after a relaunch,
             // so a stop on the macros still offers to go on without them.
@@ -553,14 +558,43 @@ final class FirmwareUpdater: ObservableObject {
     static func newestMacroStop() -> FirmwareJournal.Request? {
         guard let ids = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else { return nil }
         var newest: (UInt64, FirmwareJournal)?
-        for id in ids where id.hasPrefix("app-") && isTransaction(id) {
+        // Every update, the CLI's too; one that can't be read could be the
+        // newest, so nothing is offered then.
+        for id in ids where isTransaction(id) {
             let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
-            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
+            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { return nil }
             let at = j.claimed_ns ?? 0
             if newest == nil || at > newest!.0 { newest = (at, j) }
         }
         guard let j = newest?.1, case .failed(_, let why) = j.phase, why.contains("the macros use") else { return nil }
         return j.request
+    }
+
+    /// One of its attempts may have run: anything but a spawn proved to have
+    /// failed (`not-started`, no `writer.json`).
+    static func mayHaveFlashed(_ id: String, _ j: FirmwareJournal) -> Bool {
+        let fm = FileManager.default
+        for k in stride(from: 1, through: j.attempts ?? 0, by: 1) {
+            let a = stateDir.appendingPathComponent("\(id)/attempt-\(k)")
+            let never = fm.fileExists(atPath: a.appendingPathComponent("not-started").path)
+                && !fm.fileExists(atPath: a.appendingPathComponent("writer.json").path)
+            if !never { return true }
+        }
+        return false
+    }
+
+    /// Another account's flash since `since` (wall-clock ns), by its
+    /// `flashed-<uid>` record beside the markers; one that can't be read
+    /// counts.
+    static func flashedElsewhere(since: UInt64) -> Bool {
+        let dir = "/Users/Shared/ak820pro"
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return false }
+        for n in names where n.hasPrefix("flashed-") && n != "flashed-\(getuid())" {
+            guard let text = try? String(contentsOfFile: dir + "/" + n, encoding: .utf8),
+                  let at = UInt64(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return true }
+            if at > since { return true }
+        }
+        return false
     }
 
     static func recoverable() -> String? {
@@ -574,11 +608,13 @@ final class FirmwareUpdater: ObservableObject {
         }
         for (id, j) in journals where id.hasPrefix("app-") {
             let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
-            // Superseded: a later update has flashed the keyboard since, so
-            // its backup isn't offered over the newer settings (the agent
-            // refuses it too).
-            let since = j.claimed_ns ?? 0
-            if journals.contains(where: { $0.0 != id && ($0.1.claimed_ns ?? 0) > since && ($0.1.attempts ?? 0) > 0 }) { continue }
+            // Superseded: a later update (this account's, or another's by its
+            // machine-wide record) has flashed the keyboard since, so its
+            // backup isn't offered over the newer settings. The agent
+            // refuses it too, by the same rules.
+            let since = j.firstRun
+            if journals.contains(where: { $0.0 != id && $0.1.firstRun > since && mayHaveFlashed($0.0, $0.1) }) { continue }
+            if flashedElsewhere(since: since) { continue }
             let open: Bool
             switch j.phase {
             case .held: open = true

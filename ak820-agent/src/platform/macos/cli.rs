@@ -1130,6 +1130,10 @@ fn recover_cli(
         // but it isn't done: reported with what stands.
         if let txn::Phase::Failed { at, why } = &p {
             ended_badly.push((t.journal.request.id.clone(), at.clone(), format!("failed at {at}: {why}")));
+        } else if matches!(p, txn::Phase::Done) {
+            if let Err(why) = partial_said(&t.dir) {
+                ended_badly.push((t.journal.request.id.clone(), "restoring".into(), why));
+            }
         }
     }
     super::fw_agent::settle_all(root, flasher, &say);
@@ -1157,6 +1161,16 @@ fn recover_cli(
     }
     standing.extend(ended_badly.into_iter().map(|(id, _, why)| (id, why)));
     Ok(standing)
+}
+
+/// A done update's exit: done but for the macros (never agreed to), or a
+/// journal that can't be read to say, is not plain success.
+fn partial_said(dir: &std::path::Path) -> Result<(), String> {
+    match crate::firmware::txn::read_journal(dir) {
+        Ok(j) if j.macros_partial() => Err("updated, but the macros weren't restored: they're in the update's backup (see the notes)".into()),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("done, but its journal couldn't be read to confirm the restore: {e}")),
+    }
 }
 
 fn print_notes(dir: &std::path::Path) {
@@ -1211,6 +1225,11 @@ fn firmware_retry(flags: &[&str]) -> Result<(), String> {
     // Checked under the lock as recovery judges it, marked for every
     // account, and only then reopened (F2's second verify, 6).
     let mut t = txn::owner_retry(&root, id, &lock)?;
+    if let Some(uid) = super::radio_lock::flashed_elsewhere_since(t.journal.first_run_ns())? {
+        return Err(format!(
+            "another account (uid {uid}) has flashed the keyboard since: this update's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
+        ));
+    }
     let dir = t.dir.clone();
     super::radio_lock::mark_update(&dir)?;
     t.retry_by_owner()?;
@@ -1230,7 +1249,7 @@ fn firmware_retry(flags: &[&str]) -> Result<(), String> {
     println!("{id}: {p:?}");
     drop(lock);
     if matches!(p, txn::Phase::Done) {
-        Ok(())
+        partial_said(&dir)
     } else {
         Err(format!("the update stands at {p:?}"))
     }
@@ -1301,7 +1320,9 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
         flavor,
         unknown_confirmed: confirm,
         macros_dropped_ok: drop_macros,
-        expires: now + 600,
+        // Ten minutes from the command's arrival, not from here: a sleep in
+        // its preparation uses them up (F2's fifteenth verify, 2).
+        expires: arrived / 1_000_000_000 + 600,
         image,
     };
     let stamp = local_stamp();
@@ -1330,6 +1351,9 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     let result = match outcome {
         Ok(pipeline::Outcome::HandedOff { attempt, authorized }) => {
             println!("  flashing ({})", attempt.display());
+            if let Err(e) = super::radio_lock::record_flash() {
+                println!("  this flash couldn't be recorded for other accounts: {e}");
+            }
             let mut t = txn::Txn { dir: dir.clone(), journal: txn::read_journal(&dir)? };
             finish::finish(&mut t, &hw, &f.key, Some(&authorized), false, &finish::Timing::default(), &mut |m| say(m))
         }
@@ -1346,12 +1370,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     println!("{id}: {p:?}");
     println!("(the agent syncs the keyboard's clock when it next sees it)");
     if matches!(p, txn::Phase::Done) {
-        // Done but for the macros, which the owner never agreed to leave out:
-        // a partial result, and the exit says so.
-        if txn::read_journal(&dir).is_ok_and(|j| j.macros_skipped) {
-            return Err("updated, but the macros weren't restored: they're in the update's backup (see the notes)".into());
-        }
-        Ok(())
+        partial_said(&dir)
     } else {
         Err(format!("the update ended {p:?}"))
     }

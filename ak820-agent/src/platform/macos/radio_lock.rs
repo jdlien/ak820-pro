@@ -275,6 +275,48 @@ fn marker_dir() -> std::path::PathBuf {
     board_path().parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| "/Users/Shared/ak820pro".into())
 }
 
+/// This account's last flash, machine-wide: `flashed-<uid>` beside the
+/// markers, holding the wall-clock ns its flasher started. Another account's
+/// Restore Again won't put an older backup over it (F2's fifteenth verify, 4).
+pub fn record_flash() -> Result<(), String> {
+    let dir = marker_dir();
+    shared_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let uid = unsafe { getuid() };
+    let tmp = dir.join(format!(".flashed-{uid}.tmp"));
+    let p = dir.join(format!("flashed-{uid}"));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).custom_flags(O_NOFOLLOW).open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::io::Write::write_all(&mut f, format!("{}\n", crate::firmware::txn::wall_ns()).as_bytes()).map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// Another account's flash since `since_ns`, by its record: its uid. A record
+/// that can't be read is no proof otherwise.
+pub fn flashed_elsewhere_since(since_ns: u64) -> Result<Option<u32>, String> {
+    let dir = marker_dir();
+    let mine = unsafe { getuid() };
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    for e in entries {
+        let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = e.file_name();
+        let Some(uid) = name.to_str().and_then(|n| n.strip_prefix("flashed-")).and_then(|u| u.parse::<u32>().ok()) else { continue };
+        if uid == mine {
+            continue;
+        }
+        let text = crate::firmware::txn::read_regular(&e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
+        let at: u64 = text.trim().parse().map_err(|_| format!("{}: not a time", e.path().display()))?;
+        if at > since_ns {
+            return Ok(Some(uid));
+        }
+    }
+    Ok(None)
+}
+
 fn own_marker() -> std::path::PathBuf {
     marker_dir().join(format!("firmware-{}.active", unsafe { getuid() }))
 }

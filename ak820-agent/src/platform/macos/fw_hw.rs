@@ -261,8 +261,21 @@ impl Hardware for MacHw<'_> {
                 None
             }
         };
+        // On a retry (after a BUSY answer), the keyboard may have left on the
+        // owner's own Fn+Esc: then, and on a look that can't tell, the watch
+        // for update mode takes over (its grace, its retried looks), never a
+        // return that leaves it unseen (F2's fourteenth and fifteenth
+        // verifies).
+        let maybe_left = |snap: Result<UsbSnapshot, String>| match snap {
+            Ok(s) => !s.keyboards.iter().any(|(l, id)| l == location && *id == source),
+            Err(_) => true,
+        };
         loop {
             if let Some(why) = stop_now() {
+                if asked && maybe_left(UsbSnapshot::now()) {
+                    prompted = true;
+                    break;
+                }
                 return Err(why);
             }
             // The power, read and admitted immediately before every jump:
@@ -276,16 +289,15 @@ impl Hardware for MacHw<'_> {
             // the owner's own Fn+Esc in the BUSY wait. Watched for as update
             // mode, with the reading before it, never left unseen (F2's
             // fourteenth verify, 4).
-            if asked && matches!(reading, Power::Unknown) {
-                if let Ok(snap) = UsbSnapshot::now() {
-                    if !snap.keyboards.iter().any(|(l, id)| l == location && *id == source) {
-                        prompted = true;
-                        break;
-                    }
-                }
-            }
+            // The failed reading stands (Unknown): whatever is found next is
+            // refused and sent back, never erased on the reading before it
+            // (F2's fifteenth verify, 1).
             power = reading;
             read_at = before;
+            if asked && matches!(power, Power::Unknown) && maybe_left(UsbSnapshot::now()) {
+                prompted = true;
+                break;
+            }
             if !matches!(power, Power::Unknown) {
                 keyboard_seen = Some(read_at);
             }

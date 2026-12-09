@@ -80,7 +80,10 @@ struct FirmwareSheet: View {
             if let offer, let token {
                 Button("Update") { fw.start(token: token, flavor: flavor, unknownConfirmed: offer.unknown, macrosDroppedOK: macrosWontFit && dropMacros) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled((offer.unknown && !confirmed) || (macrosWontFit && !dropMacros))
+                    // The checkbox is a choice, never a gate: unticked, the
+                    // update tests the macros again (they may have been
+                    // trimmed since) and stops again if they still don't fit.
+                    .disabled(offer.unknown && !confirmed)
             }
         }
     }

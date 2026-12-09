@@ -359,3 +359,28 @@ CLI's exit says so, and the window finishes only on a journal read that
 look; the macro offer comes back after a relaunch from the newest update's
 journal; `config.h` is extracted outside the uploaded stage.
 
+**Fifteenth (NOT READY at `5be0dd3`; the changed busy rule found sound; S1
+part two and every white procedure ready):** six must-fixes and three
+should-fixes, taken:
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | Fn+Esc in the BUSY wait with the next reading failed could erase on the reading before it (an erase) | The failed reading stands: whatever is found next is refused and sent back |
+| 2 | A CLI update slept in its preparation got a fresh ten minutes (an erase) | Its expiry runs from the command's arrival |
+| 3 | A swept busy answer that couldn't be saved left the request runnable (an erase) | The sweep reserves and answers as a selected request is; an unsaved answer is held, never run |
+| 4 | Restore Again could put an older backup over another account's later update | Each flash is recorded machine-wide (`flashed-<uid>` beside the markers); Restore Again is refused, and not offered, after another account's flash since |
+| 5 | Cancel or a failed look in the BUSY wait, and an ID that couldn't be saved, could strand an intact keyboard | Both go through the watch for update mode; an owed recovery keeps the run's last word, and a cancelled wait with no device recorded gives the way out |
+| 6 | A reservation that couldn't be made starved an owed recovery | Recovery runs instead, or Busy while owed |
+
+Should-fixes: supersession only by an attempt that may have run (not a
+spawn proved failed), the same rule in the app, from each update's first
+run; a partial restore said by `update`, `retry` and `resume` alike, and a
+journal that can't be read is no success; journals from before the flag
+read by their note; the macro checkbox is a choice, never a gate, and no
+offer is restored when a newer journal can't be read.
+
+**Accepted, with reasons:** a busy answer the sweep can neither reserve nor
+save (the inbox unwritable), then the agent's restart, then the disk freed,
+all within the request's ten minutes and with no other run recorded: the
+request then runs as asked, which is what its owner's window still shows.
+

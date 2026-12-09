@@ -215,10 +215,21 @@ fn remove_request(dir: &Path, id: &str) {
 /// Every new request but `running`'s, answered busy: arrived while an update
 /// ran (F1's guarantee). One with a record waits for its replay.
 fn busy_sweep(running: &str, log: &Log) {
+    let waiting = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for (id, _) in inbox_files(&inbox(), ".json") {
-        if id != running && !root().join(&id).exists() && !inbox().join(format!("{id}.refused")).exists() {
+        if id != running && !waiting.contains_key(&id) && !root().join(&id).exists() && !inbox().join(format!("{id}.refused")).exists() {
             log.line(&format!("firmware: {id}: busy, another update is running"));
-            answer_busy(&root(), &id, "busy: another keyboard update is running");
+            // Reserved and answered as a selected request is: one whose answer
+            // can't be saved is never run, by this agent or the next (F2's
+            // fifteenth verify, 3).
+            let why = "busy: another keyboard update is running";
+            let reserved = reserve(&id).is_ok();
+            if !answer_busy(&root(), &id, why) {
+                if !reserved {
+                    log.line(&format!("firmware: {id}: neither reserved nor answered (the inbox can't be written)"));
+                }
+                UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).insert(id, why.into());
+            }
         }
     }
 }
@@ -471,7 +482,8 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
             OWED.store(true, Ordering::SeqCst);
             *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
             if let Some(f) = shared.status.as_mut() {
-                f.progress = "an update's recovery is owed: tried again in 30 s".into();
+                // The run's own last word stays (a way out it gave the owner).
+                f.progress = format!("{}; an update's recovery is owed: tried again in 30 s", f.progress);
             }
             st.firmware = shared.status.clone();
             return FirmwareTick::Busy;
@@ -546,11 +558,20 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
             let id = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).unwrap_or_default().to_string();
             // Reserved first; a reservation that can't be saved leaves the
             // request waiting, untouched.
-            if let Err(e) = reserve(&id) {
-                log.line(&format!("firmware: {id}: couldn't be reserved ({e}): waits"));
-                return if OWED.load(Ordering::SeqCst) { FirmwareTick::Busy } else { FirmwareTick::Idle };
+            match reserve(&id) {
+                Ok(()) => Some(Job::Request(p)),
+                Err(e) => {
+                    log.line(&format!("firmware: {id}: couldn't be reserved ({e}): waits"));
+                    // Never ahead of an owed recovery (F2's fifteenth verify, 6).
+                    if recover {
+                        Some(Job::Recovery)
+                    } else if OWED.load(Ordering::SeqCst) {
+                        return FirmwareTick::Busy;
+                    } else {
+                        return FirmwareTick::Idle;
+                    }
+                }
             }
-            Some(Job::Request(p))
         } else if let Some((id, p)) = inbox_files(&inbox(), ".retry").into_iter().next() {
             // Taken from the inbox once, here: whatever happens next (a
             // refusal, a crash), it's never acted on again (F2's fifth
@@ -760,6 +781,13 @@ fn run(
         // Checked, then marked for every account, then reopened (F2's
         // second verify, 6).
         let mut t = txn::owner_retry(&root, rid, &lock)?;
+        // Another account's flash since: this backup is older than the
+        // keyboard's settings now (F2's fifteenth verify, 4).
+        if let Some(uid) = radio_lock::flashed_elsewhere_since(t.journal.first_run_ns())? {
+            return Err(format!(
+                "another account (uid {uid}) has flashed the keyboard since: this update's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
+            ));
+        }
         radio_lock::mark_update(&t.dir)?;
         t.retry_by_owner()?;
         let say = |m: &str| {
@@ -859,6 +887,9 @@ fn run_request(
     let outcome = pipeline::run_locked(&dev, &hw, app.request, &inp, lock);
     let result = match outcome {
         Ok(pipeline::Outcome::HandedOff { authorized, .. }) => {
+            if let Err(e) = radio_lock::record_flash() {
+                say(&format!("this flash couldn't be recorded for other accounts: {e}"));
+            }
             let mut t = txn::Txn { journal: txn::read_journal(&dir)?, dir: dir.clone() };
             finish::finish(&mut t, &hw, &feed::UPDATE_KEY, Some(&authorized), false, &finish::Timing::default(), &mut |m| say(m))
                 .map(|p| format!("{id}: {}", txn::phase_name(&p)))
