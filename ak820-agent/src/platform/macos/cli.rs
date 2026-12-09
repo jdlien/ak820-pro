@@ -73,6 +73,8 @@ pub fn main() -> ExitCode {
         ["firmware", "show", dir] => firmware_show(dir),
         ["firmware", "update", flags @ ..] => firmware_update(flags),
         ["firmware", "status"] => firmware_status(),
+        ["firmware", "cancel", id] => firmware_cancel(id),
+        ["firmware", "check-feed", feed, sig] => firmware_check_feed(feed, sig),
         #[cfg(debug_assertions)]
         ["firmware", "test-sign", file] => {
             match std::fs::read(file) {
@@ -93,7 +95,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware check-feed FEED SIG");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -935,6 +937,41 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String
     }))
 }
 
+/// A signed firmware feed, checked as the agent checks it (the pinned update
+/// key, the feed's consistency and the bundled table): the release script's
+/// gate before it uploads one.
+fn firmware_check_feed(feed: &str, sig: &str) -> Result<(), String> {
+    let bytes = std::fs::read(feed).map_err(|e| format!("{feed}: {e}"))?;
+    let sig = std::fs::read_to_string(sig).map_err(|e| format!("{sig}: {e}"))?;
+    let r = crate::firmware::feed::open(&bytes, sig.trim(), &crate::firmware::feed::UPDATE_KEY)?;
+    println!("{}: signed with the update key, consistent; {} build(s), {} history row(s)", r.tag, r.builds.len(), r.history.len());
+    for b in &r.builds {
+        println!("  {} {} {} bytes sha256 {}", b.flavor, b.token, b.length, b.sha256);
+    }
+    Ok(())
+}
+
+/// The owner's Cancel for update `id` (AK820 Agent's button): published
+/// through the same exclusive decision as the agent's own, so exactly one of
+/// Cancel and the erase wins. Exit 0 when Cancel won, 1 when the erase had.
+fn firmware_cancel(id: &str) -> Result<(), String> {
+    use crate::firmware::txn::{self, Decision};
+    if !txn::valid_id(id) {
+        return Err(format!("not an update ID: {id}"));
+    }
+    let dir = super::daemon::state_dir().join("firmware").join(id);
+    if !dir.is_dir() {
+        return Err(format!("no update {id}"));
+    }
+    match txn::decide(&dir, Decision::Cancel)? {
+        Decision::Cancel => {
+            println!("cancelled: nothing will be erased");
+            Ok(())
+        }
+        other => Err(format!("too late to cancel: the {} decision stands", other.word())),
+    }
+}
+
 /// The updates on this machine, and how each stands.
 fn firmware_status() -> Result<(), String> {
     use crate::firmware::txn;
@@ -1008,6 +1045,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     if !flasher.is_file() {
         return Err(format!("no flasher at {} (--flasher PATH)", flasher.display()));
     }
+    super::fw_hw::flasher_runs(&flasher)?;
     no_agent_running(anyway)?;
 
     // One exclusive guard from recovery to the restore's end, taken before

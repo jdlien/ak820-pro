@@ -105,6 +105,8 @@ struct HeaderIcon: View {
 
 struct MainView: View {
     @ObservedObject var model: Model
+    @ObservedObject var firmware = FirmwareUpdater.shared
+    @State private var showFirmware = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -133,7 +135,16 @@ struct MainView: View {
                 Hairline()
                 Row("clock.fill", .orange, "Clock", model.clockText)
                 Hairline()
-                Row("checkmark.seal.fill", model.healthy ? .green : .red, "Firmware", model.firmwareText)
+                Row(symbol: "checkmark.seal.fill", tint: model.healthy ? .green : .red, label: "Firmware") {
+                    HStack(spacing: 8) {
+                        Text(model.firmwareText)
+                        if model.firmwareBusy {
+                            Button("Updating…") { showFirmware = true }.controlSize(.small)
+                        } else if let offer = FirmwareUpdater.shared.offer(for: model.status.currentBuildToken) {
+                            Button(offer.unknown ? "Update…" : "Update to \(offer.tag)…") { showFirmware = true }.controlSize(.small)
+                        }
+                    }
+                }
             }
             Group {
                 Row(symbol: "antenna.radiowaves.left.and.right", tint: .indigo, label: "Bluetooth") {
@@ -161,6 +172,7 @@ struct MainView: View {
         }
         .padding(16)
         .frame(width: 360)
+        .sheet(isPresented: $showFirmware) { FirmwareSheet(model: model, shown: $showFirmware) }
     }
 
     private var header: some View {
@@ -180,7 +192,7 @@ struct MainView: View {
             Toggle("", isOn: Binding(get: { model.on }, set: { model.setOn($0) }))
                 .toggleStyle(.switch)
                 .labelsHidden()
-                .disabled((model.warning != nil || model.misplaced) && !model.on)
+                .disabled(((model.warning != nil || model.misplaced) && !model.on) || model.firmwareBusy)
         }
     }
 }

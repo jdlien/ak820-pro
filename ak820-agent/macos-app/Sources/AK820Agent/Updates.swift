@@ -34,6 +34,13 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     /// (`<ak820:minimumFirmware>`). Over an older or unidentified keyboard it
     /// asks; it never decides on its own. Declining skips the item this time.
     nonisolated func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
+        // Never under a firmware update: replacing the app would restart the
+        // agent that runs it.
+        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.active(AgentStatus.read()) }
+        if busy {
+            throw NSError(domain: "com.jdlien.ak820pro.app", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Not now: the keyboard's firmware is being updated."])
+        }
         let needed = (item.propertiesDictionary["ak820:minimumFirmware"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let needed, !needed.isEmpty else { return }
         let proceed: Bool = MainActor.assumeIsolated {

@@ -268,6 +268,22 @@ impl Finish for MacHw<'_> {
     }
 }
 
+/// The flasher runs, and is our fork: checked before an update is claimed,
+/// so a flasher that can't start fails with nothing begun.
+pub fn flasher_runs(flasher: &Path) -> Result<(), String> {
+    let out = Command::new(flasher)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("the flasher {}: {e}", flasher.display()))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if text.contains("ak820pro") {
+        Ok(())
+    } else {
+        Err(format!("the flasher {} isn't our fork (it says {:?})", flasher.display(), text.trim()))
+    }
+}
+
 /// Send the keyboard in update mode at `location` back to its firmware,
 /// nothing erased (`--reboot-only`), and wait for the flasher.
 pub fn reboot_only(flasher: &Path, location: &str, dir: &Path) -> Result<(), String> {

@@ -275,7 +275,7 @@ pub enum Decision {
 }
 
 impl Decision {
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             Decision::Cancel => "cancel",
             Decision::Authorize => "authorize",

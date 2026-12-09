@@ -196,6 +196,7 @@ fn run(
     if !flasher.is_file() {
         return Err(format!("no flasher beside the agent ({}): firmware updates need AK820 Agent.app", flasher.display()));
     }
+    super::fw_hw::flasher_runs(&flasher)?;
     let text = txn::read_regular(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let app: AppRequest = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if app.request.id != id {

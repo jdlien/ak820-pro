@@ -19,6 +19,26 @@ REL="$AGENT/target/release"
 echo "==> the agent (cargo) and the MediaRemote helper"
 (cd "$AGENT" && cargo build --release --locked)
 "$ROOT/scripts/build-helper-macos.sh" >/dev/null
+echo "==> the flasher (our sonixflasher fork at deps.lock's pin, libusb linked in)"
+# Firmware updates from the app (plans/FIRMWARE-UPDATE-PLAN.md, F-B). Built
+# from a clean export of the pinned commit, for the app's oldest macOS, with
+# Homebrew's static libusb (every symbol it imports is an old IOKit,
+# CoreFoundation, Security or pthread call; the agent runs the flasher once,
+# --version, before it claims an update).
+SFSRC="$ROOT/SonixFlasherC"
+SFPIN="$(awk '$1 == "SonixFlasherC" {print $4}' "$ROOT/deps.lock")"
+[ "$(git -C "$SFSRC" rev-parse HEAD 2>/dev/null)" = "$SFPIN" ] || { echo "SonixFlasherC isn't at deps.lock's $SFPIN: run setup.sh" >&2; exit 1; }
+LIBUSB="$(brew --prefix libusb)"
+[ -f "$LIBUSB/lib/libusb-1.0.a" ] || { echo "no static libusb: brew install libusb" >&2; exit 1; }
+SFBUILD="$OUT/sonixflasher-build"
+rm -rf "$SFBUILD"; mkdir -p "$SFBUILD"
+git -C "$SFSRC" archive "$SFPIN" | tar -x -C "$SFBUILD"
+(cd "$SFBUILD" && MACOSX_DEPLOYMENT_TARGET=15.0 make USE_LIBUSB=1 \
+   LIBS="$LIBUSB/lib/libusb-1.0.a -framework IOKit -framework CoreFoundation -framework Security" sonixflasher >/dev/null 2>"$SFBUILD/build.log") \
+  || { cat "$SFBUILD/build.log" >&2; exit 1; }
+"$SFBUILD/sonixflasher" --version 2>&1 | grep -q 'ak820pro' || { echo "the built flasher isn't our fork's" >&2; exit 1; }
+LIBUSB_VERSION="$(pkg-config --modversion libusb-1.0)"
+
 echo "==> the app (swift)"
 (cd "$APPSRC" && swift build -c release --arch arm64)
 BIN="$(cd "$APPSRC" && swift build -c release --arch arm64 --show-bin-path)/AK820Agent"
@@ -29,6 +49,7 @@ cp "$BIN" "$C/MacOS/AK820 Agent"
 cp "$PKG/Info.plist" "$C/Info.plist"
 cp "$PKG/com.jdlien.ak820pro.app.agent.plist" "$C/Library/LaunchAgents/"
 cp "$REL/ak820-agent" "$REL/ak820" "$C/MacOS/"
+cp "$SFBUILD/sonixflasher" "$C/MacOS/"
 cp "$REL/nowplaying-mediaremote.dylib" "$C/Frameworks/"
 cp "$PKG/Assets.car" "$PKG/AK820Agent.icns" "$PKG/bunny-white.pdf" "$C/Resources/"
 cp "$AGENT/firmware-releases.json" "$C/Resources/"
@@ -42,6 +63,17 @@ mkdir -p "$C/Resources/licenses"
 SPARKLE_LICENSE="$(find "$APPSRC/.build/artifacts/sparkle" -maxdepth 3 -name LICENSE | head -1)"
 [ -f "$SPARKLE_LICENSE" ] || { echo "Sparkle's LICENSE not found beside its framework" >&2; exit 1; }
 cp "$SPARKLE_LICENSE" "$C/Resources/licenses/sparkle-LICENSE.txt"
+# The flasher is GPLv3 and links libusb (LGPL 2.1): their licences, and where
+# the exact sources are (GPLv3 section 6(d); the release publishes them too).
+cp "$SFSRC/LICENSE" "$C/Resources/licenses/sonixflasher-LICENSE.txt"
+cp "$LIBUSB/COPYING" "$C/Resources/licenses/libusb-COPYING.txt"
+cat > "$C/Resources/licenses/SOURCES.txt" <<SOURCES
+Contents/MacOS/sonixflasher is built from:
+  sonixflasher (GPL-3.0): https://github.com/jdlien/SonixFlasherC/tree/$SFPIN
+  libusb $LIBUSB_VERSION (LGPL-2.1), linked statically: https://github.com/libusb/libusb/releases/tag/v$LIBUSB_VERSION
+The build: scripts/build-macos-app.sh in https://github.com/jdlien/ak820-pro.
+Each release also publishes both sources beside its disk image.
+SOURCES
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$AGENT/Cargo.toml" | head -1)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$C/Info.plist"
 # The build number Sparkle compares: rises with every version (0.6.0 -> 600).
@@ -63,6 +95,7 @@ codesign --force --options runtime --timestamp --sign "$SHA" "$SF" 2>&1 | grep -
 sign "$C/Frameworks/nowplaying-mediaremote.dylib" com.jdlien.ak820pro.mediaremote
 sign "$C/MacOS/ak820-agent" com.jdlien.ak820pro.agent
 sign "$C/MacOS/ak820" com.jdlien.ak820pro.cli
+sign "$C/MacOS/sonixflasher" com.jdlien.ak820pro.sonixflasher
 sign "$APP" com.jdlien.ak820pro.app
 codesign --verify --deep --strict "$APP"
 echo "built $APP ($VERSION)"

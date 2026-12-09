@@ -27,6 +27,16 @@ final class Model: ObservableObject {
         return Dictionary(table.builds.map { ($0.token, $0.tag) }, uniquingKeysWith: { a, _ in a })
     }()
 
+    /// The same table's flavour of each build: `daily`, or `fpb` for the
+    /// other panel revision.
+    static let flavors: [String: String] = {
+        struct Table: Decodable { struct Build: Decodable { let flavor, token: String }; let builds: [Build] }
+        guard let url = Bundle.main.url(forResource: "firmware-releases", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let table = try? JSONDecoder().decode(Table.self, from: data) else { return [:] }
+        return Dictionary(table.builds.map { ($0.token, $0.flavor) }, uniquingKeysWith: { a, _ in a })
+    }()
+
     /// Set once the app has switched the agent on by itself, or the user has
     /// used the switch: after that the switch is the user's alone.
     static let decidedKey = "AgentSwitchDecided"
@@ -63,7 +73,7 @@ final class Model: ObservableObject {
     /// restarted once, from the bundle as it is now.
     private func restartIfOutdated() {
         refresh()
-        guard service == .enabled, status.fresh,
+        guard service == .enabled, status.fresh, !FirmwareUpdater.active(status),
               let line = status["version"], let mine = Model.appVersion else { return }
         let words = line.split(separator: " ")
         guard words.count > 1, words[0] == "ak820-agent", words[1] != mine else { return }
@@ -73,6 +83,7 @@ final class Model: ObservableObject {
 
     func refresh() {
         status = AgentStatus.read()
+        FirmwareUpdater.shared.checkFeed()
         service = agent.status
         appInputMonitoring = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
         warning = Model.olderAgent()
@@ -94,7 +105,12 @@ final class Model: ObservableObject {
         service = agent.status
     }
 
+    /// An update of the keyboard's firmware runs in the agent: the app
+    /// doesn't repair, restart or switch it off until it ends.
+    var firmwareBusy: Bool { FirmwareUpdater.active(status) }
+
     func setOn(_ wanted: Bool) {
+        if !wanted && firmwareBusy { return }
         UserDefaults.standard.set(true, forKey: Model.decidedKey)
         do {
             if wanted { try agent.register() } else { try agent.unregister() }
@@ -105,7 +121,7 @@ final class Model: ObservableObject {
     }
 
     private func repairIfStale() {
-        guard !repaired, service == .enabled, !status.fresh else { return }
+        guard !repaired, service == .enabled, !status.fresh, !firmwareBusy else { return }
         repaired = true
         try? agent.unregister()
         try? agent.register()

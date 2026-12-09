@@ -1,65 +1,77 @@
 {
-  "about": "Every released firmware build's token (health page 6, v7 and later), so AK820 Agent maps the board's build to its release with no network. scripts/release-firmware.sh appends each release's rows; v0.1.x predates the token. Agreed with Warren for both apps (MAC-APP-PLAN.md, WINDOWS-INSTALLER-PLAN.md).",
+  "about": "Every released firmware build's token (health page 6, v7 and later), so AK820 Agent maps the board's build to its release with no network. scripts/release-firmware.sh appends each release's rows; v0.1.x predates the token. Agreed with Warren for both apps (MAC-APP-PLAN.md, WINDOWS-INSTALLER-PLAN.md). Each row's assets_crc is its release's flash_assets.bin CRC-32 (FIRMWARE.txt), for the signed firmware feed's history.",
   "builds": [
     {
       "tag": "v0.2.0",
       "flavor": "daily",
-      "token": "0x441616c4"
+      "token": "0x441616c4",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.2.0",
       "flavor": "fpb",
-      "token": "0x26393c59"
+      "token": "0x26393c59",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.3.0",
       "flavor": "daily",
-      "token": "0x7b83a0dc"
+      "token": "0x7b83a0dc",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.3.0",
       "flavor": "fpb",
-      "token": "0x0beb195c"
+      "token": "0x0beb195c",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.3.1",
       "flavor": "daily",
-      "token": "0x09c4964a"
+      "token": "0x09c4964a",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.3.1",
       "flavor": "fpb",
-      "token": "0x64eafd40"
+      "token": "0x64eafd40",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.4.0",
       "flavor": "daily",
-      "token": "0x1bf1cfeb"
+      "token": "0x1bf1cfeb",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.4.0",
       "flavor": "fpb",
-      "token": "0xbbc59c82"
+      "token": "0xbbc59c82",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.5.0",
       "flavor": "daily",
-      "token": "0x8c6de7d9"
+      "token": "0x8c6de7d9",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.5.0",
       "flavor": "fpb",
-      "token": "0x15023c4d"
+      "token": "0x15023c4d",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.6.0",
       "flavor": "daily",
-      "token": "0xd9f6c353"
+      "token": "0xd9f6c353",
+      "assets_crc": "5c829f45"
     },
     {
       "tag": "v0.6.0",
       "flavor": "fpb",
-      "token": "0x3f74b1d3"
+      "token": "0x3f74b1d3",
+      "assets_crc": "5c829f45"
     }
   ]
 }

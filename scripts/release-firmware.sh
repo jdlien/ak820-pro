@@ -14,6 +14,13 @@
 #   via.json                  the VIA definition matching the firmware
 #   FIRMWARE.txt              provenance: commit, branch, which artifacts
 #   firmware-sha256sums.txt
+#   firmware-release.json     the signed feed AK820 Agent updates from
+#   firmware-release.json.sig (plans/FIRMWARE-UPDATE-PLAN.md): this release's
+#                             builds and every released build's token and
+#                             assets CRC, signed with Sparkle's key (JD's
+#                             keychain, account ak820-agent), so the upload runs
+#                             in JD's own Terminal on the Mac, as
+#                             release-macos.sh does
 #
 # Provenance rules, every one a refusal rather than a warning:
 #   - the firmware clone's HEAD must equal deps.lock's pin, so someone building
@@ -159,12 +166,12 @@ echo
 # The committed table the apps embed (ak820-agent/firmware-releases.json):
 # --prepare writes this release's rows and stops for a commit; the upload only
 # checks that the committed rows are exactly the staged builds'.
-python3 - "$stage/firmware-manifest.json" "$ROOT/ak820-agent/firmware-releases.json" "$PREPARE" <<'PY'
+python3 - "$stage/firmware-manifest.json" "$ROOT/ak820-agent/firmware-releases.json" "$PREPARE" "$(crc32 "$assets")" <<'PY'
 import json, sys
-m = json.load(open(sys.argv[1])); path = sys.argv[2]; prepare = sys.argv[3] == "1"
+m = json.load(open(sys.argv[1])); path = sys.argv[2]; prepare = sys.argv[3] == "1"; crc = sys.argv[4]
 table = json.load(open(path))
-want = sorted((m["tag"], b["flavor"], b["token"]) for b in m["builds"])
-have = sorted((b["tag"], b["flavor"], b["token"]) for b in table["builds"] if b["tag"] == m["tag"])
+want = sorted((m["tag"], b["flavor"], b["token"], crc) for b in m["builds"])
+have = sorted((b["tag"], b["flavor"], b["token"], b.get("assets_crc")) for b in table["builds"] if b["tag"] == m["tag"])
 if have == want:
     print(f"ak820-agent/firmware-releases.json: {m['tag']}'s rows are committed and match")
 elif not prepare:
@@ -172,7 +179,7 @@ elif not prepare:
 elif have:
     sys.exit(f"ak820-agent/firmware-releases.json already has other rows for {m['tag']}: {have}; fix it by hand")
 else:
-    table["builds"] += [{"tag": t, "flavor": f, "token": k} for t, f, k in want]
+    table["builds"] += [{"tag": t, "flavor": f, "token": k, "assets_crc": c} for t, f, k, c in want]
     open(path, "w").write(json.dumps(table, indent=2) + "\n")
     print(f"ak820-agent/firmware-releases.json: {len(want)} row(s) added for {m['tag']}")
 PY
@@ -181,6 +188,46 @@ if [[ $PREPARE == 1 ]]; then
     echo "prepared $TAG: commit ak820-agent/firmware-releases.json, tag that commit $TAG, push both, then run $0 $TAG from the tag"
     exit 0
 fi
+
+# --- the signed feed (plans/FIRMWARE-UPDATE-PLAN.md, F-A) --------------------
+# This release's builds (each one's length, SHA-256, VIA layers and macro
+# buffer) and the committed table as the history, every row with its assets
+# CRC. Signed over its final bytes with Sparkle's key, and checked with the
+# agent's own pinned key before anything is uploaded.
+cfg=$FW/keyboards/a_jazz/ak820pro/config.h
+python3 - "$stage" "$ROOT/ak820-agent/firmware-releases.json" "$(crc32 "$assets")" "$cfg" > "$stage/firmware-release.json" <<'PY'
+import json, os, re, sys
+stage, table_path, crc, cfg = sys.argv[1:5]
+m = json.load(open(f"{stage}/firmware-manifest.json"))
+text = open(cfg).read()
+macro = re.search(r"^#define\s+DYNAMIC_KEYMAP_MACRO_EEPROM_SIZE\s+(\d+)", text, re.M)
+layers = re.search(r"^#define\s+DYNAMIC_KEYMAP_LAYER_COUNT\s+(\d+)", text, re.M)
+if not macro:
+    sys.exit(f"{cfg}: no DYNAMIC_KEYMAP_MACRO_EEPROM_SIZE")
+table = json.load(open(table_path))["builds"]
+missing = [r for r in table if not re.fullmatch(r"[0-9a-f]{8}", r.get("assets_crc", ""))]
+if missing:
+    sys.exit(f"firmware-releases.json rows without an assets_crc: {missing}")
+feed = {
+    "schema": 1,
+    "tag": m["tag"],
+    "assets_crc": crc,
+    "builds": [{"flavor": b["flavor"], "file": b["bin"], "token": b["token"],
+                "length": os.path.getsize(f"{stage}/{b['bin']}"), "sha256": b["sha256"],
+                "layers": int(layers.group(1)) if layers else 4, "macro_buffer": int(macro.group(1))}
+               for b in m["builds"]],
+    "history": [{"tag": r["tag"], "flavor": r["flavor"], "token": r["token"], "assets_crc": r["assets_crc"]} for r in table],
+}
+print(json.dumps(feed, indent=1))
+PY
+SIGN_UPDATE="$(find "$ROOT/ak820-agent/macos-app/.build/artifacts" -name sign_update -type f 2>/dev/null | head -1)"
+[[ -x $SIGN_UPDATE ]] || die "Sparkle's sign_update not found (cd ak820-agent/macos-app && swift package resolve)"
+"$SIGN_UPDATE" -p --account ak820-agent "$stage/firmware-release.json" > "$stage/firmware-release.json.sig" \
+    || die "sign_update failed (is JD's ak820-agent key in this Terminal's keychain?)"
+(cd "$ROOT/ak820-agent" && cargo build --release --locked --bin ak820 >/dev/null) || die "couldn't build ak820 to check the feed"
+"$ROOT/ak820-agent/target/release/ak820" firmware check-feed "$stage/firmware-release.json" "$stage/firmware-release.json.sig" \
+    || die "the signed feed doesn't pass the agent's own check; not uploading"
+( cd "$stage" && sha256sum firmware-release.json firmware-release.json.sig >> firmware-sha256sums.txt )
 
 # --- upload -----------------------------------------------------------------
 # CI creates the Release at the end of its job; wait for it rather than race it.
