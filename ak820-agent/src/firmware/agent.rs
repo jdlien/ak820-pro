@@ -25,8 +25,8 @@ use crate::logfile::Log;
 use crate::platform::FirmwareTick;
 use crate::status::{FirmwareStatus, Status};
 
-use super::fw_hw::{self, MacHw};
-use super::radio_lock;
+use super::hw::{self, Hw};
+use crate::platform::fw as plat;
 
 /// What the app writes.
 #[derive(Deserialize, Debug)]
@@ -39,7 +39,7 @@ pub struct AppRequest {
 }
 
 pub fn root() -> PathBuf {
-    super::daemon::state_dir().join("firmware")
+    plat::state_dir().join("firmware")
 }
 
 pub fn inbox() -> PathBuf {
@@ -155,7 +155,7 @@ impl Drop for RanGuard {
 }
 
 fn owed_now() -> bool {
-    let stale_marker = match radio_lock::marked_update() {
+    let stale_marker = match plat::marked_update() {
         Ok(Some(m)) => txn::settled(&m) || matches!(std::fs::symlink_metadata(&m), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
         Ok(None) => false,
         Err(_) => true,
@@ -283,7 +283,7 @@ fn may_send_back(dir: &Path) -> SendBack {
         Err(txn::NotUntouched::Unknown(e)) => return SendBack::Unknown(e),
     };
     let Some(id) = j.bootloader_id else { return SendBack::No("its update-mode device wasn't identified".into()) };
-    match fw_hw::bootloader_alone_at(&j.request.location) {
+    match hw::bootloader_alone_at(&j.request.location) {
         Ok(Some(now)) if now == id => SendBack::Send(id),
         Ok(_) => SendBack::No("that update-mode device isn't alone at its location now".into()),
         Err(e) => SendBack::Unknown(e),
@@ -300,7 +300,7 @@ pub fn settle(dir: &Path, flasher: &Path, say: &dyn Fn(&str)) {
         Ok(txn::State::Finished(_)) => {}
         // A claim that never ran: nothing to send back, its marker goes.
         Ok(txn::State::Unjournaled { marked: true }) => {
-            let _ = radio_lock::clear_update(dir);
+            let _ = plat::clear_update(dir);
             return;
         }
         _ => return,
@@ -308,7 +308,7 @@ pub fn settle(dir: &Path, flasher: &Path, say: &dyn Fn(&str)) {
     let Ok(mut j) = txn::read_journal(dir) else { return };
     if j.left_in_update_mode {
         let note = match may_send_back(dir) {
-            SendBack::Send(id) => match fw_hw::reboot_only(flasher, &j.request.location, id, dir) {
+            SendBack::Send(id) => match plat::reboot_only(flasher, &j.request.location, id, dir) {
                 Ok(()) => "the keyboard was sent back to its firmware; nothing was erased".to_string(),
                 Err(e) => format!("the keyboard couldn't be sent back ({e}): move its slider to the cable and unplug it for 10 s"),
             },
@@ -328,7 +328,7 @@ pub fn settle(dir: &Path, flasher: &Path, say: &dyn Fn(&str)) {
         j.ended_ns = Some(txn::wall_ns());
         let _ = txn::write_journal(dir, &j);
     }
-    let _ = radio_lock::clear_update(dir);
+    let _ = plat::clear_update(dir);
 }
 
 /// Every transaction's cleanup that a crash may have cut short: each ended
@@ -346,10 +346,10 @@ pub fn settle_all(root: &Path, flasher: &Path, say: &dyn Fn(&str)) {
             }
         }
     }
-    if let Ok(Some(marked)) = radio_lock::marked_update() {
+    if let Ok(Some(marked)) = plat::marked_update() {
         let gone = matches!(std::fs::symlink_metadata(&marked), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         if gone || txn::settled(&marked) {
-            let _ = radio_lock::clear_update(&marked);
+            let _ = plat::clear_update(&marked);
         }
     }
 }
@@ -374,7 +374,7 @@ fn writer_tests(log: &Log) {
             continue;
         }
         let flasher = match std::env::current_exe() {
-            Ok(exe) => exe.with_file_name("sonixflasher"),
+            Ok(exe) => exe.with_file_name(plat::FLASHER_EXE),
             Err(e) => {
                 log.line(&format!("firmware: writer test {id}: {e}"));
                 continue;
@@ -382,12 +382,12 @@ fn writer_tests(log: &Log) {
         };
         // Who launched it: this agent's PID and start time.
         let me = std::process::id() as i32;
-        let launcher = fw_hw::start_time(me).map(|(s, u)| format!("{me} {s} {u}\n")).unwrap_or_default();
+        let launcher = plat::start_time(me).map(|(s, u)| format!("{me} {s} {u}\n")).unwrap_or_default();
         if launcher.is_empty() || std::fs::write(dir.join("launcher"), &launcher).is_err() {
             log.line(&format!("firmware: writer test {id}: this agent's identity can't be recorded"));
             continue;
         }
-        match fw_hw::start_test_writer(&flasher, &dir, 60) {
+        match hw::start_test_writer(&flasher, &dir, 60) {
             Ok(pid) => log.line(&format!("firmware: writer test {id}: started PID {pid} (60 s, opening nothing) by agent PID {me}")),
             Err(e) => log.line(&format!("firmware: writer test {id}: {e}")),
         }
@@ -409,15 +409,15 @@ fn writer_tests(log: &Log) {
             .collect();
         let [lpid, ls, lu] = launch[..] else { continue };
         let me = std::process::id() as i64;
-        let ours = lpid == me && fw_hw::start_time(me as i32) == Some((ls, lu));
-        let launcher = fw_hw::liveness(lpid as i32, (ls, lu));
+        let ours = lpid == me && plat::start_time(me as i32) == Some((ls, lu));
+        let launcher = plat::liveness(lpid as i32, (ls, lu));
         let r = match evidence::result(&dir) {
             Ok(Some(r)) => r,
             _ => {
                 // Still running: survival is observed, not inferred. Another
                 // agent sees the launcher gone (dead, not unknown) and the
                 // same writer (its PID and start time) alive, once.
-                let writer = fw_hw::liveness(w.pid, (w.start_sec, w.start_usec));
+                let writer = plat::liveness(w.pid, (w.start_sec, w.start_usec));
                 if !ours && launcher == Liveness::Dead && writer == Liveness::Alive && !dir.join("survived").exists() {
                     let line = format!(
                         "writer test {id}: its launcher (agent PID {lpid}) is gone and the writer (PID {}, started {}.{:06}) runs on, seen by agent PID {me}",
@@ -550,7 +550,7 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
     let recover = !RECOVERED.load(Ordering::SeqCst) && {
         // What's owed, and any account marker (one a crash left, or one that
         // can't be read): the same evidence as a run's end, and more.
-        let needed = owed_now() || !matches!(radio_lock::marked_update(), Ok(None));
+        let needed = owed_now() || !matches!(plat::marked_update(), Ok(None));
         if !needed {
             RECOVERED.store(true, Ordering::SeqCst);
         }
@@ -740,24 +740,24 @@ fn run(
     set_status: &dyn Fn(&str, &str, &str),
     recovered: &dyn Fn(),
 ) -> Result<String, String> {
-    let flasher = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("sonixflasher");
+    let flasher = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(plat::FLASHER_EXE);
     // Refused before the claim, nothing touched: without the flasher a
     // handoff could only hold.
     if request.is_some() {
         if !flasher.is_file() {
             return Err(format!("no flasher beside the agent ({}): firmware updates need AK820 Agent.app", flasher.display()));
         }
-        fw_hw::flasher_runs(&flasher)?;
+        plat::flasher_runs(&flasher)?;
     }
     // One exclusive guard from recovery to the restore's end, taken before
     // the board's handle opens, declared before every handle so it outlives
     // them. The loop has stopped its own board traffic.
-    let guard = radio_lock::take_board_waiting(Duration::from_secs(10))?
+    let guard = plat::take_board_waiting(Duration::from_secs(10))?
         .ok_or("the keyboard stayed busy for 10 s (another program using it)")?;
     let lock = txn::BoardLock::held(guard);
     // Under the lock, before any recovery I/O: another account's update
     // between its flash and its restore owns the keyboard.
-    if let Some(why) = radio_lock::other_account_updating()? {
+    if let Some(why) = plat::other_account_updating()? {
         return Err(why);
     }
     let root = root();
@@ -769,13 +769,13 @@ fn run(
     for mut t in recovery.open {
         let tid = t.journal.request.id.clone();
         // Another account sees it before its board I/O resumes.
-        radio_lock::mark_update(&t.dir)?;
+        plat::mark_update(&t.dir)?;
         note(format!("{tid}: resuming at {}", txn::phase_name(&t.journal.phase)));
         let say = |m: &str| {
             note(format!("{tid}: {m}"));
             set_status(&tid, "resuming", m);
         };
-        let hw = MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
+        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m))?;
         settle(&t.dir, &flasher, &say);
         note(format!("{tid}: {}", txn::phase_name(&p)));
@@ -805,18 +805,18 @@ fn run(
         let mut t = txn::owner_retry(&root, rid, &lock)?;
         // Another account's flash since: this backup is older than the
         // keyboard's settings now (F2's fifteenth verify, 4).
-        if let Some(uid) = radio_lock::flashed_elsewhere_since(t.journal.first_run_ns())? {
+        if let Some(uid) = plat::flashed_elsewhere_since(t.journal.first_run_ns())? {
             return Err(format!(
                 "another account (uid {uid}) has flashed the keyboard since: this update's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
             ));
         }
-        radio_lock::mark_update(&t.dir)?;
+        plat::mark_update(&t.dir)?;
         t.retry_by_owner()?;
         let say = |m: &str| {
             note(format!("{rid}: {m}"));
             set_status(rid, "retrying", m);
         };
-        let hw = MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
+        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m));
         settle(&t.dir, &flasher, &say);
         return p.map(|p| format!("{rid}: {}", txn::phase_name(&p)));
@@ -875,25 +875,25 @@ fn run_request(
         return Err(format!("earlier updates aren't finished: {blockers:?}"));
     }
     set_status(id, "claimed", "opening the keyboard");
-    let dev = super::device::open_board().map_err(|e| format!("the keyboard: {e}"))?;
+    let dev = plat::open_board().map_err(|e| format!("the keyboard: {e}"))?;
     let say = |m: &str| {
         note(format!("{id}: {m}"));
         let phase = txn::read_journal(&root.join(id)).map(|j| txn::phase_name(&j.phase)).unwrap_or("claimed");
         set_status(id, phase, m);
     };
     let source = u32::from_str_radix(app.request.source_token.trim_start_matches("0x"), 16).ok();
-    let hw = MacHw {
+    let hw = Hw {
         board: Some(&dev),
         flasher: flasher.clone(),
         txn_dir: Some(root.join(id)),
         say: &say,
-        prompt: fw_hw::update_mode_prompt(
+        prompt: hw::update_mode_prompt(
             source.and_then(|tok| feed::tag_of(tok, app.feed.as_bytes(), app.feed_sig.trim(), &feed::UPDATE_KEY)).as_deref(),
         ),
         left: std::cell::Cell::new(false),
         test_flip: false,
     };
-    let stamp = crate::logfile::stamp(&super::host::SystemHost);
+    let stamp = crate::logfile::stamp(&plat::SystemHost);
     let inp = pipeline::Inputs {
         root: &root,
         lock: &root.join("unused.lock"),
@@ -904,7 +904,7 @@ fn run_request(
         saved: &stamp,
     };
     let dir = root.join(id);
-    radio_lock::mark_update(&dir)?;
+    plat::mark_update(&dir)?;
     say(&format!("updating to {} ({})", app.request.tag, app.request.flavor));
     let outcome = pipeline::run_locked(&dev, &hw, app.request, &inp, lock);
     let result = match outcome {
@@ -928,14 +928,14 @@ fn run_request(
 pub fn settle_own(root: &Path, dir: &Path, lock: &txn::BoardLock, flasher: &Path, say: &dyn Fn(&str)) -> Option<String> {
     match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let _ = radio_lock::clear_update(dir);
+            let _ = plat::clear_update(dir);
             None
         }
         Err(_) => None,
         Ok(_) if txn::read_journal(dir).is_err() && txn::decision(dir) == Ok(Some(txn::Decision::Cancel)) => {
             let _ = txn::recover(root, lock);
             if txn::settled(dir) {
-                let _ = radio_lock::clear_update(dir);
+                let _ = plat::clear_update(dir);
             }
             Some("cancelled before it started: nothing was opened".into())
         }
@@ -972,6 +972,7 @@ mod tests {
         std::fs::write(d.join(".app-0.json.tmp"), "x").unwrap();
         std::fs::write(d.join("bad name.json"), "x").unwrap();
         std::fs::create_dir(d.join("dir-1.json")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/hosts", d.join("link-1.json")).unwrap();
         assert_eq!(next_request(&d), None, "temporaries, bad names, directories and links aren't requests");
         std::fs::write(d.join("app-2.json"), "{}").unwrap();

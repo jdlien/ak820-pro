@@ -21,3 +21,11 @@ pub mod profiles;
 pub mod restore;
 pub mod txn;
 pub mod via_rw;
+
+// The update itself, on a platform's own calls (`crate::platform::fw`).
+#[cfg(any(windows, target_os = "macos"))]
+pub mod agent;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod cli;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod hw;

@@ -8,6 +8,7 @@
 pub mod caps;
 pub mod clock_lock;
 pub mod fw_hw;
+pub mod fw_plat;
 pub mod cli;
 pub mod daemon;
 pub mod device;

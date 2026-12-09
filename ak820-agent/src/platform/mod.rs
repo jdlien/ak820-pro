@@ -187,6 +187,13 @@ pub mod macos;
 #[cfg(target_os = "macos")]
 pub use self::macos::{cli_main, daemon_main, Native, SystemHost};
 
+/// What a firmware update needs from the platform, under the same names on
+/// both: `crate::firmware::{hw, agent, cli}` call it as `plat`.
+#[cfg(windows)]
+pub use self::windows::fw_plat as fw;
+#[cfg(target_os = "macos")]
+pub use self::macos::fw_plat as fw;
+
 /// Where the agent's firmware update stands, for its loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirmwareTick {
