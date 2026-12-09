@@ -114,6 +114,10 @@ pub struct Journal {
     pub claimed_ns: Option<u64>,
     #[serde(default)]
     pub ended_ns: Option<u64>,
+    /// Each earlier run's (claimed, ended), when Restore Again reopened it:
+    /// the idle time between runs isn't a run (F2's eighth verify, 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_runs: Vec<(u64, u64)>,
 }
 
 /// Now on the wall clock, in nanoseconds since the epoch (a file's mtime is
@@ -279,6 +283,7 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         exits: Default::default(),
         claimed_ns: Some(wall_ns()),
         ended_ns: None,
+        earlier_runs: Vec::new(),
     };
     write_journal(&dir, &j)?;
     let mut t = Txn { dir, journal: j };
@@ -294,8 +299,12 @@ impl Txn {
         // reopening (Restore Again) clears it.
         if phase.finished() {
             self.journal.ended_ns.get_or_insert_with(wall_ns);
-        } else {
-            self.journal.ended_ns = None;
+        } else if let Some(ended) = self.journal.ended_ns.take() {
+            // Reopened: the run that ended is kept; this one starts now.
+            if let Some(claimed) = self.journal.claimed_ns {
+                self.journal.earlier_runs.push((claimed, ended));
+            }
+            self.journal.claimed_ns = Some(wall_ns());
         }
         self.journal.phase = phase;
         write_journal(&self.dir, &self.journal)
@@ -788,15 +797,33 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
 /// answered busy whenever it's picked up, whatever restarts came between: the
 /// journals are the record (F2's seventh verify, 5).
 pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<String>, String> {
+    let ns = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
     for (other, dir) in transaction_dirs(root)? {
         if other == id {
             continue;
         }
-        let Ok(j) = read_journal(&dir) else { continue };
-        if let Some(claimed) = j.claimed_ns {
-            if claimed <= arrived_ns && j.ended_ns.is_none_or(|e| arrived_ns <= e) {
-                return Ok(Some(other));
+        let runs: Vec<(u64, Option<u64>)> = match journal_state(&dir)? {
+            JournalState::Read(j) => {
+                let mut runs: Vec<(u64, Option<u64>)> = j.earlier_runs.iter().map(|&(c, e)| (c, Some(e))).collect();
+                if let Some(c) = j.claimed_ns {
+                    runs.push((c, j.ended_ns));
+                }
+                runs
             }
+            // A claim that never journaled (its coordinator died at once):
+            // it ran from its directory's making to its marking at recovery,
+            // or still runs. The owner's own Cancel before any claim isn't a
+            // run.
+            JournalState::Missing if decision(&dir)? == Some(Decision::Cancel) => continue,
+            JournalState::Missing => {
+                let made = fs::symlink_metadata(&dir).and_then(|m| m.created().or_else(|_| m.modified())).map(ns).unwrap_or(0);
+                let marked = fs::symlink_metadata(dir.join(RECOVERED)).and_then(|m| m.modified()).map(ns).ok();
+                vec![(made, marked)]
+            }
+            JournalState::Unreadable(_) => continue,
+        };
+        if runs.iter().any(|&(c, e)| c <= arrived_ns && e.is_none_or(|e| arrived_ns <= e)) {
+            return Ok(Some(other));
         }
     }
     Ok(None)

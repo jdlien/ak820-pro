@@ -16,12 +16,12 @@ part two, on the installed app, runs the fork's harmless `--test-writer`
 (it opens nothing) through two teardowns, before any real flash's teardown;
 it waits for an app build with F2's code. **The flasher's fork** is
 `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in `deps.lock`,
-`ak820pro.8`), with `--location`, `--registry-id`, `--sha256`/`--length`,
+`ak820pro.9`), with `--location`, `--registry-id`, `--sha256`/`--length`,
 `--reboot-only`, `--evidence`, `--not-after`, and the tests'
 `--test-writer` and `--test-flip-byte`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first seven verifies NOT READY, every finding taken,
-the eighth verify running; the fifth to seventh found S1 part two's
+at `7ceb734` and its first eight verifies NOT READY, every finding taken,
+the ninth verify running; the fifth to eighth found S1 part two's
 procedure ready**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
@@ -130,8 +130,10 @@ and the device at the recorded location. Then:
 - the writer alive: wait for it;
 - the writer's result a verified checksum, and the board on QMK at the
   location with the target's token: restore from the journal's set;
-- the board in the bootloader at the location, and no verified result: flash
-  the journal's verified image again;
+- the board in the bootloader at the location, and no verified result: hold
+  (a resume never flashes again; only the live coordinator, soon after its
+  own erase's authorization and on the board's own failure, flashes once
+  more, as F2 built it);
 - anything else (the board absent, at another location, with another token,
   or the evidence missing or contradictory): **hold**, say so in the window,
   and touch nothing until the owner chooses. Never a second backup after
@@ -367,9 +369,12 @@ flashing.
   current attempt is a hold, not a reflash. Evidence is per attempt
   (`attempt-<n>/writer.json` and `writer-result.json`); a retry needs the
   previous writer proven stopped (its PID gone, or its result written), and
-  power admitted again after any interruption. A restore needs all three:
-  the checksum line, exit status zero, and the target's token at the
-  recorded location. S1's two teardowns pass first.
+  power admitted again after any interruption. A restore needs the result's
+  verified checksum (exit zero, every chunk programmed, the erase begun, the
+  run done, this image, the authorized device) and the target's token at the
+  recorded location. The result is the authority (F2's review record, the
+  seventh verify): a recorded exit status that disagrees with it holds; no
+  exit record never does. S1's two teardowns pass first.
 - **Assets, known or refused:** the feed's history carries each released
   build's assets CRC, signed; an unknown token's assets can't be known, so a
   target with any assets change is refused for it, and an unchanged one
@@ -450,7 +455,11 @@ Bluetooth.
     one attempt; the journal's `restoring by process PID` naming the
     replacement (the status file's PID agrees); and the cold read-back. A
     teardown after the writer has ended is a separate case (the restart
-    restores) and doesn't count for this one.
+    restores) and doesn't count for this one. Mid-programming is shown by
+    `flasher.log`'s `programming N of M bytes at T` lines (the wall clock)
+    continuing after the teardown's time (recorded with `date +%s.%N` as it
+    is issued), and the journal's note naming the writer running on with its
+    result not yet written.
   - The agent killed after the board returns to QMK and before the restore:
     the restart restores.
   - A replaced image (same length) and a short one: refused before the

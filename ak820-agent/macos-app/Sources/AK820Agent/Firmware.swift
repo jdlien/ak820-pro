@@ -175,7 +175,11 @@ final class FirmwareUpdater: ObservableObject {
                 try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
                 let tmp = inbox.appendingPathComponent(".\(id).json.tmp")
                 try JSONSerialization.data(withJSONObject: request).write(to: tmp)
-                try FileManager.default.moveItem(at: tmp, to: inbox.appendingPathComponent("\(id).json"))
+                let published = inbox.appendingPathComponent("\(id).json")
+                try FileManager.default.moveItem(at: tmp, to: published)
+                // Its time is its publication: the agent judges busy by when
+                // a request arrived (F2's eighth verify, 3).
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: published.path)
                 self.progress = "Handed to the agent…"
                 self.step = .waiting(id: id)
                 self.follow(id)

@@ -24,7 +24,7 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.8";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.9";
 
 pub const SONIX_VID: i64 = 0x0C45;
 /// How long update mode may take to appear after the keyboard leaves USB.

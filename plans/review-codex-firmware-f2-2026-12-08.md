@@ -202,3 +202,25 @@ pending flag set at once on the main thread, and cleared when the cycle
 aborts; the CLI's just-failed-restore advice by `owner_retry`; the app's
 recovery picker by transaction names.
 
+**Eighth (NOT READY at `c44e92c`; S1 part two ready; "the result is the
+authority" found sound, no success result written before the board's last
+command):** five must-fixes and five should-fixes, all taken (the fork's
+`0f08ae3`, `ak820pro.9`):
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | The window was checked before the log's writes that precede the destructive send | The code security's reset and the erase each check `--not-after`, record their stage and the erase's start, at the send itself |
+| 2 | Clearing "sent" on `Absent` stranded a keyboard that accepted the jump (the Mac transport says `Absent` on both sides of a submission) | Reverted: any end after the write may follow a submitted jump; a Cancel waits up to 15 s for update mode (the price of the conservative side) |
+| 3 | A claim that never journaled, and a request whose file predated its publication | A never-journaled claim's run is its directory's making to its marking (the owner's Cancel excepted); a request's arrival is the later of its mtime and ctime, and the app stamps it at publication; a reopening keeps each run (`earlier_runs`), so the idle gap isn't one |
+| 4 | An error cleared Sparkle's pending install | Only a Skip clears it; an error establishes nothing |
+| 5 | A teardown after the last board command could pass for mid-flash | `programming N of M bytes at T` lines in the flasher's log (the wall clock), after the teardown's recorded time, and the journal's note requiring the result not yet written |
+
+Should-fixes: the result's authority at every judgement (a reaper not yet
+done never defers a judgement); send-back pending through a lookup that
+failed (the settling proves the device before sending); a Cancel that wins
+after a busy answer rewrites the answer; the app counts an agent whose
+owner can't be read; Sparkle's Skip clears; the plan's two passages and the
+fork's README brought in line. Unchanged and recorded: journals from before
+these timestamps, and a wall clock stepped backwards, fall outside the
+arrival rule.
+

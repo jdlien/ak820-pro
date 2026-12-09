@@ -101,16 +101,19 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         MainActor.assumeIsolated { self.pendingInstall = true }
     }
 
-    /// The update cycle failed or was cancelled: no install waits at quit.
-    nonisolated func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
-        MainActor.assumeIsolated { self.pendingInstall = false }
-    }
+
 
     /// Dismissed while installing: Sparkle still installs it at quit (its
     /// header says so), so the quit waits as for an automatic one.
     nonisolated func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
         if choice == .dismiss && state.stage == .installing {
             MainActor.assumeIsolated { self.pendingInstall = true }
+        }
+        // Skipped: Sparkle cancels its installer. An error, by contrast,
+        // establishes nothing about a waiting install, so it never clears
+        // the flag (F2's eighth verify, 4).
+        if choice == .skip {
+            MainActor.assumeIsolated { self.pendingInstall = false }
         }
     }
 

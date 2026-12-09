@@ -212,9 +212,10 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str, device: Opti
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return lost(format!("the recorded exit status is unreadable: {e}")),
     };
+    // The result is the authority (below): an exit not yet reaped is no
+    // record, never a reason to wait (F2's eighth verify, should-fix 1).
     let held = match reaped {
         Reaped::Exited(code) => Some(code.clone()),
-        Reaped::Running if seen.is_none() => return None,
         _ => None,
     };
     for code in [seen, held].into_iter().flatten() {
@@ -497,9 +498,11 @@ pub fn finish(
                 // its coordinator stopped before journaling that): nothing
                 // ran in this attempt (F2's seventh verify, 4).
                 if never_started(&attempt) {
-                    let here = hw.bootloader_id_at(&location).ok().flatten();
                     if !erased_any(t) {
-                        t.journal.left_in_update_mode = here == Some(device);
+                        // Sent back by the settling, which checks the
+                        // device again; a lookup that fails here leaves it
+                        // pending rather than forgotten.
+                        t.journal.left_in_update_mode = true;
                         t.journal.notes.push("the flasher never started; nothing was written".into());
                         t.fail("flashing", "the flasher never started")?;
                         return Ok(t.journal.phase.clone());
@@ -509,14 +512,15 @@ pub fn finish(
                 // On a resume, the writer seen running after its coordinator
                 // is gone: the gate's teardown evidence, noted once.
                 if resumed {
-                    if let (Ok(Some(w)), Some((cpid, cs, cu))) = (evidence::writer(&attempt), coordinator(&attempt)) {
+                    if let (Ok(Some(w)), Some((cpid, cs, cu)), Ok(None)) = (evidence::writer(&attempt), coordinator(&attempt), evidence::result(&attempt)) {
                         if hw.writer_state(cpid, cs, cu) == Liveness::Dead && hw.writer_state(w.pid, w.start_sec, w.start_usec) == Liveness::Alive {
                             t.journal.notes.push(format!(
-                                "attempt {n}: the writer (PID {}, started {}.{:06}) runs on after its coordinator (PID {cpid}) is gone; seen by PID {}",
+                                "attempt {n}: the writer (PID {}, started {}.{:06}) runs on, its result not yet written, after its coordinator (PID {cpid}) is gone; seen by PID {} at {} ns",
                                 w.pid,
                                 w.start_sec,
                                 w.start_usec,
-                                std::process::id()
+                                std::process::id(),
+                                super::txn::wall_ns()
                             ));
                             super::txn::write_journal(&t.dir, &t.journal)?;
                         }
@@ -560,10 +564,10 @@ pub fn finish(
                             continue;
                         }
                         if !erased_any(t) {
-                            // No attempt changed the board: this
-                            // transaction's own, unerased keyboard may be
-                            // sent back; any other gets the cold exit.
-                            t.journal.left_in_update_mode = same;
+                            // No attempt changed the board: pending its
+                            // send-back, which the settling proves (the same
+                            // device, alone) before anything is sent.
+                            t.journal.left_in_update_mode = true;
                             t.journal.notes.push(if same {
                                 "nothing was erased; the keyboard is left in update mode, and is sent back to its firmware".into()
                             } else {

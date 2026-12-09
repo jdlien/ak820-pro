@@ -59,11 +59,13 @@ struct AgentStatus: Equatable {
         guard n > 0 else { return true }
         let me = getuid()
         for pid in pids.prefix(Int(n)) where pid > 0 {
+            var buf = [CChar](repeating: 0, count: 4096)
+            guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0, String(cString: buf).hasSuffix("/ak820-agent") else { continue }
+            // An agent: this account's, or one whose owner can't be read
+            // (counted: it may be).
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == me else { continue }
-            var buf = [CChar](repeating: 0, count: 4096)
-            if proc_pidpath(pid, &buf, UInt32(buf.count)) > 0, String(cString: buf).hasSuffix("/ak820-agent") { return true }
+            if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) != size || info.pbi_uid == me { return true }
         }
         return false
     }

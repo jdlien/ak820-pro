@@ -993,6 +993,15 @@ fn firmware_cancel(id: &str) -> Result<(), String> {
     }
     match txn::decide(&dir, Decision::Cancel)? {
         Decision::Cancel => {
+            // A busy answer the agent published meanwhile: the Cancel won
+            // the request's claim, so its answer is the one that stands.
+            let refused = root.join("requests").join(format!("{id}.refused"));
+            if txn::read_journal(&dir).is_err() && refused.exists() {
+                let tmp = root.join("requests").join(format!(".{id}.refused.tmp"));
+                std::fs::write(&tmp, "cancelled before it started: nothing was opened\n")
+                    .and_then(|_| std::fs::rename(&tmp, &refused))
+                    .map_err(|e| format!("{}: {e}", refused.display()))?;
+            }
             println!("cancelled: nothing will be erased");
             Ok(())
         }

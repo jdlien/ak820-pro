@@ -1230,14 +1230,16 @@ mod tests {
         assert!(classified(&t).starts_with("Finished(Failed"), "{}", classified(&t));
         assert!(t.journal.left_in_update_mode, "its own unerased keyboard, sent back");
         // Not the same device alone in update mode: no retry; nothing was
-        // erased, so it fails, with the cold exit and nothing sent back.
+        // erased, so it fails. Its send-back stays pending for the settling,
+        // which sends only to the recorded device (7), never to this one.
         let rig = Rig::new("f2-unopened2");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![NOT_OPENED]);
         hw.boot_id.set(Some(8));
         let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Failed { at, .. } if at == "flashing"), "{phase:?}");
         assert_eq!(hw.flashes.get(), 1, "another device instance gets no retry");
-        assert!(!t.journal.left_in_update_mode);
+        assert!(t.journal.left_in_update_mode, "pending, for the settling's own check");
+        assert_eq!(t.journal.bootloader_id, Some(7), "the only device the settling may send back");
     }
 
     #[test]
@@ -1768,5 +1770,43 @@ mod tests {
         let ended = t.journal.ended_ns.expect("ended");
         assert_eq!(txn::arrived_during(&root, "b1", ended).unwrap(), Some("u1".to_string()));
         assert_eq!(txn::arrived_during(&root, "b1", ended + 1).unwrap(), None);
+    }
+
+    #[test]
+    fn a_claim_that_never_journaled_still_counts_for_busy_and_a_reopening_keeps_its_runs() {
+        let rig = Rig::new("f2-arrived-unjournaled");
+        let root = rig.root.join("txn");
+        std::fs::create_dir_all(&root).unwrap();
+        // A claim whose coordinator died before its journal.
+        let before = txn::wall_ns();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::create_dir(root.join("x1")).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let during = txn::wall_ns();
+        assert_eq!(txn::arrived_during(&root, "b1", during).unwrap(), Some("x1".to_string()), "unmarked: still running");
+        assert_eq!(txn::arrived_during(&root, "b1", before).unwrap(), None);
+        // The owner's Cancel before any claim: not a run.
+        std::fs::create_dir(root.join("c1")).unwrap();
+        txn::decide(&root.join("c1"), Decision::Cancel).unwrap();
+        std::fs::remove_dir_all(root.join("x1")).unwrap();
+        assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), None);
+
+        // A run, ended, then reopened (Restore Again): the idle gap between
+        // isn't a run; both runs are.
+        let rig = Rig::new("f2-arrived-reopen");
+        let (_hw, t, _) = handed_off(&rig, "u1", vec![OK]);
+        let root = rig.root.join("txn");
+        let mut t = Txn { dir: t.dir.clone(), journal: txn::read_journal(&t.dir).unwrap() };
+        let first = t.journal.claimed_ns.unwrap();
+        t.set(Phase::Failed { at: "restoring".into(), why: "x".into() }).unwrap();
+        let ended = t.journal.ended_ns.unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let gap = txn::wall_ns();
+        std::thread::sleep(Duration::from_millis(20));
+        t.set(Phase::Restoring).unwrap();
+        assert_eq!(t.journal.earlier_runs, vec![(first, ended)]);
+        assert_eq!(txn::arrived_during(&root, "b1", first + 1).unwrap(), Some("u1".to_string()), "the first run");
+        assert_eq!(txn::arrived_during(&root, "b1", gap).unwrap(), None, "the idle gap");
+        assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), Some("u1".to_string()), "the second run");
     }
 }

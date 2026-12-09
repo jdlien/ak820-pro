@@ -640,11 +640,14 @@ fn run_request(
     }
     // It arrived while another update ran: busy, as the running agent would
     // have answered it, whatever restarts came between.
-    let arrived = std::fs::symlink_metadata(path)
-        .and_then(|m| m.modified())
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
+    // Its arrival: the later of its file's modification and status change
+    // (a rename into the inbox moves the second, not the first).
+    let arrived = {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let at = |s: i64, n: i64| (s.max(0) as u64).saturating_mul(1_000_000_000).saturating_add(n.max(0) as u64);
+        at(m.mtime(), m.mtime_nsec()).max(at(m.ctime(), m.ctime_nsec()))
+    };
     if let Some(other) = txn::arrived_during(&root, id, arrived)? {
         return Err(format!("busy: another keyboard update ({other}) was running when this one was asked for"));
     }
