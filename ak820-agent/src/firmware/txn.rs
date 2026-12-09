@@ -769,19 +769,42 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
     Ok(found)
 }
 
+/// The updates that stand interrupted, by classification alone (nothing is
+/// changed): unfinished, or a claim never journaled that isn't the owner's
+/// Cancel. A request waiting beside one arrived while it ran.
+pub fn interrupted(root: &Path) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for (id, dir) in transaction_dirs(root)? {
+        let hit = match classify(&dir)? {
+            State::StoppedUnrecorded(_) | State::BeforeDecision(_) | State::AuthorizedNotStarted(_) | State::Open(_) => true,
+            State::Unjournaled { marked: false } => decision(&dir)? != Some(Decision::Cancel),
+            _ => false,
+        };
+        if hit {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
 /// The owner's retry of `id` (a hold at or past `flashing`, or Restore
 /// Again), checked under the lock as recovery would judge it: no other
 /// update stands; the erase was decided; the attempts are in order; and
 /// there's a phase to go back to. Nothing is changed here: the caller marks
 /// the account's update first, then [`Txn::retry_by_owner`] (F2's verifies,
 /// 3 and 6).
-pub fn owner_retry(root: &Path, id: &str, _held: &BoardLock) -> Result<Txn, String> {
-    if !valid_id(id) {
-        return Err(format!("not an update ID: {id}"));
-    }
+pub fn owner_retry(root: &Path, id: &str, held: &BoardLock) -> Result<Txn, String> {
     let others: Vec<_> = blockers(root)?.into_iter().filter(|(b, _)| b != id).collect();
     if !others.is_empty() {
         return Err(format!("other updates stand first: {others:?}"));
+    }
+    owner_retry_alone(root, id, held)
+}
+
+/// [`owner_retry`]'s checks of `id` itself, the others standing aside.
+pub fn owner_retry_alone(root: &Path, id: &str, _held: &BoardLock) -> Result<Txn, String> {
+    if !valid_id(id) {
+        return Err(format!("not an update ID: {id}"));
     }
     let dir = root.join(id);
     if !fs::symlink_metadata(&dir).map_err(|e| io(&dir, e))?.file_type().is_dir() {

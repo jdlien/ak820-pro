@@ -17,6 +17,8 @@ pub const RESULT: &str = "writer-result.json";
 pub const LOG: &str = "flasher.log";
 /// The flasher's exit status as the agent that reaped it saw it.
 pub const EXIT: &str = "exit-status";
+/// The process that started the flasher: its PID and start time.
+pub const COORDINATOR: &str = "coordinator";
 
 /// Who opened (or was about to open) the device, with which image.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]

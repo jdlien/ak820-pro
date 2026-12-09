@@ -63,9 +63,15 @@ struct Worker {
 /// What the next worker is for.
 enum Job {
     Request(PathBuf),
-    Retry(String),
+    /// The owner's Try Again: its ID, and what its file said (or why it
+    /// couldn't be read), taken from the inbox when it was chosen.
+    Retry(String, Result<String, String>),
     Recovery,
 }
+
+/// A job chosen and not yet started (it waits for the lock lights): kept, so
+/// a Try Again taken from the inbox at its choosing isn't lost.
+static PENDING: Mutex<Option<Job>> = Mutex::new(None);
 
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static NEXT_LOOK: Mutex<Option<Instant>> = Mutex::new(None);
@@ -365,28 +371,40 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
         }
         needed
     };
-    let job = if let Some(p) = next_request(&inbox()) {
-        Job::Request(p)
-    } else if let Some((id, _)) = inbox_files(&inbox(), ".retry").into_iter().next() {
-        Job::Retry(id)
-    } else if recover {
-        Job::Recovery
-    } else {
-        *QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return FirmwareTick::Idle;
-    };
-    let id = match &job {
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.is_none() {
+        *pending = if let Some(p) = next_request(&inbox()) {
+            Some(Job::Request(p))
+        } else if let Some((id, p)) = inbox_files(&inbox(), ".retry").into_iter().next() {
+            // Taken from the inbox once, here: whatever happens next (a
+            // refusal, a crash), it's never acted on again (F2's fifth
+            // verify, 5).
+            let content = txn::read_regular(&p).map_err(|e| e.to_string());
+            if std::fs::remove_file(&p).is_err() || txn::sync_dir(&inbox()).is_err() {
+                log.line(&format!("firmware: {id}: the Try Again couldn't be taken from the inbox"));
+                return FirmwareTick::Idle;
+            }
+            Some(Job::Retry(id, content))
+        } else if recover {
+            Some(Job::Recovery)
+        } else {
+            *QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return FirmwareTick::Idle;
+        };
+    }
+    let job = pending.as_ref().expect("chosen");
+    let id = match job {
         Job::Request(p) => p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).unwrap_or_default().to_string(),
-        Job::Retry(id) => id.clone(),
+        Job::Retry(id, _) => id.clone(),
         Job::Recovery => String::new(),
     };
     // Active at once, before the worker's first word: the app's hands-off
     // rule holds from this heartbeat on (F2's review, 12).
     let status = FirmwareStatus {
         id: if id.is_empty() { "recovery".into() } else { id.clone() },
-        phase: match &job {
+        phase: match job {
             Job::Request(_) => "claimed".into(),
-            Job::Retry(_) => "retrying".into(),
+            Job::Retry(..) => "retrying".into(),
             Job::Recovery => "recovering".into(),
         },
         progress: "starting".into(),
@@ -405,6 +423,8 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
         }
         *since = None;
     }
+    let job = pending.take().expect("chosen");
+    drop(pending);
     let shared = Arc::new(Mutex::new(Shared { status: Some(status), ..Shared::default() }));
     let s2 = shared.clone();
     let handle = std::thread::Builder::new()
@@ -427,7 +447,7 @@ fn work(job: Job, shared: Arc<Mutex<Shared>>) {
             let id = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).unwrap_or_default().to_string();
             (id.clone(), run(Some(p), None, &id, &note, &set_status, &recovered))
         }
-        Job::Retry(id) => (id.clone(), run(None, Some(id), id, &note, &set_status, &recovered)),
+        Job::Retry(id, content) => (id.clone(), run(None, Some((id.as_str(), content)), id, &note, &set_status, &recovered)),
         Job::Recovery => (String::new(), run(None, None, "", &note, &set_status, &recovered)),
     };
     match &result {
@@ -438,19 +458,26 @@ fn work(job: Job, shared: Arc<Mutex<Shared>>) {
         return;
     }
     let journal = txn::read_journal(&root().join(&id));
-    let progress = match &result {
+    let mut progress = match &result {
         Ok(l) => l.clone(),
         Err(e) => e.clone(),
     };
+    // The owner's Cancel won its claim, whatever stopped the run first (a
+    // lock that stayed busy, another account): the answer is the Cancel's.
+    let dir = root().join(&id);
+    if matches!(job, Job::Request(_)) && journal.is_err() && txn::decision(&dir) == Ok(Some(txn::Decision::Cancel)) {
+        progress = "cancelled before it started: nothing was opened".into();
+    }
     match (&job, &journal) {
         // Answered without a transaction of its own: durably, beside it.
         (Job::Request(_), Err(_)) => {
             refuse_request(&inbox(), &id, &progress);
             set_status(&id, "refused", &progress);
         }
-        (Job::Retry(_), Ok(j)) if result.is_err() => {
+        (Job::Retry(..), j) if result.is_err() => {
             refuse_request(&inbox(), &id, &progress);
-            set_status(&id, txn::phase_name(&j.phase), &progress);
+            let phase = j.as_ref().map(|j| txn::phase_name(&j.phase)).unwrap_or("refused");
+            set_status(&id, phase, &progress);
         }
         _ => {
             let _ = std::fs::remove_file(inbox().join(format!("{id}.json")));
@@ -462,7 +489,7 @@ fn work(job: Job, shared: Arc<Mutex<Shared>>) {
 
 fn run(
     request: Option<&Path>,
-    retry: Option<&str>,
+    retry: Option<(&str, &Result<String, String>)>,
     id: &str,
     note: &dyn Fn(String),
     set_status: &dyn Fn(&str, &str, &str),
@@ -490,8 +517,11 @@ fn run(
     }
     let root = root();
     let say_rec = |m: &str| note(m.to_string());
+    // Requests waiting while an update was interrupted arrived while it ran:
+    // answered busy, durably, before recovery settles it (F2's fifth verify,
+    // 6). This request among them.
+    let refused_busy = answer_waiting_busy(&root)?.contains(&id.to_string());
     let recovery = txn::recover(&root, &lock)?;
-    let interrupted: Vec<String> = recovery.interrupted.iter().filter(|x| x.as_str() != id).cloned().collect();
     for (dir, why) in &recovery.blocked {
         note(format!("held: {} ({why})", dir.display()));
     }
@@ -512,18 +542,14 @@ fn run(
     settle_all(&root, &flasher, &say_rec);
     recovered();
 
-    if let Some(rid) = retry {
+    if let Some((rid, seen)) = retry {
         // The owner's choice is used once: taken from the inbox before
         // anything is reopened, so a restart never repeats it; and it holds
         // only for the journal the owner saw (its phase and its notes'
         // count), never for a later end (F2's third verify, 9).
-        let file = inbox().join(format!("{rid}.retry"));
-        let seen = txn::read_regular(&file);
-        std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        txn::sync_dir(&inbox())?;
-        // Unreadable, or bound to no journal: not the owner's choice of this
-        // one (F2's fourth verify, 4).
-        let seen = seen.map_err(|e| format!("the Try Again couldn't be read ({e}): choose again"))?;
+        // Taken from the inbox when it was chosen. Unreadable, or bound to no
+        // journal: not the owner's choice of this one (F2's fourth verify, 4).
+        let seen = seen.as_ref().map_err(|e| format!("the Try Again couldn't be read ({e}): choose again"))?;
         let want: serde_json::Value =
             serde_json::from_str(seen.trim()).map_err(|_| "the Try Again names no state of the update: choose again".to_string())?;
         let j = txn::read_journal(&root.join(rid))?;
@@ -548,17 +574,8 @@ fn run(
         return p.map(|p| format!("{rid}: {}", txn::phase_name(&p)));
     }
     let Some(path) = request else { return Ok("recovery done".into()) };
-    // A request waiting while an update was interrupted (the agent stopped)
-    // arrived while that one ran: busy, it and every other waiting, as the
-    // running agent would have answered them.
-    if !interrupted.is_empty() {
-        let why = format!("busy: another keyboard update ({}) was running when the agent stopped", interrupted.join(", "));
-        for (other, _) in inbox_files(&inbox(), ".json") {
-            if other != id && !root.join(&other).exists() && !inbox().join(format!("{other}.refused")).exists() {
-                refuse_request(&inbox(), &other, &why);
-            }
-        }
-        return Err(why);
+    if refused_busy {
+        return Err("busy: another keyboard update was running when the agent stopped".into());
     }
     let dir = root.join(id);
     let result = run_request(path, id, &root, &lock, &flasher, note, set_status);
@@ -647,6 +664,30 @@ fn run_request(
         Err(e) => Err(e),
     };
     result
+}
+
+/// Every request waiting in the inbox while an update stands interrupted (an
+/// agent or a CLI stopped mid-update): it arrived while that one ran, so it's
+/// answered busy, published before recovery settles the interrupted one.
+/// Called by both recovery entry points, the agent and `firmware resume`.
+/// The IDs answered.
+pub fn answer_waiting_busy(root: &Path) -> Result<Vec<String>, String> {
+    let interrupted = txn::interrupted(root)?;
+    if interrupted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let why = format!("busy: another keyboard update ({}) was running when the agent stopped", interrupted.join(", "));
+    let mut answered = Vec::new();
+    for (other, _) in inbox_files(&inbox(), ".json") {
+        if interrupted.contains(&other) || root.join(&other).exists() || inbox().join(format!("{other}.refused")).exists() {
+            continue;
+        }
+        if !refuse_request(&inbox(), &other, &why) {
+            return Err(format!("{other}: the busy answer couldn't be published"));
+        }
+        answered.push(other);
+    }
+    Ok(answered)
 }
 
 /// The end of a request's own run, under its lock: its record settled; its

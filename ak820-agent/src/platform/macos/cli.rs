@@ -1087,6 +1087,11 @@ fn recover_cli(
 ) -> Result<Vec<(String, String)>, String> {
     use crate::firmware::{finish, txn};
     let say = |m: &str| println!("  {m}");
+    // Requests the app left waiting while an update stands interrupted: busy,
+    // before recovery settles it (F2's fifth verify, 6).
+    for id in super::fw_agent::answer_waiting_busy(root)? {
+        println!("answered busy: {id} (it arrived while an interrupted update ran)");
+    }
     let recovered = txn::recover(root, lock)?;
     let mut ended_badly = Vec::new();
     for mut t in recovered.open {
@@ -1114,15 +1119,14 @@ fn recover_cli(
     super::fw_agent::settle_all(root, flasher, &say);
     let mut standing = txn::blockers(root)?;
     for (id, why) in &standing {
-        // Retry advice only where the owner's retry would take it.
+        // Retry advice only where the owner's retry would take it, by its own
+        // checks (the others standing aside: each is advised on its own).
         match txn::read_journal(&root.join(id)) {
             Ok(j) => {
-                let t = txn::Txn { dir: root.join(id), journal: j };
-                let phase = txn::phase_name(&t.journal.phase);
-                if t.retry_phase().is_ok() {
-                    println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on");
-                } else {
-                    println!("standing: {id} at {phase} ({why})");
+                let phase = txn::phase_name(&j.phase);
+                match txn::owner_retry_alone(root, id, lock) {
+                    Ok(_) => println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on"),
+                    Err(no) => println!("standing: {id} at {phase} ({why}); a retry won't take it: {no}"),
                 }
             }
             Err(e) => println!("standing: {id}, its journal unreadable ({e}): {why}"),

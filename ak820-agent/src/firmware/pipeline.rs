@@ -221,14 +221,23 @@ pub enum Jump {
 /// lapsed meanwhile sends nothing (F2's fourth verify, 6).
 pub fn request_bootloader(wire: &impl Wire, may_send: impl FnOnce() -> bool) -> Jump {
     use crate::hid::Error;
-    let ask = |_| may_send().then(|| b"BOOT".to_vec());
+    // Whether the write was attempted: only then can the board have jumped
+    // (F2's fifth verify, 4). An error before it (the queue's drain) sent
+    // nothing.
+    let wrote = std::cell::Cell::new(false);
+    let ask = |_| {
+        let ok = may_send();
+        wrote.set(ok);
+        ok.then(|| b"BOOT".to_vec())
+    };
     match exchange::exchange_withholding(wire, &Outstanding::new(), Channel::Health, HC_BOOTLOADER, Duration::from_millis(2500), None, ask) {
         Err(Error::Withheld) => Jump::Withheld,
         Ok(reply) if &reply.report[3..7] == b"BUSY" => Jump::Busy(reply.report[7]),
         Ok(reply) => Jump::Failed(format!("an answer that isn't the jump's: {:02x?}", &reply.report[..8])),
         Err(Error::Unhandled { .. }) => Jump::Unhandled,
-        // The splash holds 1.5 s, then the board leaves the bus mid-read.
-        Err(Error::Timeout { .. } | Error::Io { .. } | Error::Stuck) => Jump::Jumped,
+        // Sent, and no answer: the splash holds 1.5 s, then the board leaves
+        // the bus mid-read (a timeout, an I/O error, a vanished device).
+        Err(_) if wrote.get() => Jump::Jumped,
         Err(e) => Jump::Failed(e.to_string()),
     }
 }
@@ -485,7 +494,17 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     }
     // The backup set, read back from disk, still restores onto the target:
     // the wait for update mode can be long (F2's second verify, 5).
-    if let Err(e) = backup::restorable(&t.dir.join("backup"), build.layers) {
+    // And still this keyboard's, taken by this update (as the restore will
+    // check it): the source build and the location.
+    let owned = backup::restorable(&t.dir.join("backup"), build.layers).and_then(|set| {
+        let native = backup::provenance(&set.set)? == backup::Provenance::Native;
+        if native && set.set.source_token.eq_ignore_ascii_case(&t.journal.request.source_token) && set.set.location == location {
+            Ok(())
+        } else {
+            Err("the backup set isn't this keyboard's, taken by this update".to_string())
+        }
+    });
+    if let Err(e) = owned {
         t.journal.left_in_update_mode = identified;
         t.journal.notes.push(if identified { "nothing was written; the keyboard is sent back to its firmware".into() } else { cold_exit.into() });
         return stop(&mut t, "awaiting-bootloader", format!("the backup can't be restored, so nothing is erased: {e}"));
@@ -640,6 +659,9 @@ mod tests {
         back: RefCell<Option<std::rc::Rc<Keyboard>>>,
         /// Each attempt's flasher as this process reaped it.
         reaped: RefCell<std::collections::HashMap<PathBuf, crate::firmware::finish::Reaped>>,
+        /// The registry entries the keyboard at the location reads as, in
+        /// turn (1 once they run out).
+        kb_ids: RefCell<VecDeque<u64>>,
     }
 
     impl Hw {
@@ -664,6 +686,7 @@ mod tests {
                 boot_id: Cell::new(Some(7)),
                 back: RefCell::new(None),
                 reaped: RefCell::new(std::collections::HashMap::new()),
+                kb_ids: RefCell::new(VecDeque::new()),
             }
         }
         fn seeing(f: impl FnOnce(&mut BootloaderSeen)) -> Hw {
@@ -761,6 +784,10 @@ mod tests {
         }
         fn reaped(&self, attempt: &Path) -> crate::firmware::finish::Reaped {
             self.reaped.borrow().get(attempt).cloned().unwrap_or(crate::firmware::finish::Reaped::NotOurs)
+        }
+        fn keyboard_id_at(&self, location: &str) -> Result<Option<u64>, String> {
+            assert_eq!(location, HERE);
+            Ok(Some(self.kb_ids.borrow_mut().pop_front().unwrap_or(1)))
         }
     }
 
@@ -1589,5 +1616,57 @@ mod tests {
         let rec = txn::recover(&rig.root.join("txn"), &lock).unwrap();
         assert_eq!(rec.interrupted, vec!["u1".to_string()]);
         assert_eq!(rec.open.len(), 1);
+    }
+
+    #[test]
+    fn a_keymap_retry_never_writes_to_a_replacement_keyboard() {
+        // The returned keyboard reads as entry 1; its keymap write fails at
+        // the transport; at the reopen, another keyboard (entry 2) is there.
+        let rig = Rig::new("f2-replacement");
+        let (hw, mut t, back) = handed_off(&rig, "u1", vec![OK]);
+        back.keymap_fails.set(true);
+        hw.kb_ids.borrow_mut().extend([1, 2]);
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Failed { at, why } if at == "restoring" && why.contains("another keyboard")), "{phase:?}");
+        // The same keyboard at the reopen: the retry goes on.
+        let rig = Rig::new("f2-same-keyboard");
+        let (hw, mut t, back) = handed_off(&rig, "u1", vec![OK]);
+        back.keymap_fails.set(true);
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Failed { at, why } if at == "restoring" && why.contains("3 attempts")), "{phase:?}");
+    }
+
+    #[test]
+    fn a_live_coordinator_elsewhere_holds_the_exit() {
+        use crate::firmware::evidence;
+        // Another process started the flasher and still runs: its exit is
+        // that process's, so a resume here holds rather than take the result.
+        let rig = Rig::new("f2-elsewhere");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let a1 = t.dir.join("attempt-1");
+        std::fs::remove_file(a1.join(evidence::EXIT)).unwrap();
+        hw.reaped.borrow_mut().clear();
+        std::fs::write(a1.join(evidence::COORDINATOR), "4242 1 2\n").unwrap();
+        hw.alive.set(true);
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("still runs")), "{phase:?}");
+        // Once it's gone, nobody holds an exit: the result stands.
+        hw.alive.set(false);
+        t.retry_by_owner().unwrap();
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+    }
+
+    #[test]
+    fn interrupted_names_unfinished_updates_and_not_the_owners_cancel() {
+        let rig = Rig::new("f2-interrupted-list");
+        let (_hw, _t, _) = handed_off(&rig, "u1", vec![OK]);
+        let root = rig.root.join("txn");
+        // The owner's Cancel before any claim: a directory with only it.
+        let c = root.join("c1");
+        std::fs::create_dir(&c).unwrap();
+        txn::decide(&c, Decision::Cancel).unwrap();
+        // A claim that never journaled, and no Cancel: interrupted.
+        std::fs::create_dir(root.join("x1")).unwrap();
+        assert_eq!(txn::interrupted(&root).unwrap(), vec!["u1".to_string(), "x1".to_string()]);
     }
 }

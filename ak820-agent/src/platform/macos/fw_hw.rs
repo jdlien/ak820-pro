@@ -24,7 +24,7 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.5";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.6";
 
 pub const SONIX_VID: i64 = 0x0C45;
 /// How long update mode may take to appear after the keyboard leaves USB.
@@ -199,6 +199,12 @@ pub struct MacHw<'a> {
 }
 
 impl MacHw<'_> {
+    /// `firmware/writer-tests/corrupt-next`: the F2 gate's forced checksum
+    /// failure, for the next first attempt.
+    fn flasher_switch(&self) -> PathBuf {
+        super::daemon::state_dir().join("firmware").join("writer-tests").join("corrupt-next")
+    }
+
     fn cancelled(&self) -> bool {
         self.txn_dir.as_deref().is_some_and(|d| matches!(txn::decision(d), Ok(Some(Decision::Cancel))))
     }
@@ -229,15 +235,17 @@ impl Hardware for MacHw<'_> {
             [(l, id)] if l == location => *id,
             other => return Err(format!("the keyboard isn't alone at its location: {other:?}")),
         };
-        let busy_until = (Instant::now() + Duration::from_secs(60)).min(deadline);
+        // The BUSY minute on the clock that counts sleep.
+        let busy_until = awake_or_asleep() + Duration::from_secs(60);
         let mut prompted = false;
         let mut asked = false;
         let mut sent = false;
         // The power reading and its time, on the clock that counts sleep.
         let (mut power, mut read_at);
         // The last time the board itself answered, or its registry entry was
-        // seen at its location: the continuity window runs from there.
-        let mut keyboard_seen;
+        // seen at its location: the continuity window runs from there, and
+        // nothing else moves it (F2's fifth verify, 1).
+        let mut keyboard_seen: Option<Duration> = Some(awake_or_asleep());
         // A jump needs room after it to be seen: one sent at the deadline
         // would leave an intact keyboard in update mode, timed out.
         let room = Duration::from_secs(30);
@@ -255,11 +263,14 @@ impl Hardware for MacHw<'_> {
                 return Err(why);
             }
             // The power, read and admitted immediately before every jump:
-            // nothing leaves QMK on a reserve or an unknown supply.
+            // nothing leaves QMK on a reserve or an unknown supply. A reading
+            // is the board answering: a positive sighting.
             power = self.power();
             read_at = awake_or_asleep();
-            keyboard_seen = read_at;
-            if asked && Instant::now() >= busy_until {
+            if !matches!(power, Power::Unknown) {
+                keyboard_seen = Some(read_at);
+            }
+            if asked && awake_or_asleep() >= busy_until {
                 // Busy to the end of its minute: the owner's turn, no more jumps.
                 self.manual_prompt();
                 prompted = true;
@@ -271,11 +282,18 @@ impl Hardware for MacHw<'_> {
             // Permission checked again at the write itself, after the queue's
             // drain: a Cancel, the deadline, or the BUSY minute's end that
             // came meanwhile sends nothing (F2's verifies, 8 and 6).
-            let may_send = || stop_now().is_none() && !(retry && Instant::now() >= busy_until);
+            // The power reading must still be fresh at the write, on the
+            // clock that counts sleep.
+            let may_send = || {
+                stop_now().is_none()
+                    && !(retry && awake_or_asleep() >= busy_until)
+                    && awake_or_asleep().saturating_sub(read_at) < Duration::from_secs(10)
+            };
             match pipeline::request_bootloader(board, may_send) {
                 Jump::Jumped => {
+                    // Sent: no answer is no sighting; the window runs on from
+                    // the last real one.
                     sent = true;
-                    keyboard_seen = awake_or_asleep();
                     (self.say)("asked the keyboard to enter update mode");
                     break;
                 }
@@ -287,10 +305,11 @@ impl Hardware for MacHw<'_> {
                     prompted = true;
                     break;
                 }
-                Jump::Busy(why) if Instant::now() < busy_until => {
+                Jump::Busy(why) if awake_or_asleep() < busy_until => {
+                    keyboard_seen = Some(awake_or_asleep());
                     let why = if why == 1 { "a key moved in the last 2 s" } else { "Bluetooth key releases not yet delivered" };
                     (self.say)(&format!("the keyboard is busy ({why}): asking again"));
-                    std::thread::sleep(Duration::from_secs(2).min(busy_until.saturating_duration_since(Instant::now())));
+                    std::thread::sleep(Duration::from_secs(2).min(busy_until.saturating_sub(awake_or_asleep())));
                 }
                 Jump::Unhandled | Jump::Busy(_) | Jump::Failed(_) => {
                     self.manual_prompt();
@@ -305,10 +324,15 @@ impl Hardware for MacHw<'_> {
             let snap = UsbSnapshot::now()?;
             let keyboards = &snap.keyboards;
             let source_here = keyboards.iter().any(|(l, id)| l == location && *id == source);
-            if source_here {
-                keyboard_seen = awake_or_asleep();
+            // Another keyboard at its location: not this one, whatever comes
+            // next (F2's fifth verify, 1).
+            if keyboards.iter().any(|(l, id)| l == location && *id != source) {
+                return Err("another keyboard appeared at the keyboard's USB location: nothing was written; start the update again".into());
             }
-            let gap = awake_or_asleep().saturating_sub(keyboard_seen);
+            if source_here {
+                keyboard_seen = Some(awake_or_asleep());
+            }
+            let gap = keyboard_seen.map_or(Duration::MAX, |seen| awake_or_asleep().saturating_sub(seen));
             // Checked on the poll that finds update mode too, on the clock
             // that counts sleep: a wait that stalled or slept past the gap
             // can't accept what it finds (F2's verifies, 1).
@@ -376,6 +400,14 @@ impl Hardware for MacHw<'_> {
             "--registry-id".into(),
             bootloader_id.to_string().into(),
         ];
+        let mut args = args;
+        // The F2 gate's forced checksum failure: the developer's switch file,
+        // taken once, on a first attempt only.
+        let flip = crate::firmware::txn::read_regular(&self.flasher_switch()).is_ok();
+        if flip && attempt.ends_with("attempt-1") && std::fs::remove_file(self.flasher_switch()).is_ok() {
+            (self.say)("TEST: this attempt flips one byte, so the board's checksum fails and the retry runs");
+            args.extend(["--test-flip-byte".into(), "4096".into()]);
+        }
         let pid = spawn_writer(&self.flasher, &args, attempt)?;
         (self.say)(&format!("the flasher started (PID {pid})"));
         Ok(())
@@ -390,6 +422,15 @@ impl Hardware for MacHw<'_> {
 /// recorded durably beside its evidence (`exit-status`), which its result
 /// must agree with.
 pub fn spawn_writer(flasher: &Path, args: &[std::ffi::OsString], dir: &Path) -> Result<u32, String> {
+    // Who starts it, recorded first: a later coordinator holds while this
+    // one, which reaps the exit, still runs (F2's fifth verify, 3).
+    let me = std::process::id() as i32;
+    let (s, u) = start_time(me).ok_or("this process's start time can't be read")?;
+    let who = dir.join(evidence::COORDINATOR);
+    std::fs::write(&who, format!("{me} {s} {u}\n"))
+        .and_then(|_| File::open(&who).and_then(|f| f.sync_all()))
+        .map_err(|e| format!("{}: {e}", who.display()))?;
+    crate::firmware::txn::sync_dir(dir)?;
     let log = File::create(dir.join(evidence::LOG)).map_err(|e| format!("{}: {e}", dir.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(flasher);
@@ -410,15 +451,16 @@ pub fn spawn_writer(flasher: &Path, args: &[std::ffi::OsString], dir: &Path) -> 
         // In memory first: the record below may fail, and a Try Again in
         // this agent must still see the exit (F2's third verify, 3).
         REAPED.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Some(code.clone()));
-        {
+        // Recorded, tried again for a minute if it fails: a later coordinator
+        // finds the exit here, or this process still runs and holds it.
+        for wait in [0u64, 1, 2, 4, 8, 15, 30] {
+            std::thread::sleep(Duration::from_secs(wait));
             let tmp = exit_file.with_extension("tmp");
             let written = std::fs::write(&tmp, format!("{code}\n"))
                 .and_then(|_| File::open(&tmp).and_then(|f| f.sync_all()))
                 .and_then(|_| std::fs::rename(&tmp, &exit_file));
-            if written.is_ok() {
-                if let Some(d) = exit_file.parent() {
-                    let _ = crate::firmware::txn::sync_dir(d);
-                }
+            if written.is_ok() && exit_file.parent().is_none_or(|d| crate::firmware::txn::sync_dir(d).is_ok()) {
+                break;
             }
         }
     });
@@ -456,6 +498,13 @@ impl Finish for MacHw<'_> {
 
     fn reaped(&self, attempt: &Path) -> crate::firmware::finish::Reaped {
         reaped(attempt)
+    }
+
+    fn keyboard_id_at(&self, location: &str) -> Result<Option<u64>, String> {
+        Ok(match UsbSnapshot::now()?.keyboards.as_slice() {
+            [(l, id)] if l == location => Some(*id),
+            _ => None,
+        })
     }
 
     fn await_keyboard(&self, location: &str, deadline: Instant) -> Result<Device, String> {

@@ -120,3 +120,25 @@ it; the flasher's backend checked (`--version` names it; the agent and the
 app's build require `(libusb)`); a restore that fails at the lighting
 keeps what landed before it in its answer.
 
+**Fifth (NOT READY at `40cb389`; S1 part two's procedure ready):** eight
+must-fixes and four should-fixes, all taken (the fork's `1619bf4`,
+`ak820pro.6`):
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | A jump with no reply refreshed the continuity window; a replacement keyboard at the port didn't end the wait; the BUSY minute and the power's age at the write on `Instant` | No reply is no sighting: the window runs from the board's last answer or its own registry entry; another keyboard at the location ends the wait; the BUSY minute and the power reading's freshness at the write (under 10 s) on the sleep-counting clock |
+| 2 | A keymap retry could reopen a replacement keyboard with the same build | The returned keyboard's registry entry is read with it, and every reopened handle must still be that entry, or nothing more is written |
+| 3 | An exit reaped after the hold, its record failing, was lost to the next coordinator | The reaper tries its record for a minute; each attempt records its coordinator (PID and start time), and while that process lives, a later coordinator holds: the exit is its |
+| 4 | A jump whose reply ended `Absent` wasn't counted as sent | Sent means the write was attempted (`request_bootloader` knows); any end after it may be the jump |
+| 5 | A Try Again refused before it was taken came back; a Cancel's win reported as busy | Taken from the inbox when it's chosen (kept with the job through the lock lights' wait), never twice; a request's Cancel answers it whatever stopped the run first |
+| 6 | The busy answer lived in memory; `firmware resume` discarded it | `answer_waiting_busy`, published before recovery settles anything, from both entry points; `txn::interrupted` by classification alone (the owner's pre-claim Cancel excepted) |
+| 7 | An unlistable directory read as empty; the account's own marker ignored | Either counts as claimed: no unplug advice |
+| 8 | Sparkle's dismissed install-at-quit, and a CLI flash with the agent off, didn't hold the bundle | The dismissal at installing counts as pending; `bundleBusy` includes the account's own marker |
+
+Should-fixes: `unrelated` has its own hold words; a queued Try Again keeps
+its binding across a relaunch and says when the agent hasn't taken it; the
+CLI's retry advice by `owner_retry`'s own checks; `--test-reregister` exits
+1 on a failure; the forced checksum failure (`--test-flip-byte` by a switch
+file) and the restore's attribution (`restoring by process PID`) recorded
+in the gate; the backup set's ownership checked at the first erase too.
+

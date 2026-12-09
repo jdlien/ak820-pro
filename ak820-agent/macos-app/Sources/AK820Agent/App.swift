@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do { try agent.register(); out += "; registered" } catch { out += "; register failed: \(error)" }
             out += "; after: \(agent.status.rawValue)"
             FileHandle.standardError.write((out + "\n").data(using: .utf8)!)
-            exit(0)
+            exit(out.contains("failed") ? 1 : 0)
         }
         if Updates.shared.background {
             // The agent's weekly nudge: no window, a background check, and

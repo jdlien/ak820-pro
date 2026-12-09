@@ -44,6 +44,9 @@ pub enum Reaped {
     Running,
     /// Started by this process and ended: its exit code, or "signal".
     Exited(String),
+    /// Started by another process that still runs (or can't be told gone):
+    /// it reaps the exit, and holds it (F2's fifth verify, 3).
+    ElsewhereLive(i32),
 }
 
 /// What finishing needs beyond F1's [`Hardware`].
@@ -52,6 +55,9 @@ pub trait Finish: Hardware {
     fn writer_state(&self, pid: i32, start_sec: i64, start_usec: i64) -> Liveness;
     /// The attempt's flasher as this process reaped it.
     fn reaped(&self, attempt: &Path) -> Reaped;
+    /// The registry entry of the one keyboard at `location`, if exactly one:
+    /// the restore's handles must all be that one (F2's fifth verify, 2).
+    fn keyboard_id_at(&self, location: &str) -> Result<Option<u64>, String>;
     /// The keyboard back on QMK at `location`, opened, by `deadline`.
     fn await_keyboard(&self, location: &str, deadline: Instant) -> Result<Self::Opened, String>;
 }
@@ -205,6 +211,11 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str, device: Opti
     let held = match reaped {
         Reaped::Exited(code) => Some(code.clone()),
         Reaped::Running if seen.is_none() => return None,
+        Reaped::ElsewhereLive(pid) if seen.is_none() => {
+            return lost(format!(
+                "its exit is with the process that started it (PID {pid}), which still runs: try again there, or once it has ended"
+            ))
+        }
         _ => None,
     };
     for code in [seen, held].into_iter().flatten() {
@@ -332,8 +343,23 @@ fn known_exit(t: &mut Txn, hw: &impl Finish, k: u32) -> Result<Reaped, String> {
             }
             Ok(r)
         }
-        Reaped::Running => Ok(r),
-        Reaped::NotOurs => Ok(t.journal.exits.get(&k).map_or(Reaped::NotOurs, |c| Reaped::Exited(c.clone()))),
+        Reaped::Running | Reaped::ElsewhereLive(_) => Ok(r),
+        Reaped::NotOurs => {
+            if let Some(c) = t.journal.exits.get(&k) {
+                return Ok(Reaped::Exited(c.clone()));
+            }
+            // Started by another process: if it still runs, the exit is its.
+            let a = t.dir.join(format!("attempt-{k}"));
+            let who: Vec<i64> = read_regular(&a.join(evidence::COORDINATOR))
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            Ok(match who[..] {
+                [pid, s, u] if hw.writer_state(pid as i32, s, u) != Liveness::Dead => Reaped::ElsewhereLive(pid as i32),
+                _ => Reaped::NotOurs,
+            })
+        }
     }
 }
 
@@ -426,6 +452,7 @@ pub fn finish(
     }
     let image = t.dir.join("image.bin");
     let mut board = None;
+    let mut keyboard: Option<u64> = None;
     loop {
         match t.journal.phase.clone() {
             Phase::Flashing => {
@@ -454,10 +481,12 @@ pub fn finish(
                     }
                     Ended::Lost(why) => return hold(t, why),
                     Ended::Indeterminate(r) => {
-                        return hold(
-                            t,
-                            format!("{}; the flasher lost its connection after the erase began, so the keyboard may be erased and needs flashing again", r.summary()),
-                        );
+                        let why = if r.cause == "unrelated" {
+                            "the keyboard answered another command, so what this step did is unknown and it may be erased"
+                        } else {
+                            "the flasher lost its connection after the erase began, so the keyboard may be erased"
+                        };
+                        return hold(t, format!("{}; {why}: flash it again", r.summary()));
                     }
                     Ended::Untouched(r) | Ended::Retryable(r) => {
                         let retryable = matches!(classify_result(&r), Some(Kind::Retryable));
@@ -507,6 +536,11 @@ pub fn finish(
                     Ok(b) => board = Some(b),
                     Err(why) => return hold(t, why),
                 }
+                // Its registry entry: every later handle must be it.
+                match hw.keyboard_id_at(&location) {
+                    Ok(Some(id)) => keyboard = Some(id),
+                    other => return hold(t, format!("the returned keyboard's identity can't be read: {other:?}")),
+                }
                 if t.journal.phase == Phase::Flashed {
                     t.set(Phase::Restoring)?;
                 }
@@ -521,9 +555,17 @@ pub fn finish(
                 say("restoring the keymap, the profiles and the lighting");
                 let kept = t.dir.join("backup").display().to_string();
                 let want = t.journal.target_token.clone().unwrap_or_default();
+                t.journal.notes.push(format!("restoring by process PID {}", std::process::id()));
+                let id = keyboard.expect("read with the board");
                 let result = restore::restore_set(first, &set, &kept, |_| {
                     std::thread::sleep(timing.reopen_pause);
                     match hw.await_keyboard(&location, Instant::now() + timing.keyboard_return) {
+                        // Opened, then the registry: still the returned
+                        // keyboard's entry, so the handle is it.
+                        Ok(b) if hw.keyboard_id_at(&location).ok().flatten() != Some(id) => {
+                            drop(b);
+                            Reopen::Abort("another keyboard is at the keyboard's USB location: nothing more is written".into())
+                        }
                         Ok(b) => match read_token(&b) {
                             Ok(tok) if format!("0x{tok:08x}").eq_ignore_ascii_case(&want) => Reopen::Opened(b),
                             Ok(tok) => Reopen::Abort(format!("the keyboard changed during the restore: now build 0x{tok:08x}")),

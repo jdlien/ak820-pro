@@ -231,8 +231,12 @@ final class FirmwareUpdater: ObservableObject {
             if requestGone { try? FileManager.default.removeItem(at: refusedURL) }
         }
         let active = status["firmware_id"] == id && status["firmware_active"] == "true"
-        if let r = retrySent, phase != "refused", phase == r.phase, notes.count == r.notes, Date().timeIntervalSince(r.at) < 60 {
-            return
+        if let r = retrySent, phase != "refused", phase == r.phase, notes.count == r.notes {
+            if Date().timeIntervalSince(r.at) < 60 { return }
+            if FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).retry").path) {
+                progress = "AK820 Agent hasn't taken Try Again yet: is it switched on?"
+                return
+            }
         }
         retrySent = nil
         let ended = ["done", "failed", "held", "cancelled", "refused"].contains(phase)
@@ -354,10 +358,17 @@ final class FirmwareUpdater: ObservableObject {
         }
     }
 
-    /// The bundle is in use by an update: this account's (`busy`), or
-    /// another's. What replaces the bundle (Sparkle, the move) waits.
+    /// This account's own marker: its agent or its CLI between a claim and
+    /// the update's end (the CLI runs with the agent off).
+    static func ownMarker() -> Bool {
+        FileManager.default.fileExists(atPath: "/Users/Shared/ak820pro/firmware-\(getuid()).active")
+    }
+
+    /// The bundle is in use by an update: this account's (its agent's or its
+    /// CLI's), or another's. What replaces the bundle (Sparkle, the move)
+    /// waits (F2's fifth verify, 8).
     static func bundleBusy() -> Bool {
-        busy() || otherAccountUpdating()
+        busy() || ownMarker() || otherAccountUpdating()
     }
 
     /// A keyboard some update still claims: in flight, held (it may be
@@ -366,9 +377,14 @@ final class FirmwareUpdater: ObservableObject {
     /// app's or the CLI's. The unclaimed board's cold exit is never said for
     /// one of these (F2's verifies, 4 and 5).
     static func claimed() -> Bool {
-        if inFlightOnDisk() || otherAccountUpdating() { return true }
+        if inFlightOnDisk() || otherAccountUpdating() || ownMarker() { return true }
         let fm = FileManager.default
-        for id in (try? fm.contentsOfDirectory(atPath: stateDir.path)) ?? [] where !["requests", "staged", "writer-tests"].contains(id) {
+        // A listing that fails (other than absent) can't be told: claimed.
+        let ids: [String]
+        do { ids = try fm.contentsOfDirectory(atPath: stateDir.path) } catch let e as NSError where e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError {
+            return false
+        } catch { return true }
+        for id in ids where !["requests", "staged", "writer-tests"].contains(id) {
             let dir = stateDir.appendingPathComponent(id)
             if let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
                let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
@@ -378,8 +394,8 @@ final class FirmwareUpdater: ObservableObject {
                 default: continue
                 }
             }
-            // Unreadable, beside an attempt: it can't be told.
-            let entries = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            // Unreadable, or beside an attempt, or not listable: it can't be told.
+            guard let entries = try? fm.contentsOfDirectory(atPath: dir.path) else { return true }
             if entries.contains(where: { $0.hasPrefix("attempt-") }) { return true }
         }
         return false
@@ -434,9 +450,14 @@ final class FirmwareUpdater: ObservableObject {
             follow(id)
         } else if let id = Self.recoverable() {
             step = .waiting(id: id)
-            let queued = FileManager.default.fileExists(atPath: Self.stateDir.appendingPathComponent("requests/\(id).retry").path)
-            if queued {
-                // A Try Again the agent hasn't taken yet: followed.
+            let queuedURL = Self.stateDir.appendingPathComponent("requests/\(id).retry")
+            if let data = try? Data(contentsOf: queuedURL),
+               let seen = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let p = seen["phase"] as? String, let n = (seen["notes"] as? NSNumber)?.intValue {
+                // A Try Again the agent hasn't taken yet: followed, bound to
+                // the journal it was pressed for.
+                let at = (try? FileManager.default.attributesOfItem(atPath: queuedURL.path))?[.modificationDate] as? Date ?? Date()
+                retrySent = (p, n, at)
                 follow(id)
             } else {
                 poll(id)
