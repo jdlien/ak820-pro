@@ -31,6 +31,18 @@ struct AgentStatus: Equatable {
         return kill(pid, 0) == 0 || errno == EPERM
     }
 
+    /// The agent's process runs, by the PID it wrote, whatever its heartbeat:
+    /// a live agent whose status writes fail is still running an update
+    /// (F2's second verify, 9). The process must be the agent, so a PID
+    /// reused after it died isn't taken for it.
+    var alive: Bool {
+        guard let pid = self["pid"].flatMap({ Int32($0) }), pid > 0 else { return fresh }
+        guard kill(pid, 0) == 0 || errno == EPERM else { return false }
+        var buf = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return false }
+        return String(cString: buf).hasSuffix("/ak820-agent")
+    }
+
     /// The firmware build token, only if it was read from the board on USB now
     /// (after the board last appeared), not left from an earlier board.
     var currentBuildToken: String? {

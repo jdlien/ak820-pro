@@ -24,9 +24,11 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.2";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.3";
 
 pub const SONIX_VID: i64 = 0x0C45;
+/// How long update mode may take to appear after the keyboard leaves USB.
+pub const LEFT_GAP: Duration = Duration::from_secs(10);
 pub const BOOTLOADER_PID: i64 = 0x7140;
 const KEYBOARD_VID: i64 = crate::hid::VID as i64;
 const KEYBOARD_PID: i64 = crate::hid::PID as i64;
@@ -211,24 +213,48 @@ impl Hardware for MacHw<'_> {
         let Some(board) = self.board else { return Err("no keyboard handle to ask for update mode".into()) };
         let busy_until = (Instant::now() + Duration::from_secs(60)).min(deadline);
         let mut prompted = false;
+        let mut asked = false;
+        let mut sent = false;
         let (mut power, mut read_at);
         // A jump needs room after it to be seen: one sent at the deadline
         // would leave an intact keyboard in update mode, timed out.
         let room = Duration::from_secs(30);
-        loop {
+        let stop_now = || -> Option<String> {
             if self.cancelled() {
-                return Err("cancelled".into());
+                Some("cancelled".into())
+            } else if Instant::now() + room >= deadline {
+                Some("no time left to ask for update mode".into())
+            } else {
+                None
             }
-            if Instant::now() + room >= deadline {
-                return Err("no time left to ask for update mode".into());
+        };
+        loop {
+            if let Some(why) = stop_now() {
+                return Err(why);
+            }
+            if asked && Instant::now() >= busy_until {
+                // Busy to the end of its minute: the owner's turn, no more jumps.
+                self.manual_prompt();
+                prompted = true;
+                power = self.power();
+                read_at = Instant::now();
+                break;
             }
             // The power, read and admitted immediately before every jump:
             // nothing leaves QMK on a reserve or an unknown supply.
             power = self.power();
             read_at = Instant::now();
             power.admitted()?;
+            // Checked again after the exchange: a Cancel, or the deadline,
+            // that came while the power was read sends nothing (F2's second
+            // verify, 8).
+            if let Some(why) = stop_now() {
+                return Err(why);
+            }
+            asked = true;
             match pipeline::request_bootloader(board) {
                 Jump::Jumped => {
+                    sent = true;
                     (self.say)("asked the keyboard to enter update mode");
                     break;
                 }
@@ -245,6 +271,10 @@ impl Hardware for MacHw<'_> {
             }
         }
         let jumped_at = Instant::now();
+        // When the keyboard was last listed at its location: update mode must
+        // follow its leaving within LEFT_GAP, or the device that appears
+        // isn't known to be this keyboard (F2's second verify, 1).
+        let mut keyboard_seen = Instant::now();
         while Instant::now() < deadline {
             // One snapshot: the count and the ID from the same look.
             let snap = UsbSnapshot::now()?;
@@ -261,7 +291,18 @@ impl Hardware for MacHw<'_> {
                     id: snap.alone_at(location),
                 });
             }
-            if self.cancelled() {
+            if keyboards.iter().any(|k| k == location) {
+                keyboard_seen = Instant::now();
+            } else if keyboard_seen.elapsed() > LEFT_GAP {
+                return Err(format!(
+                    "the keyboard left USB and update mode didn't follow within {} s: nothing was written; start the update again",
+                    LEFT_GAP.as_secs()
+                ));
+            }
+            // A Cancel after a jump was sent waits for update mode a little
+            // (it's on its way), so its device is recorded and the keyboard
+            // sent back; otherwise it ends the wait at once.
+            if self.cancelled() && (!sent || jumped_at.elapsed() > Duration::from_secs(15)) {
                 return Err("cancelled".into());
             }
             // A jump that didn't happen: the owner's turn.
@@ -285,48 +326,68 @@ impl Hardware for MacHw<'_> {
     }
 
     fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
-        let log = File::create(attempt.join(evidence::LOG)).map_err(|e| format!("{}: {e}", attempt.display()))?;
-        let err = log.try_clone().map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(&self.flasher);
-        cmd.arg("--vidpid")
-            .arg("0c45/7140")
-            .arg("--location")
-            .arg(location)
-            .arg("--file")
-            .arg(image)
-            .arg("--length")
-            .arg(length.to_string())
-            .arg("--sha256")
-            .arg(sha256)
-            .arg("--evidence")
-            .arg(attempt)
-            .arg("--registry-id")
-            .arg(bootloader_id.to_string())
-            .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(err);
-        // Its own session: launchd signals the agent's process group when it
-        // tears the job down, and the flash must outlive that
-        // (history/firmware-s1-launchd-20261208/).
-        unsafe {
-            cmd.pre_exec(|| if setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
-        }
-        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", self.flasher.display()))?;
-        (self.say)(&format!("the flasher started (PID {})", child.id()));
-        // Reaped here, so a finished flasher's PID is gone, not a zombie; its
-        // exit status recorded beside its evidence, which must agree with it.
-        let exit_file = attempt.join(evidence::EXIT);
-        std::thread::spawn(move || {
-            if let Ok(status) = child.wait() {
-                let code = status.code().map_or_else(|| "signal".to_string(), |c| c.to_string());
-                let tmp = exit_file.with_extension("tmp");
-                if std::fs::write(&tmp, format!("{code}\n")).is_ok() {
-                    let _ = std::fs::rename(&tmp, &exit_file);
-                }
-            }
-        });
+        let args: Vec<std::ffi::OsString> = vec![
+            "--vidpid".into(),
+            "0c45/7140".into(),
+            "--location".into(),
+            location.into(),
+            "--file".into(),
+            image.into(),
+            "--length".into(),
+            length.to_string().into(),
+            "--sha256".into(),
+            sha256.into(),
+            "--evidence".into(),
+            attempt.into(),
+            "--registry-id".into(),
+            bootloader_id.to_string().into(),
+        ];
+        let pid = spawn_writer(&self.flasher, &args, attempt)?;
+        (self.say)(&format!("the flasher started (PID {pid})"));
         Ok(())
     }
+}
+
+/// Start our fork as a writer the agent's job can't take down: its own
+/// session (launchd signals the job's process group when it tears it down,
+/// and the writer must outlive that; history/firmware-s1-launchd-20261208/),
+/// its log beside its evidence in `dir`, reaped by a thread here so a
+/// finished writer's PID is gone rather than a zombie, and its exit status
+/// recorded durably beside its evidence (`exit-status`), which its result
+/// must agree with.
+pub fn spawn_writer(flasher: &Path, args: &[std::ffi::OsString], dir: &Path) -> Result<u32, String> {
+    let log = File::create(dir.join(evidence::LOG)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let err = log.try_clone().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(flasher);
+    cmd.args(args).stdin(Stdio::null()).stdout(log).stderr(err);
+    unsafe {
+        cmd.pre_exec(|| if setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", flasher.display()))?;
+    let pid = child.id();
+    let exit_file = dir.join(evidence::EXIT);
+    std::thread::spawn(move || {
+        if let Ok(status) = child.wait() {
+            let code = status.code().map_or_else(|| "signal".to_string(), |c| c.to_string());
+            let tmp = exit_file.with_extension("tmp");
+            let written = std::fs::write(&tmp, format!("{code}\n"))
+                .and_then(|_| File::open(&tmp).and_then(|f| f.sync_all()))
+                .and_then(|_| std::fs::rename(&tmp, &exit_file));
+            if written.is_ok() {
+                if let Some(d) = exit_file.parent() {
+                    let _ = crate::firmware::txn::sync_dir(d);
+                }
+            }
+        }
+    });
+    Ok(pid)
+}
+
+/// The harmless writer of the installed-app teardown test (S1 part two): our
+/// fork's `--test-writer`, started exactly as a flash is, opening nothing.
+pub fn start_test_writer(flasher: &Path, dir: &Path, secs: u32) -> Result<u32, String> {
+    let args: Vec<std::ffi::OsString> = vec!["--test-writer".into(), secs.to_string().into(), "--evidence".into(), dir.into()];
+    spawn_writer(flasher, &args, dir)
 }
 
 impl Finish for MacHw<'_> {

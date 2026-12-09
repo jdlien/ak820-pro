@@ -94,8 +94,29 @@ fn inbox_files(dir: &Path, suffix: &str) -> Vec<(String, PathBuf)> {
     found.into_iter().map(|(_, id, p)| (id, p)).collect()
 }
 
+/// The oldest request not yet answered. One whose answer was published (a
+/// crash between the answer and the request's removal) is answered: it's
+/// removed now, never run (F2's second verify, 7).
 fn next_request(dir: &Path) -> Option<PathBuf> {
-    inbox_files(dir, ".json").into_iter().next().map(|(_, p)| p)
+    for (id, p) in inbox_files(dir, ".json") {
+        if dir.join(format!("{id}.refused")).exists() {
+            let _ = std::fs::remove_file(&p);
+            continue;
+        }
+        return Some(p);
+    }
+    None
+}
+
+/// Every new request but `running`'s, answered busy: arrived while an update
+/// ran (F1's guarantee). One with a record waits for its replay.
+fn busy_sweep(running: &str, log: &Log) {
+    for (id, _) in inbox_files(&inbox(), ".json") {
+        if id != running && !root().join(&id).exists() && !inbox().join(format!("{id}.refused")).exists() {
+            log.line(&format!("firmware: {id}: busy, another update is running"));
+            refuse_request(&inbox(), &id, "busy: another keyboard update is running");
+        }
+    }
 }
 
 /// A request answered without a transaction of its own: `<id>.refused`,
@@ -115,47 +136,51 @@ pub fn refuse_request(dir: &Path, id: &str, why: &str) -> bool {
 }
 
 /// Whether `dir`'s keyboard may be sent back from update mode, proved from
-/// its record: an update that has ended, every attempt (if any) refused or
-/// failed with nothing erased or programmed, its update-mode instance seen,
-/// and that same instance alone at its location now (F2's first verify, 6).
-fn may_send_back(dir: &Path, j: &txn::Journal) -> Option<u64> {
-    if !j.phase.finished() || j.phase == txn::Phase::Done {
-        return None;
+/// its record as recovery judges it: an ended update (cancelled or failed,
+/// never blocked), every attempt untouched, its update-mode instance
+/// identified, and that same instance alone at its location now (F2's
+/// verifies, 6 and 4).
+fn may_send_back(dir: &Path) -> Result<u64, String> {
+    let j = txn::ended_untouched(dir)?;
+    let id = j.bootloader_id.ok_or("its update-mode device wasn't identified")?;
+    match fw_hw::bootloader_alone_at(&j.request.location)? {
+        Some(now) if now == id => Ok(id),
+        _ => Err("that update-mode device isn't alone at its location now".into()),
     }
-    let untouched = (1..=j.attempts).all(|k| {
-        matches!(evidence::result(&dir.join(format!("attempt-{k}"))), Ok(Some(r)) if !r.erase_started && !r.programmed)
-    });
-    let id = j.bootloader_id?;
-    (untouched && fw_hw::bootloader_alone_at(&j.request.location).ok().flatten() == Some(id)).then_some(id)
 }
 
-/// After a run, or at recovery: a keyboard an update left in update mode is
-/// sent back to its firmware (`--reboot-only`) when its record proves it
-/// unerased and the same device is alone there; otherwise the cold exit is
-/// said. The account's marker goes once its update has ended.
+/// After a run, or at recovery: a keyboard an ended update left in update
+/// mode is sent back to its firmware (`--reboot-only`) when its record proves
+/// it unerased and the same device is alone there; otherwise the cold exit
+/// is said. A transaction recovery blocks is the owner's, and left as it is.
+/// The account's marker goes once its update has ended as recovery judges it.
 pub fn settle(dir: &Path, flasher: &Path, say: &dyn Fn(&str)) {
+    let ended = matches!(txn::classify(dir), Ok(txn::State::Finished(_)));
+    if !ended {
+        return;
+    }
     let Ok(mut j) = txn::read_journal(dir) else { return };
-    if j.left_in_update_mode && j.phase.finished() {
-        let note = match may_send_back(dir, &j) {
-            Some(id) => match fw_hw::reboot_only(flasher, &j.request.location, id, dir) {
+    if j.left_in_update_mode {
+        let note = match may_send_back(dir) {
+            Ok(id) => match fw_hw::reboot_only(flasher, &j.request.location, id, dir) {
                 Ok(()) => "the keyboard was sent back to its firmware; nothing was erased".to_string(),
                 Err(e) => format!("the keyboard couldn't be sent back ({e}): move its slider to the cable and unplug it for 10 s"),
             },
-            None => "if the keyboard still looks off, it's in update mode: move its slider to the cable and unplug it for 10 s".to_string(),
+            Err(why) => format!("not sent back ({why}): if the keyboard still looks off, it's in update mode: move its slider to the cable and unplug it for 10 s"),
         };
         say(&note);
         j.notes.push(note);
         j.left_in_update_mode = false;
         let _ = txn::write_journal(dir, &j);
     }
-    if j.phase.finished() {
-        let _ = radio_lock::clear_update(dir);
-    }
+    let _ = radio_lock::clear_update(dir);
 }
 
 /// Every transaction's cleanup that a crash may have cut short: each ended
 /// one still marked as leaving its keyboard in update mode, and this
-/// account's marker when the update it names has ended or is gone.
+/// account's marker when the update it names has ended as recovery judges
+/// it, or is gone. An unreadable or contradicted one keeps its marker (F2's
+/// second verify, 6).
 pub fn settle_all(root: &Path, flasher: &Path, say: &dyn Fn(&str)) {
     if let Ok(entries) = std::fs::read_dir(root) {
         for e in entries.flatten() {
@@ -167,12 +192,69 @@ pub fn settle_all(root: &Path, flasher: &Path, say: &dyn Fn(&str)) {
         }
     }
     if let Ok(Some(marked)) = radio_lock::marked_update() {
-        match txn::read_journal(&marked) {
-            Ok(j) if !j.phase.finished() => {}
-            _ => {
-                let _ = radio_lock::clear_update(&marked);
-            }
+        let gone = matches!(std::fs::symlink_metadata(&marked), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if gone || matches!(txn::classify(&marked), Ok(txn::State::Finished(_))) {
+            let _ = radio_lock::clear_update(&marked);
         }
+    }
+}
+
+/// The installed-app teardown test (S1 part two): `requests/<id>.writer-test`
+/// starts our fork's harmless `--test-writer` exactly as a flash's writer is
+/// started, into `writer-tests/<id>/`; honoured only while the developer's
+/// `allow-writer-test` file is there. It isn't an update: nothing is marked
+/// busy, so the app's switch and a restart still work, which is the test.
+/// Each test's evidence is reconciled once its result is there.
+fn writer_tests(log: &Log) {
+    let base = root().join("writer-tests");
+    for (id, p) in inbox_files(&inbox(), ".writer-test") {
+        let _ = std::fs::remove_file(&p);
+        if !root().join("allow-writer-test").is_file() {
+            log.line(&format!("firmware: writer test {id}: refused (no allow-writer-test)"));
+            continue;
+        }
+        let dir = base.join(&id);
+        if let Err(e) = std::fs::create_dir_all(&base).and_then(|_| std::fs::create_dir(&dir)) {
+            log.line(&format!("firmware: writer test {id}: {e}"));
+            continue;
+        }
+        let flasher = match std::env::current_exe() {
+            Ok(exe) => exe.with_file_name("sonixflasher"),
+            Err(e) => {
+                log.line(&format!("firmware: writer test {id}: {e}"));
+                continue;
+            }
+        };
+        match fw_hw::start_test_writer(&flasher, &dir, 60) {
+            Ok(pid) => log.line(&format!("firmware: writer test {id}: started PID {pid} (60 s, opening nothing)")),
+            Err(e) => log.line(&format!("firmware: writer test {id}: {e}")),
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&base) else { return };
+    for e in entries.flatten() {
+        let dir = e.path();
+        let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
+        if dir.join("reconciled").exists() {
+            continue;
+        }
+        let (Ok(Some(w)), Ok(Some(r))) = (evidence::writer(&dir), evidence::result(&dir)) else { continue };
+        let same = w.pid == r.pid && (w.start_sec, w.start_usec) == (r.start_sec, r.start_usec) && w.mode == "test" && r.mode == "test";
+        let reaped = match txn::read_regular(&dir.join(evidence::EXIT)) {
+            Ok(code) => format!("reaped by the agent that started it (exit {})", code.trim()),
+            Err(_) => "not reaped by this agent: it outlived the agent that started it".into(),
+        };
+        let line = format!(
+            "writer test {id}: writer.json PID {} started {}.{:06}; result exit {} at {} ({}), {}; {reaped}",
+            w.pid,
+            w.start_sec,
+            w.start_usec,
+            r.exit,
+            r.stage,
+            if same { "the same process" } else { "NOT the same process" },
+            if r.exit == 0 && r.stage == "done" { "complete" } else { "incomplete" },
+        );
+        log.line(&format!("firmware: {line}"));
+        let _ = std::fs::write(dir.join("reconciled"), format!("{line}\n"));
     }
 }
 
@@ -189,16 +271,12 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
         st.firmware = shared.status.clone();
         drop(shared);
         if !worker.handle.is_finished() {
-            // Another new request while one runs is answered busy (F1's
-            // guarantee); one with a record waits for its replay.
-            for (id, _) in inbox_files(&inbox(), ".json") {
-                if id != worker.id && !root().join(&id).exists() {
-                    log.line(&format!("firmware: {id}: busy, another update is running"));
-                    refuse_request(&inbox(), &id, "busy: another keyboard update is running");
-                }
-            }
+            busy_sweep(&worker.id, log);
             return FirmwareTick::Busy;
         }
+        // Once more at its end: a request that came in its last moments
+        // arrived while it ran (F2's second verify, 7).
+        busy_sweep(&worker.id, log);
         let worker = w.take().expect("present");
         let _ = worker.handle.join();
         let mut shared = worker.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -225,6 +303,8 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
             return FirmwareTick::Idle;
         }
         *next = Some(Instant::now() + Duration::from_secs(1));
+        drop(next);
+        writer_tests(log);
     }
     let recover = !RECOVERED.load(Ordering::SeqCst) && {
         let needed = txn::needs_recovery(&root())
@@ -369,6 +449,8 @@ fn run(
     }
     for mut t in recovery.open {
         let tid = t.journal.request.id.clone();
+        // Another account sees it before its board I/O resumes.
+        radio_lock::mark_update(&t.dir)?;
         note(format!("{tid}: resuming at {}", txn::phase_name(&t.journal.phase)));
         let say = |m: &str| {
             note(format!("{tid}: {m}"));
@@ -385,8 +467,11 @@ fn run(
     if let Some(rid) = retry {
         // The owner's Try Again: checked as recovery judges it, then finished
         // from the evidence, never reflashed.
+        // Checked, then marked for every account, then reopened (F2's
+        // second verify, 6).
         let mut t = txn::owner_retry(&root, rid, &lock)?;
         radio_lock::mark_update(&t.dir)?;
+        t.retry_by_owner()?;
         let say = |m: &str| {
             note(format!("{rid}: {m}"));
             set_status(rid, "retrying", m);
@@ -402,6 +487,12 @@ fn run(
     let app: AppRequest = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if app.request.id != id {
         return Err(format!("{}: names the ID {}", path.display(), app.request.id));
+    }
+    // Cancelled before the agent claimed it (`ak820 firmware cancel` made its
+    // directory with the Cancel in it): answered, nothing opened.
+    let dir = root.join(id);
+    if txn::decision(&dir) == Ok(Some(txn::Decision::Cancel)) && txn::read_journal(&dir).is_err() {
+        return Err("cancelled before it started: nothing was opened".into());
     }
     // A request that has run is answered from its record, before anything
     // is opened (F2's review, 10).
@@ -426,7 +517,9 @@ fn run(
         flasher: flasher.clone(),
         txn_dir: Some(root.join(id)),
         say: &say,
-        prompt: fw_hw::update_mode_prompt(source.and_then(feed::bundled_tag).as_deref()),
+        prompt: fw_hw::update_mode_prompt(
+            source.and_then(|tok| feed::tag_of(tok, app.feed.as_bytes(), app.feed_sig.trim(), &feed::UPDATE_KEY)).as_deref(),
+        ),
         left: std::cell::Cell::new(false),
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
@@ -444,9 +537,9 @@ fn run(
     say(&format!("updating to {} ({})", app.request.tag, app.request.flavor));
     let outcome = pipeline::run_locked(&dev, &hw, app.request, &inp, &lock);
     let result = match outcome {
-        Ok(pipeline::Outcome::HandedOff { length, sha256, .. }) => {
+        Ok(pipeline::Outcome::HandedOff { authorized, .. }) => {
             let mut t = txn::Txn { journal: txn::read_journal(&dir)?, dir: dir.clone() };
-            finish::finish(&mut t, &hw, &feed::UPDATE_KEY, Some((length, &sha256)), false, &finish::Timing::default(), &mut |m| say(m))
+            finish::finish(&mut t, &hw, &feed::UPDATE_KEY, Some(&authorized), false, &finish::Timing::default(), &mut |m| say(m))
                 .map(|p| format!("{id}: {}", txn::phase_name(&p)))
         }
         Ok(o @ (pipeline::Outcome::Blocked(_) | pipeline::Outcome::Busy | pipeline::Outcome::InProgress)) => Err(format!("{o:?}")),
@@ -499,6 +592,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("app-2.refused")).unwrap(), "busy\n");
         assert_eq!(next_request(&d), Some(d.join("app-3.json")), "neither a .refused nor a .retry is a request");
         assert_eq!(inbox_files(&d, ".retry").into_iter().map(|(i, _)| i).collect::<Vec<_>>(), vec!["app-9"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_request_whose_answer_was_published_is_never_run() {
+        let d = crate::firmware::txn::tests::scratch("inbox-answered");
+        std::fs::create_dir_all(&d).unwrap();
+        // A crash between the answer and the request's removal.
+        std::fs::write(d.join("app-1.json"), "{}").unwrap();
+        std::fs::write(d.join("app-1.refused"), "busy\n").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(d.join("app-2.json"), "{}").unwrap();
+        assert_eq!(next_request(&d), Some(d.join("app-2.json")));
+        assert!(!d.join("app-1.json").exists(), "answered: removed, not run");
+        assert!(d.join("app-1.refused").exists(), "its answer kept for the app");
         let _ = std::fs::remove_dir_all(&d);
     }
 

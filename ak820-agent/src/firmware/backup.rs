@@ -364,6 +364,32 @@ pub fn read(dir: &Path) -> Result<BackupSet, String> {
     Ok(BackupSet { set, keymap, lighting, profiles })
 }
 
+/// Whether the set published in `dir` restores onto a build of `layers`
+/// layers, read back from disk and checked as the restore checks it before
+/// it writes: its own regular files, the keymap's shape, the profiles'
+/// records. Called at the erase's boundary, the first flash and a retry
+/// (F2's second verify, 5).
+pub fn restorable(dir: &Path, layers: u8) -> Result<BackupSet, String> {
+    let real = |p: &Path, want_dir: bool| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| if want_dir { m.file_type().is_dir() } else { m.file_type().is_file() })
+    };
+    if !real(dir, true) {
+        return Err(format!("{}: the backup set isn't a real directory", dir.display()));
+    }
+    for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if !real(&p, false) {
+            return Err(format!("{} isn't a regular file", p.display()));
+        }
+    }
+    let set = read(dir)?;
+    super::keymap::shape(&set.keymap, layers).map_err(|e| format!("the backup set's keymap: {e}"))?;
+    if let Some(p) = &set.profiles {
+        super::profiles::fits(&p.block).map_err(|e| format!("the backup set's profiles: {e}"))?;
+    }
+    Ok(set)
+}
+
 /// The Python tools' three files (`ak820keymap.py dump`, `ak820lighting.py
 /// dump`, `ak820profiles.py dump`; the last absent for a firmware before
 /// profiles) published as a set, its provenance said: the board and its
@@ -479,21 +505,19 @@ mod tests {
         let before = fs::read(sibling.join("set.json")).unwrap();
         publish(&d, &sample()).unwrap();
         assert_eq!(fs::read(sibling.join("set.json")).unwrap(), before);
-        // A failed publish leaves nothing of its own behind.
+        // A failed publish leaves nothing of its own behind (counted by its
+        // own name: other tests stage in the same temporary directory).
         let parent = d.parent().unwrap();
+        let e = scratch("failed");
+        let own = format!(".{}.staging-", e.file_name().unwrap().to_string_lossy());
         let leftovers = || {
-            fs::read_dir(parent)
-                .unwrap()
-                .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".staging-"))
-                .count()
+            fs::read_dir(parent).unwrap().filter(|x| x.as_ref().unwrap().file_name().to_string_lossy().starts_with(&own)).count()
         };
-        let n = leftovers();
         let mut bad = sample();
         bad.profiles.as_mut().unwrap().live[26] ^= 1; // its own crc wrong: the read-back refuses
-        let e = scratch("failed");
         assert!(publish(&e, &bad).is_err());
         assert!(!e.exists());
-        assert_eq!(leftovers(), n);
+        assert_eq!(leftovers(), 0);
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&sibling);
     }

@@ -213,17 +213,23 @@ final class FirmwareUpdater: ObservableObject {
             }
         }
         if let i = Self.steps.firstIndex(where: { $0.phases.contains(phase) }) { reached = max(reached, i) }
-        // Refused before the agent claimed it: its answer beside the request.
-        let refusedURL = Self.stateDir.appendingPathComponent("requests/\(id).refused")
+        // Answered without a transaction (refused, busy, or cancelled before
+        // its claim): the answer beside the request. Removed only once the
+        // request is gone, so the agent never runs an answered one.
+        let inbox = Self.stateDir.appendingPathComponent("requests")
+        let requestGone = !FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).json").path)
+        let refusedURL = inbox.appendingPathComponent("\(id).refused")
         if let why = try? String(contentsOf: refusedURL, encoding: .utf8) {
-            phase = "refused"
-            progress = why.trimmingCharacters(in: .whitespacesAndNewlines)
-            try? FileManager.default.removeItem(at: refusedURL)
+            let text = why.trimmingCharacters(in: .whitespacesAndNewlines)
+            phase = text.hasPrefix("cancelled") ? "cancelled" : "refused"
+            progress = text
+            if requestGone { try? FileManager.default.removeItem(at: refusedURL) }
         }
         let active = status["firmware_id"] == id && status["firmware_active"] == "true"
         let ended = ["done", "failed", "held", "cancelled", "refused"].contains(phase)
-        // The request file stays until the agent's run ends.
-        let pending = FileManager.default.fileExists(atPath: Self.stateDir.appendingPathComponent("requests/\(id).json").path)
+        // The request (or the owner's retry) stays until the agent answers it.
+        let retrying = FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).retry").path)
+        let pending = !requestGone || retrying
         if ended && !active && !pending {
             timer?.invalidate()
             step = .finished(id: id, ok: phase == "done")
@@ -232,14 +238,33 @@ final class FirmwareUpdater: ObservableObject {
 
     /// Cancel, while the erase isn't decided: the bundled `ak820 firmware
     /// cancel`, through the same exclusive decision the agent uses.
+    /// Before the claim too: the command makes the update's directory with
+    /// the Cancel in it, and the agent answers it cancelled. A Cancel that
+    /// didn't take is said, never ignored (F2's second verify, 7).
     func cancel() {
         guard case .waiting(let id) = step else { return }
         cancelling = true
         let p = Process()
+        let err = Pipe()
         p.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ak820")
         p.arguments = ["firmware", "cancel", id]
-        p.terminationHandler = { _ in Task { @MainActor in FirmwareUpdater.shared.cancelling = false } }
-        try? p.run()
+        p.standardError = err
+        p.standardOutput = FileHandle.nullDevice
+        p.terminationHandler = { proc in
+            let text = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let ok = proc.terminationStatus == 0
+            Task { @MainActor in
+                let fw = FirmwareUpdater.shared
+                fw.cancelling = false
+                if !ok {
+                    fw.progress = "Couldn't cancel: " + text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        do { try p.run() } catch {
+            cancelling = false
+            progress = "Couldn't cancel: \(error.localizedDescription)"
+        }
     }
 
     var canCancel: Bool {
@@ -253,27 +278,76 @@ final class FirmwareUpdater: ObservableObject {
         status.fresh && status["firmware_active"] == "true"
     }
 
-    /// An update not ended, by its journal on disk: claimed and not yet done,
-    /// failed, cancelled or held. The agent settles it; the app leaves it be.
-    static func unfinishedOnDisk() -> Bool {
+    /// The phases an update runs through, from its claim to its restore.
+    static let running: Set<String> = [
+        "claimed", "verified", "backed-up", "awaiting-bootloader", "authorized", "flashing", "flashed", "restoring",
+    ]
+
+    /// An update in flight by what's on disk: a journal in a running phase,
+    /// or a flasher of any update still running (one that outlived a hold).
+    /// Ended ones (done, cancelled, failed, held) don't count: they'd keep
+    /// the app's hands off forever.
+    static func inFlightOnDisk() -> Bool {
         let fm = FileManager.default
         guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return false }
-        for id in ids where id != "requests" && id != "staged" {
-            let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
-            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
-            if case .word(let w) = j.phase, !["done", "cancelled"].contains(w) { return true }
+        for id in ids where !["requests", "staged", "writer-tests"].contains(id) {
+            let dir = stateDir.appendingPathComponent(id)
+            if let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
+               let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data),
+               case .word(let w) = j.phase, running.contains(w) {
+                return true
+            }
+            let attempts = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix("attempt-") }
+            for a in attempts where flasherRuns(in: dir.appendingPathComponent(a)) { return true }
         }
         return false
     }
 
+    /// An attempt's flasher still running: its writer.json's PID is a live
+    /// `sonixflasher` and its result isn't written.
+    static func flasherRuns(in attempt: URL) -> Bool {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: attempt.appendingPathComponent("writer-result.json").path),
+              let data = try? Data(contentsOf: attempt.appendingPathComponent("writer.json")),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pid = (obj["pid"] as? NSNumber)?.int32Value, pid > 0 else { return false }
+        guard kill(pid, 0) == 0 || errno == EPERM else { return false }
+        var buf = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return false }
+        return String(cString: buf).hasSuffix("/sonixflasher")
+    }
+
     /// The one test for every operation that could interrupt an update: the
-    /// switch, a restart, a repair, an installation and quitting. It needs a
-    /// live agent: one that's gone isn't interrupted (the flasher outlives
-    /// it, and its restart resumes from the evidence), and the app must stay
-    /// able to quit and to repair it.
+    /// switch, a restart, a repair, a move, an installation and quitting. It
+    /// needs the agent's process alive (by its PID, not its heartbeat): one
+    /// that's gone isn't interrupted (the flasher outlives it, and its
+    /// restart resumes from the evidence), and the app must stay able to
+    /// quit and to repair it.
     static func busy() -> Bool {
         let status = AgentStatus.read()
-        return status.fresh && (status["firmware_active"] == "true" || unfinishedOnDisk())
+        return status.alive && (status["firmware_active"] == "true" || inFlightOnDisk())
+    }
+
+    /// The newest update of the app's that ended held, or failed in its
+    /// restore: the owner can finish it (Try Again, Restore Again).
+    static func recoverable() -> String? {
+        let fm = FileManager.default
+        guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return nil }
+        var best: (Date, String)?
+        for id in ids where id.hasPrefix("app-") {
+            let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
+            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
+            let open: Bool
+            switch j.phase {
+            case .held: open = true
+            case .failed(let at, _): open = at == "restoring"
+            default: open = false
+            }
+            guard open else { continue }
+            let m = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date ?? .distantPast
+            if best == nil || m > best!.0 { best = (m, id) }
+        }
+        return best?.1
     }
 
     /// A keyboard in update mode on USB (and none on its firmware), read
@@ -293,11 +367,19 @@ final class FirmwareUpdater: ObservableObject {
         return count(0x7140) > 0 && count(0x8009) == 0
     }
 
-    /// Reattach to an update the agent runs (the window reopened).
+    /// Reattach (the window reopened, or the app relaunched): to an update
+    /// the agent runs, else to one that ended held or in a failed restore,
+    /// so Try Again and Restore Again stay reachable.
     func reattach(_ status: AgentStatus) {
-        guard case .idle = step, Self.active(status), let id = status["firmware_id"], id.hasPrefix("app-") else { return }
-        step = .waiting(id: id)
-        follow(id)
+        guard case .idle = step else { return }
+        if Self.active(status), let id = status["firmware_id"], id.hasPrefix("app-") {
+            step = .waiting(id: id)
+            follow(id)
+        } else if let id = Self.recoverable() {
+            step = .waiting(id: id)
+            poll(id)
+            if case .waiting = step { step = .finished(id: id, ok: false) }
+        }
     }
 
     /// Try Again (a hold) or Restore Again (a failed restore): the agent

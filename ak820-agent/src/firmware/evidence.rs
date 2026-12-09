@@ -31,6 +31,10 @@ pub struct Writer {
     pub length: u64,
     #[serde(default)]
     pub location: String,
+    /// The update-mode device's registry entry ID it was given, checked
+    /// before and after its open (0: none, an older fork).
+    #[serde(default)]
+    pub registry_id: u64,
 }
 
 /// How it ended.
@@ -109,7 +113,7 @@ pub mod tests {
 
     pub fn writer_json(pid: i32, sha: &str, length: u64) -> String {
         format!(
-            "{{\n  \"tool\": \"sonixflasher 2.0.8-ak820pro.1\",\n  \"mode\": \"flash\",\n  \"pid\": {pid},\n  \"start_sec\": 1796784142,\n  \"start_usec\": 108886,\n  \"sha256\": \"{sha}\",\n  \"length\": {length},\n  \"location\": \"0x01120000\",\n  \"file\": \"/x/image.bin\"\n}}\n"
+            "{{\n  \"tool\": \"sonixflasher 2.0.8-ak820pro.1\",\n  \"mode\": \"flash\",\n  \"pid\": {pid},\n  \"start_sec\": 1796784142,\n  \"start_usec\": 108886,\n  \"sha256\": \"{sha}\",\n  \"length\": {length},\n  \"location\": \"0x01120000\",\n  \"registry_id\": 7,\n  \"file\": \"/x/image.bin\"\n}}\n"
         )
     }
 

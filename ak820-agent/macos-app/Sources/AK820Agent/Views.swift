@@ -140,6 +140,8 @@ struct MainView: View {
                         Text(model.firmwareText)
                         if model.firmwareBusy {
                             Button("Updating…") { showFirmware = true }.controlSize(.small)
+                        } else if FirmwareUpdater.recoverable() != nil {
+                            Button("Finish…") { showFirmware = true }.controlSize(.small)
                         } else if let offer = FirmwareUpdater.shared.offer(for: model.status.currentBuildToken) {
                             Button(offer.unknown ? "Update…" : "Update to \(offer.tag)…") { showFirmware = true }.controlSize(.small)
                         }

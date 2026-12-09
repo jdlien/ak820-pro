@@ -234,7 +234,12 @@ pub fn dump(wire: &impl Wire) -> Result<Keymap, KeymapError> {
 
 /// Write a backup back, and read it back. Its shape is checked against this
 /// board before anything is written.
-pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
+/// The keymap's own shape, as the restore checks it before it writes: the
+/// buffer's length for its layers, this board's matrix, and the encoders one
+/// row a layer when there are any. `layers`: the board's (or the target
+/// build's) layer count. Checked again before every erase (F2's second
+/// verify, 5).
+pub fn shape(km: &Keymap, layers: u8) -> Result<(), KeymapError> {
     if km.keymap.len() != keymap_len(km.layers, km.rows, km.cols) {
         return Err(KeymapError::Shape(format!(
             "the backup's keymap is {} bytes, expected {}",
@@ -248,10 +253,19 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
             km.rows, km.cols
         )));
     }
-    let layers = layer_count(wire)?;
     if layers != km.layers {
         return Err(KeymapError::Shape(format!("the board has {layers} layers, the backup {}", km.layers)));
     }
+    let rows_ok = km.encoders.len() == usize::from(layers) && km.encoders.iter().all(|r| r.len() == usize::from(ENCODERS));
+    if !km.encoders.is_empty() && !rows_ok {
+        return Err(KeymapError::Shape(format!("the backup's encoders are {} rows, expected {layers}", km.encoders.len())));
+    }
+    Ok(())
+}
+
+pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
+    let layers = layer_count(wire)?;
+    shape(km, layers)?;
     // The macros, checked before anything is written.
     let mut used: &[u8] = km.macros.as_deref().map(macros_used).unwrap_or(&[]);
     let size = if used.is_empty() { 0 } else { macro_size(wire)? };

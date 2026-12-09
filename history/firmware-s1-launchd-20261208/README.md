@@ -47,10 +47,30 @@ spike (`SPIKE_DIR` was a scratch directory).
 
 The real job runs the agent from the app bundle (`BundleProgram`,
 `AssociatedBundleIdentifiers`, `ProcessType` Standard), registered by
-SMAppService. Part two tears that agent down while its writer demonstrably
-runs: during a real flash on white (the flasher programs for about half a
-minute), by `kickstart -k`, then in a second flash by the app's switch
-(unregister, then register). The same PID and start time must leave a
-verified result, and the restarted agent must restore from it. A flasher
-aimed at an absent device no longer serves: the fork's strict open now
+SMAppService. Part two runs before any real flash's teardown, with a writer
+that touches nothing: our fork's `--test-writer 60` (fork `f80b640`), the
+same evidence and signal handling as a flash, a line a second, nothing
+opened. The agent starts it exactly as it starts a flash's writer
+(`spawn_writer`: `setsid`, the log, the reaper, the exit's record), from
+`requests/<id>.writer-test`, and only while
+`~/Library/Application Support/ak820pro/firmware/allow-writer-test` exists.
+It isn't an update, so the app's hands-off rule doesn't hold the switch or a
+restart, which is what the test needs; the rule for real updates is
+unchanged.
+
+1. An app build carrying F2 runs the job (it replaces JD's running agent,
+   so JD's yes first).
+2. `touch` the switch file; write `requests/s1a.writer-test`. The log says
+   `writer test s1a: started PID N`.
+3. About 10 s in: `launchctl kickstart -k gui/$UID/com.jdlien.ak820pro.app.agent`.
+   PID N must still run (`ps -p N`).
+4. At 60 s the result lands. The restarted agent logs
+   `writer test s1a: writer.json PID N ...; result exit 0 at done (the same
+   process), complete; not reaped by this agent: it outlived the agent that
+   started it`.
+5. Again with `s1b`, torn down by the app's switch: off (unregister), then
+   on (register).
+6. Remove the switch file.
+
+A flasher aimed at an absent device no longer serves: the fork's strict open
 refuses at once (codex, F2's first verify).

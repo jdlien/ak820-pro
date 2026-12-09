@@ -163,6 +163,15 @@ pub fn bundled_tag(token: u32) -> Option<String> {
     table.builds.into_iter().find(|b| b.token.eq_ignore_ascii_case(&t)).map(|b| b.tag)
 }
 
+/// The release a token names, for the owner's words only: the bundled
+/// table, then a feed's history once its signature checks.
+pub fn tag_of(token: u32, feed: &[u8], sig: &str, key: &[u8; 32]) -> Option<String> {
+    bundled_tag(token).or_else(|| {
+        let t = format!("0x{token:08x}");
+        open(feed, sig, key).ok()?.history.into_iter().find(|h| h.token.eq_ignore_ascii_case(&t)).map(|h| h.tag)
+    })
+}
+
 /// A feed's own consistency, and its agreement with the bundled table:
 /// well-formed fields, unique history tokens, every build of the release in
 /// the history under its tag, and every bundled token there too.

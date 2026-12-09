@@ -33,4 +33,46 @@ an empty-macro restore also clears a validity byte left set.
 
 ## Verifies
 
-(Running.)
+**First (NOT READY at `425570f`):** eleven must-fixes and three
+should-fixes, all taken in `61f07bd` (the fork's `9a51f43`):
+
+1. The flasher's open bound to the authorized device: the fork checks the
+   update mode's registry entry ID just before and after its open.
+2. Evidence judged affirmatively; earlier attempts must each be retryable;
+   the reaped exit recorded and compared.
+3. The owner's retry checked under the lock as recovery judges it.
+4. The fork's result and exit always agree.
+5. The live authorization passed to finishing; recovery re-runs the feed's
+   selection; the backup set checked before a retry.
+6. A keyboard sent back only on proof from the record; cleanup a crash cut
+   short finished at recovery.
+7. The account's marker named for its transaction, checked under the lock,
+   its temporary created exclusively and without following links.
+8. The deadline checked before every jump.
+9. A refusal's answer published before the request goes.
+10. The lock lights quiet (up to 5 s) before an update takes the board.
+11. The app's one busy test for every operation that could interrupt an
+    update; no quitting mid-update (Sparkle installs at quit).
+
+**Second (NOT READY at `61f07bd`):** ten must-fixes and four should-fixes,
+all taken (the fork's `3dc0ab0` and `f80b640`, `ak820pro.3`):
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | A retry could be given a replacement's registry ID from a reread journal; a different update mode at the port during the manual wait | `writer.json` names its `--registry-id`, and every attempt must name the journal's device; the live handoff keeps the authorization (image and device) in memory, and finishing checks the journal against it; update mode must follow the keyboard's leaving USB within 10 s |
+| 2 | Any exit 1 without an OK checksum allowed a second erase (a host failure at the open, or an impossible result) | The fork's protocol, stage by stage: a second erase only after the board's own failure once the erase began (the erase, the programming, the verify); a failure before the erase is untouched and never retried; anything else holds; at most two attempts, in recovery too |
+| 3 | A writer killed by a signal after its success file could be restored before its exit was seen | The live caller waits for the exit it reaped (a short grace after the writer's gone), and it must agree; an unreadable record holds; `writer.json`'s directory sync is mandatory again |
+| 4 | Send-back read the bare phase (a contradicted `cancelled` beside an attempt); the Firmware row could say "unplug" while a surviving writer ran | Send-back only for an ended update recovery accepts, every attempt untouched; the row says "keep it plugged in" while anything is in flight on disk |
+| 5 | A shortened keymap passed until the restore, after the erase | `backup::restorable` (the restore's own shape checks, the profiles' records, regular files) read back from disk at the decision and before a retry |
+| 6 | An unreadable journal lost its marker; the owner's retry reopened before marking | The marker cleared only for an ended update recovery accepts, or one that's gone; marked before any resumed board I/O and before the owner's retry reopens |
+| 7 | An answered request could still run; a request in a worker's last moment; Cancel before the claim failed silently | An answered request never runs; a busy sweep at the worker's end; `ak820 firmware cancel` before the claim makes the directory with the Cancel in it (the claim's exclusive mkdir settles the race), and the app says a Cancel that didn't take |
+| 8 | Cancel during the power read, and the BUSY minute's last jump | Cancellation and the deadline checked again after the power read; no jump once the BUSY minute is spent; a Cancel after a sent jump waits for update mode so its device is recorded and sent back |
+| 9 | A live agent with a stale heartbeat opened the app's guard; Move to Applications unguarded | The guard by the agent's PID and path, not its heartbeat; Move to Applications guarded |
+| 10 | S1 part two used a real flash | The fork's `--test-writer`, started by the agent as a flash's writer is, behind a developer's switch file (`history/firmware-s1-launchd-20261208/`) |
+
+Should-fixes: the lock lights' quiet test covers the clock frame
+(`sending clock`); `firmware resume` reports a restore that failed in its
+own run; Try Again and Restore Again stay reachable after a relaunch (the
+row's Finish, the sheet's reattachment, the retry followed until answered);
+the update-mode words use the verified feed's history; the fork's default
+(hidapi) build compiles again.

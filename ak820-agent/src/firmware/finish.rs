@@ -55,6 +55,8 @@ pub struct Timing {
     pub keyboard_return: Duration,
     /// Before a keymap attempt's fresh handle.
     pub reopen_pause: Duration,
+    /// After the writer is gone, for its result and its reaped exit.
+    pub reaper_grace: Duration,
     pub poll: Duration,
 }
 
@@ -65,24 +67,52 @@ impl Default for Timing {
             writer_limit: Duration::from_secs(600),
             keyboard_return: Duration::from_secs(45),
             reopen_pause: Duration::from_secs(4),
+            reaper_grace: Duration::from_secs(3),
             poll: Duration::from_millis(250),
         }
     }
 }
 
-/// One attempt's evidence, judged.
+/// The image and device the live caller authorized at the handoff, kept
+/// from its own memory rather than read back from disk (F2's second verify,
+/// 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authorized {
+    pub length: u64,
+    pub sha256: String,
+    pub bootloader_id: u64,
+}
+
+/// One attempt's evidence, judged by the flasher's protocol (its stages:
+/// refused, open, init, code-security, erase, program, verify, reboot, done).
 #[derive(Debug)]
 enum Ended {
     /// Exit 0, the checksum's OK, every chunk programmed, the erase begun,
     /// the run done, this image: a flash.
     Verified,
-    /// Exit 1 after the device was opened, the board's own failure: the one
-    /// case a second erase may follow.
+    /// Exit 1 after the erase began, at the erase, the programming or the
+    /// verify: the board's own failure, and the one case a second erase may
+    /// follow.
     Retryable(WriterResult),
-    /// Exit 2, nothing opened or changed: never retried.
-    Refused(WriterResult),
+    /// Nothing erased or programmed: refused before the open (exit 2), or a
+    /// failure before the erase (exit 1 at the open or the handshake, the
+    /// host's or the device's). Never retried.
+    Untouched(WriterResult),
     /// Anything else, a contradiction or unreadable: held.
     Lost(String),
+}
+
+/// The flasher's protocol, as its result must read for each judgement.
+fn classify_result(r: &WriterResult) -> Option<bool> {
+    let none = r.checksum == "none";
+    let untouched = !r.erase_started && !r.programmed && none;
+    match (r.exit, r.stage.as_str()) {
+        (2, "refused" | "open") if untouched => Some(false),
+        (1, "open" | "init") if untouched => Some(false),
+        (1, "code-security" | "erase" | "program") if r.erase_started && !r.programmed && none => Some(true),
+        (1, "verify") if r.erase_started && r.programmed && (none || r.checksum == "failed") => Some(true),
+        _ => None,
+    }
 }
 
 /// The target as the signed feed kept at the verification names it, checked
@@ -114,10 +144,12 @@ fn target(t: &Txn, key: &[u8; 32]) -> Result<(u64, String), String> {
     Ok((b.length, b.sha256.clone()))
 }
 
-/// One attempt's evidence, judged as a pair: `None` while there's no result.
-/// Anything malformed is `Lost` (a durable hold), never an error that leaves
-/// the journal where it was.
-fn judge(attempt: &Path, sha256: &str, length: u64, location: &str) -> Option<Ended> {
+/// One attempt's evidence, judged as a pair: `None` while there's no result
+/// (or, with `need_exit`, while the reaped exit isn't recorded yet). Anything
+/// malformed is `Lost` (a durable hold), never an error that leaves the
+/// journal where it was. `device`: the update-mode instance the journal's
+/// decision was about, which the flasher must have been given.
+fn judge(attempt: &Path, sha256: &str, length: u64, location: &str, device: Option<u64>, need_exit: bool) -> Option<Ended> {
     let lost = |why: String| Some(Ended::Lost(format!("{} ({})", why, attempt.display())));
     let r = match evidence::result(attempt) {
         Ok(Some(r)) => r,
@@ -128,17 +160,23 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str) -> Option<En
         Ok(w) => w,
         Err(e) => return lost(format!("an unreadable writer.json: {e}")),
     };
-    // The exit the agent itself saw, when it reaped the flasher, must agree.
-    if let Ok(text) = read_regular(&attempt.join(evidence::EXIT)) {
-        if text.trim() != r.exit.to_string() {
-            return lost(format!("the result says exit {} and the process exited {}", r.exit, text.trim()));
+    // The exit the agent itself saw, when it reaped the flasher, must agree;
+    // the live caller, which reaps it, waits for it (F2's second verify, 3).
+    match read_regular(&attempt.join(evidence::EXIT)) {
+        Ok(text) if text.trim() == r.exit.to_string() => {}
+        Ok(text) => return lost(format!("the result says exit {} and the process exited {}", r.exit, text.trim())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if need_exit {
+                return None;
+            }
         }
+        Err(e) => return lost(format!("the recorded exit status is unreadable: {e}")),
     }
     let untouched = !r.erase_started && !r.programmed && r.checksum == "none";
     let Some(w) = w else {
         // Only a refusal before the flasher's writer.json stands alone.
         return if r.exit == 2 && r.stage == "refused" && untouched {
-            Some(Ended::Refused(r))
+            Some(Ended::Untouched(r))
         } else {
             lost("a result without writer.json".into())
         };
@@ -149,19 +187,39 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str) -> Option<En
     if !w.sha256.eq_ignore_ascii_case(sha256) || w.length != length || w.location != location || !r.sha256.eq_ignore_ascii_case(sha256) {
         return lost("the flasher was given another image or device".into());
     }
-    match r.exit {
-        0 if r.verified(sha256) && r.erase_started && r.stage == "done" => Some(Ended::Verified),
-        1 if r.checksum != "ok" => Some(Ended::Retryable(r)),
-        2 if untouched => Some(Ended::Refused(r)),
-        _ => lost(format!("a result that contradicts itself: {}", r.summary())),
+    if device.is_none_or(|d| d != w.registry_id) {
+        return lost(format!("the flasher was given update-mode device {}, not the one authorized ({device:?})", w.registry_id));
+    }
+    if r.exit == 0 {
+        return if r.verified(sha256) && r.erase_started && r.stage == "done" {
+            Some(Ended::Verified)
+        } else {
+            lost(format!("a result that contradicts itself: {}", r.summary()))
+        };
+    }
+    match classify_result(&r) {
+        Some(true) => Some(Ended::Retryable(r)),
+        Some(false) => Some(Ended::Untouched(r)),
+        None => lost(format!("a result that contradicts itself: {}", r.summary())),
     }
 }
 
 /// The attempt's writer, waited for: its judged result, or why there is none.
-fn wait_writer(attempt: &Path, sha256: &str, length: u64, location: &str, hw: &impl Finish, timing: &Timing) -> Result<Ended, String> {
+#[allow(clippy::too_many_arguments)]
+fn wait_writer(
+    attempt: &Path,
+    sha256: &str,
+    length: u64,
+    location: &str,
+    device: Option<u64>,
+    need_exit: bool,
+    hw: &impl Finish,
+    timing: &Timing,
+) -> Result<Ended, String> {
     let started = Instant::now();
+    let mut dead_at: Option<Instant> = None;
     loop {
-        if let Some(e) = judge(attempt, sha256, length, location) {
+        if let Some(e) = judge(attempt, sha256, length, location, device, need_exit) {
             return Ok(e);
         }
         let w = match evidence::writer(attempt) {
@@ -172,11 +230,16 @@ fn wait_writer(attempt: &Path, sha256: &str, length: u64, location: &str, hw: &i
             Some(w) => {
                 let state = hw.writer_state(w.pid, w.start_sec, w.start_usec);
                 if state == Liveness::Dead {
-                    // Its result may have landed between the two looks.
-                    if let Some(e) = judge(attempt, sha256, length, location) {
-                        return Ok(e);
+                    // Its result, and the reaper's record of its exit, may
+                    // land a moment after it's gone.
+                    let since = *dead_at.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= timing.reaper_grace {
+                        if let Some(e) = judge(attempt, sha256, length, location, device, need_exit) {
+                            return Ok(e);
+                        }
+                        let what = if evidence::result(attempt).ok().flatten().is_some() { "its exit unrecorded" } else { "without its result" };
+                        return Ok(Ended::Lost(format!("the flasher (PID {}) ended {what}", w.pid)));
                     }
-                    return Ok(Ended::Lost(format!("the flasher (PID {}) ended without its result", w.pid)));
                 }
                 if started.elapsed() > timing.writer_limit {
                     let what = if state == Liveness::Alive { "is still running" } else { "can't be told running or not" };
@@ -213,6 +276,16 @@ fn returned<H: Finish>(t: &Txn, hw: &H, timing: &Timing) -> Result<H::Opened, St
         return Err(format!("the keyboard came back as build 0x{token:08x}, not the update's {want}"));
     }
     Ok(board)
+}
+
+/// The target build's layer count, from the kept signed feed (0, which no
+/// keymap matches, if it can't be read: the set then can't be proved).
+fn layers_of(t: &Txn, key: &[u8; 32]) -> u8 {
+    let read = |name: &str| read_regular(&t.dir.join(name)).ok();
+    let (Some(text), Some(sig)) = (read("firmware-release.json"), read("firmware-release.json.sig")) else { return 0 };
+    let Ok(release) = feed::open(text.as_bytes(), sig.trim(), key) else { return 0 };
+    let token = t.journal.target_token.as_deref().unwrap_or("");
+    release.builds.iter().find(|b| b.token.eq_ignore_ascii_case(token)).map_or(0, |b| b.layers)
 }
 
 fn hold(t: &mut Txn, why: String) -> Result<Phase, String> {
@@ -257,7 +330,7 @@ pub fn finish(
     t: &mut Txn,
     hw: &impl Finish,
     key: &[u8; 32],
-    authorized: Option<(u64, &str)>,
+    authorized: Option<&Authorized>,
     resumed: bool,
     timing: &Timing,
     say: &mut dyn FnMut(&str),
@@ -267,16 +340,25 @@ pub fn finish(
         Ok(x) => x,
         Err(why) => return hold(t, why),
     };
-    // The live caller's authorized row, kept from the handoff, must be it.
-    if let Some((l, sha)) = authorized {
-        if l != length || !sha.eq_ignore_ascii_case(&sha256) {
-            return hold(t, "the image authorized at the handoff isn't the kept feed's".into());
+    // The update-mode device the erase was decided for: the one every
+    // attempt must have been given.
+    let Some(device) = t.journal.bootloader_id else {
+        return hold(t, "the journal names no update-mode device: no flash can be tied to the one authorized".into());
+    };
+    // The live caller's authorization, kept from the handoff, must be it.
+    if let Some(a) = authorized {
+        if a.length != length || !a.sha256.eq_ignore_ascii_case(&sha256) || a.bootloader_id != device {
+            return hold(t, "the image or device authorized at the handoff isn't the journal's".into());
         }
+    }
+    let n = t.journal.attempts;
+    if n == 0 || n > MAX_ATTEMPTS {
+        return hold(t, format!("{n} attempts: at least one and at most {MAX_ATTEMPTS}"));
     }
     // Every attempt before the last exists only because its predecessor
     // failed in the one retryable way.
-    for k in 1..t.journal.attempts {
-        match judge(&t.dir.join(format!("attempt-{k}")), &sha256, length, &location) {
+    for k in 1..n {
+        match judge(&t.dir.join(format!("attempt-{k}")), &sha256, length, &location, Some(device), false) {
             Some(Ended::Retryable(_)) => {}
             other => return hold(t, format!("attempt {k} before the last isn't a retryable failure: {other:?}")),
         }
@@ -287,38 +369,40 @@ pub fn finish(
         match t.journal.phase.clone() {
             Phase::Flashing => {
                 let n = t.journal.attempts;
+                if n > MAX_ATTEMPTS {
+                    return hold(t, format!("{n} attempts: at most {MAX_ATTEMPTS}"));
+                }
                 let attempt = t.dir.join(format!("attempt-{n}"));
                 // A retry made its directory and died before journaling it:
                 // its flasher starts only after the journal, so nothing ran;
                 // but only a retryable failure before it could have made it.
                 let next = t.dir.join(format!("attempt-{}", n + 1));
                 if next.is_dir() {
-                    match judge(&attempt, &sha256, length, &location) {
+                    match judge(&attempt, &sha256, length, &location, Some(device), false) {
                         Some(Ended::Retryable(_)) => std::fs::remove_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?,
                         other => return hold(t, format!("attempt-{} beside attempt {n}'s {other:?}", n + 1)),
                     }
                 }
                 say(&format!("flashing (attempt {n}): waiting for the flasher"));
-                match wait_writer(&attempt, &sha256, length, &location, hw, timing)? {
+                match wait_writer(&attempt, &sha256, length, &location, Some(device), !resumed, hw, timing)? {
                     Ended::Verified => {
                         say("the flasher's checksum is OK");
                         t.set(Phase::Flashed)?;
                     }
                     Ended::Lost(why) => return hold(t, why),
-                    Ended::Refused(r) | Ended::Retryable(r) => {
-                        let retryable = r.exit == 1;
+                    Ended::Untouched(r) | Ended::Retryable(r) => {
+                        let retryable = matches!(classify_result(&r), Some(true));
                         let here = hw.bootloader_id_at(&location).ok().flatten();
-                        let same = here.is_some() && here == t.journal.bootloader_id;
-                        // The backup set intact before any second erase.
-                        let set_ok = own_set(t).is_ok();
+                        let same = here == Some(device);
+                        // The backup set restorable before any second erase.
+                        let set_ok = own_set(t).is_ok() && backup::restorable(&t.dir.join("backup"), layers_of(t, key)).is_ok();
                         if retryable && !resumed && n < MAX_ATTEMPTS && same && set_ok {
                             t.journal.notes.push(format!("attempt {n}: {}; flashed again from the same verified image", r.summary()));
                             say(&format!("attempt {n} failed ({}); flashing again", r.summary()));
                             std::fs::create_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?;
                             t.journal.attempts = n + 1;
                             t.set(Phase::Flashing)?;
-                            let id = t.journal.bootloader_id.expect("same");
-                            if let Err(e) = hw.start_flasher(&next, &location, id, &image, length, &sha256) {
+                            if let Err(e) = hw.start_flasher(&next, &location, device, &image, length, &sha256) {
                                 return hold(t, format!("the flasher's start, attempt {}: {e}", n + 1));
                             }
                             continue;
@@ -343,7 +427,7 @@ pub fn finish(
             Phase::Flashed | Phase::Restoring if board.is_none() => {
                 // On a resume, the evidence again before anything is restored.
                 let attempt = t.dir.join(format!("attempt-{}", t.journal.attempts));
-                match judge(&attempt, &sha256, length, &location) {
+                match judge(&attempt, &sha256, length, &location, Some(device), !resumed) {
                     Some(Ended::Verified) => {}
                     Some(Ended::Lost(why)) => return hold(t, why),
                     other => return hold(t, format!("past the flash without a verified result: {other:?}")),

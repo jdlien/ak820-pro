@@ -968,9 +968,24 @@ fn firmware_cancel(id: &str) -> Result<(), String> {
     if !txn::valid_id(id) {
         return Err(format!("not an update ID: {id}"));
     }
-    let dir = super::daemon::state_dir().join("firmware").join(id);
+    let root = super::daemon::state_dir().join("firmware");
+    let dir = root.join(id);
     if !dir.is_dir() {
-        return Err(format!("no update {id}"));
+        // Not claimed yet: a request still waiting in the inbox is cancelled
+        // by making its directory with the Cancel in it. The claim's
+        // exclusive mkdir settles the race: if the agent's claim came first,
+        // this is the ordinary Cancel below (F2's second verify, 7).
+        if !root.join("requests").join(format!("{id}.json")).is_file() {
+            return Err(format!("no update {id}"));
+        }
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                txn::sync_dir(&root)?;
+                println!("cancelled before it started: nothing was opened");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
     }
     match txn::decide(&dir, Decision::Cancel)? {
         Decision::Cancel => {
@@ -1073,8 +1088,11 @@ fn recover_cli(
     use crate::firmware::{finish, txn};
     let say = |m: &str| println!("  {m}");
     let recovered = txn::recover(root, lock)?;
+    let mut ended_badly = Vec::new();
     for mut t in recovered.open {
         println!("an update not finished: {} at {}", t.dir.display(), txn::phase_name(&t.journal.phase));
+        // Another account sees it before its board I/O resumes.
+        super::radio_lock::mark_update(&t.dir)?;
         let hw = super::fw_hw::MacHw {
             board: None,
             flasher: flasher.to_path_buf(),
@@ -1087,12 +1105,22 @@ fn recover_cli(
         super::fw_agent::settle(&t.dir, flasher, &say);
         print_notes(&t.dir);
         println!("  -> {p:?}");
+        // A restore that failed here ends the transaction (it's no blocker),
+        // but it isn't done: reported with what stands.
+        if let txn::Phase::Failed { at, why } = &p {
+            ended_badly.push((t.journal.request.id.clone(), format!("failed at {at}: {why}")));
+        }
     }
     super::fw_agent::settle_all(root, flasher, &say);
-    let standing = txn::blockers(root)?;
+    let mut standing = txn::blockers(root)?;
     for (id, why) in &standing {
-        println!("standing: {id} ({why}); `ak820 firmware retry {id}` once it can go on");
+        let phase = txn::read_journal(&root.join(id)).map(|j| txn::phase_name(&j.phase).to_string()).unwrap_or_else(|_| "unreadable".into());
+        println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on");
     }
+    for (id, why) in &ended_badly {
+        println!("ended unfinished: {id}, {why}; `ak820 firmware retry {id}` restores again");
+    }
+    standing.extend(ended_badly);
     Ok(standing)
 }
 
@@ -1145,10 +1173,12 @@ fn firmware_retry(flags: &[&str]) -> Result<(), String> {
     let lock = update_guard(f.anyway)?;
     let root = super::daemon::state_dir().join("firmware");
     recover_cli(&root, &lock, &f.flasher, &f.key)?;
-    // Checked under the lock as recovery judges it, before its phase moves.
+    // Checked under the lock as recovery judges it, marked for every
+    // account, and only then reopened (F2's second verify, 6).
     let mut t = txn::owner_retry(&root, id, &lock)?;
     let dir = t.dir.clone();
     super::radio_lock::mark_update(&dir)?;
+    t.retry_by_owner()?;
     let say = |m: &str| println!("  {m}");
     let hw = super::fw_hw::MacHw {
         board: None,
@@ -1240,7 +1270,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
         flasher: f.flasher.clone(),
         txn_dir: Some(root.join(&id)),
         say: &say,
-        prompt: super::fw_hw::update_mode_prompt(crate::firmware::feed::bundled_tag(token).as_deref()),
+        prompt: super::fw_hw::update_mode_prompt(crate::firmware::feed::tag_of(token, &feed_bytes, sig_text.trim(), &f.key).as_deref()),
         left: std::cell::Cell::new(false),
     };
     println!("updating build 0x{token:08x} at USB location {location} to {tag} ({id})");
@@ -1248,10 +1278,10 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     super::radio_lock::mark_update(&dir)?;
     let outcome = pipeline::run_locked_keyed_pub(&dev, &hw, req, &inp, &lock, &f.key);
     let result = match outcome {
-        Ok(pipeline::Outcome::HandedOff { attempt, length, sha256 }) => {
+        Ok(pipeline::Outcome::HandedOff { attempt, authorized }) => {
             println!("  flashing ({})", attempt.display());
             let mut t = txn::Txn { dir: dir.clone(), journal: txn::read_journal(&dir)? };
-            finish::finish(&mut t, &hw, &f.key, Some((length, &sha256)), false, &finish::Timing::default(), &mut |m| say(m))
+            finish::finish(&mut t, &hw, &f.key, Some(&authorized), false, &finish::Timing::default(), &mut |m| say(m))
         }
         Ok(other) => Err(format!("not flashed: {other:?}")),
         Err(e) => Err(e),

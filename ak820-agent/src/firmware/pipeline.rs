@@ -116,8 +116,8 @@ pub struct Inputs<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The flasher started: F2's reconciliation takes it from here, with the
-    /// authorized image's length and digest.
-    HandedOff { attempt: PathBuf, length: u64, sha256: String },
+    /// image and the update-mode device authorized, kept in memory.
+    HandedOff { attempt: PathBuf, authorized: super::finish::Authorized },
     /// This ID ran before: its recorded phase (`None`: claimed and never
     /// journaled, cancelled at the agent's start).
     Recorded(Option<Phase>),
@@ -476,6 +476,13 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
         });
         return stop(&mut t, "awaiting-bootloader", why);
     }
+    // The backup set, read back from disk, still restores onto the target:
+    // the wait for update mode can be long (F2's second verify, 5).
+    if let Err(e) = backup::restorable(&t.dir.join("backup"), build.layers) {
+        t.journal.left_in_update_mode = identified;
+        t.journal.notes.push(if identified { "nothing was written; the keyboard is sent back to its firmware".into() } else { cold_exit.into() });
+        return stop(&mut t, "awaiting-bootloader", format!("the backup can't be restored, so nothing is erased: {e}"));
+    }
     // The same device instance still there, alone, at the decision: one that
     // left and came back, or another, isn't the one seen (F2's review, 3).
     match hw.bootloader_id_at(&location) {
@@ -515,7 +522,7 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
         t.hold(format!("the flasher's start: {e}"))?;
         return Ok(Outcome::Stopped(t.journal.phase.clone()));
     }
-    Ok(Outcome::HandedOff { attempt, length: build.length, sha256: build.sha256 })
+    Ok(Outcome::HandedOff { attempt, authorized: super::finish::Authorized { length: build.length, sha256: build.sha256, bootloader_id: id } })
 }
 
 #[cfg(test)]
@@ -613,6 +620,8 @@ mod tests {
         args: RefCell<Vec<(PathBuf, String, u64, String)>>,
         /// The app's Cancel, raced in during the wait.
         cancel_in: Option<PathBuf>,
+        /// The published backup's keymap shortened during the wait.
+        break_backup_in: Option<PathBuf>,
         /// F2: what each started flasher leaves (its result, or none), in
         /// order; whether its process still runs; update mode at the
         /// location; the keyboard that comes back (none: it doesn't).
@@ -640,6 +649,7 @@ mod tests {
                 flashes: Cell::new(0),
                 args: RefCell::new(Vec::new()),
                 cancel_in: None,
+                break_backup_in: None,
                 script: RefCell::new(VecDeque::new()),
                 alive: Cell::new(false),
                 boot_id: Cell::new(Some(7)),
@@ -667,6 +677,13 @@ mod tests {
             if let Some(d) = &self.cancel_in {
                 txn::decide(d, Decision::Cancel).unwrap();
             }
+            if let Some(d) = &self.break_backup_in {
+                let p = d.join("backup").join("keymap.json");
+                let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+                let hex = v["keymap"].as_str().expect("the keymap's hex").to_string();
+                v["keymap"] = serde_json::Value::String(hex[..hex.len() - 4].to_string());
+                std::fs::write(&p, v.to_string()).unwrap();
+            }
             Ok(self.seen.clone())
         }
         fn bootloader_id_at(&self, location: &str) -> Result<Option<u64>, String> {
@@ -683,6 +700,8 @@ mod tests {
                 std::fs::write(attempt.join(evidence::WRITER), writer_json(4242, sha256, length)).unwrap();
                 if let Some((exit, stage, erase, programmed, checksum)) = step {
                     std::fs::write(attempt.join(evidence::RESULT), result_json(exit, stage, erase, programmed, checksum, sha256)).unwrap();
+                    // The live caller's reaper records the exit it saw.
+                    std::fs::write(attempt.join(evidence::EXIT), format!("{exit}\n")).unwrap();
                 }
             }
             Ok(())
@@ -1046,6 +1065,7 @@ mod tests {
             writer_limit: Duration::from_millis(300),
             keyboard_return: Duration::from_millis(10),
             reopen_pause: Duration::from_millis(1),
+            reaper_grace: Duration::from_millis(10),
             poll: Duration::from_millis(5),
         }
     }
@@ -1119,7 +1139,7 @@ mod tests {
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![NOT_OPENED, NOT_OPENED]);
         let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Failed { at, .. } if at == "flashing"), "{phase:?}");
-        assert_eq!(hw.flashes.get(), 2);
+        assert_eq!(hw.flashes.get(), 1, "a failure before the erase is never retried: a second erase needs the board's own failure");
         assert!(classified(&t).starts_with("Finished(Failed"), "{}", classified(&t));
         assert!(t.journal.left_in_update_mode, "its own unerased keyboard, sent back");
         // Not the same device alone in update mode: no retry; nothing was
@@ -1314,7 +1334,15 @@ mod tests {
         // The authorized image at the handoff must be the kept feed's.
         let rig = Rig::new("f2-authorized");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
-        let phase = finish(&mut t, &hw, &test_key::public(), Some((1, "ab")), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(
+            &mut t,
+            &hw,
+            &test_key::public(),
+            Some(&crate::firmware::finish::Authorized { length: 1, sha256: "ab".into(), bootloader_id: 7 }),
+            false,
+            &quick(),
+            &mut |_| {},
+        ).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("authorized")), "{phase:?}");
     }
 
@@ -1335,7 +1363,134 @@ mod tests {
         std::fs::rename(t.dir.join("decision"), t.dir.join("decision.away")).unwrap();
         assert!(txn::owner_retry(&root, "u1", &lock).is_err());
         std::fs::rename(t.dir.join("decision.away"), t.dir.join("decision")).unwrap();
-        let t2 = txn::owner_retry(&root, "u1", &lock).unwrap();
+        let mut t2 = txn::owner_retry(&root, "u1", &lock).unwrap();
+        assert!(matches!(t2.journal.phase, Phase::Held { .. }), "checked, not reopened: the caller marks the account first");
+        t2.retry_by_owner().unwrap();
         assert_eq!(t2.journal.phase, Phase::Flashed);
+    }
+
+    #[test]
+    fn only_the_boards_own_failure_after_the_erase_flashes_again() {
+        // The host's failure at the open, or the handshake's, before the
+        // erase: untouched, never a second attempt.
+        let rig = Rig::new("f2-untouched-init");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![Some((1, "init", false, false, "none")), OK]);
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Failed { at, .. } if at == "flashing"), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 1);
+        // Results the protocol can't produce hold, never flash again.
+        for (step, what) in [
+            (Some((1, "done", true, true, "none")), "exit 1 done"),
+            (Some((1, "erase", false, false, "none")), "an erase that didn't start"),
+            (Some((1, "program", true, true, "none")), "programmed at the program stage"),
+            (Some((1, "verify", true, true, "ok")), "exit 1 with the checksum OK"),
+            (Some((2, "erase", true, false, "none")), "a refusal after the erase began"),
+        ] {
+            let rig = Rig::new("f2-impossible");
+            let (hw, mut t, _) = handed_off(&rig, "u1", vec![step, OK]);
+            let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+            assert!(matches!(&phase, Phase::Held { why } if why.contains("contradicts")), "{what}: {phase:?}");
+            assert_eq!(hw.flashes.get(), 1, "{what}");
+        }
+        // The board's own failure while programming: once more.
+        let rig = Rig::new("f2-program-fail");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![Some((1, "program", true, false, "none")), OK]);
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(hw.flashes.get(), 2);
+    }
+
+    #[test]
+    fn every_attempt_is_tied_to_the_device_authorized() {
+        use crate::firmware::evidence;
+        let rig = Rig::new("f2-foreign-device");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let w = t.dir.join("attempt-1").join(evidence::WRITER);
+        let text = std::fs::read_to_string(&w).unwrap().replace("\"registry_id\": 7", "\"registry_id\": 8");
+        std::fs::write(&w, text).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("update-mode device 8")), "{phase:?}");
+        // A journal naming another device than the live handoff's: held.
+        let rig = Rig::new("f2-journal-device");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        t.journal.bootloader_id = Some(9);
+        let a = crate::firmware::finish::Authorized { length: t.journal.length.unwrap(), sha256: t.journal.sha256.clone().unwrap(), bootloader_id: 7 };
+        let phase = finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("authorized at the handoff")), "{phase:?}");
+    }
+
+    #[test]
+    fn the_live_caller_waits_for_the_exit_it_reaped_and_it_must_agree() {
+        use crate::firmware::evidence;
+        // The result says done, and no exit was recorded: the live caller
+        // (which reaps its flasher) waits, then holds; it never restores.
+        let rig = Rig::new("f2-no-exit");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        std::fs::remove_file(t.dir.join("attempt-1").join(evidence::EXIT)).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("exit unrecorded")), "{phase:?}");
+        // Killed by a signal after its result: held.
+        let rig = Rig::new("f2-signal");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        std::fs::write(t.dir.join("attempt-1").join(evidence::EXIT), "signal\n").unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("process exited signal")), "{phase:?}");
+        // A resume (another process reaped it, or nobody did): the result
+        // stands alone.
+        let rig = Rig::new("f2-resumed-no-exit");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        std::fs::remove_file(t.dir.join("attempt-1").join(evidence::EXIT)).unwrap();
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        // An unreadable record holds.
+        let rig = Rig::new("f2-exit-dir");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let e = t.dir.join("attempt-1").join(evidence::EXIT);
+        std::fs::remove_file(&e).unwrap();
+        std::fs::create_dir(&e).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("unreadable")), "{phase:?}");
+    }
+
+    #[test]
+    fn more_attempts_than_two_hold() {
+        let rig = Rig::new("f2-three");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        t.journal.attempts = 3;
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("at most 2")), "{phase:?}");
+    }
+
+    #[test]
+    fn a_contradicted_end_is_never_proved_untouched() {
+        // Cancelled, with an attempt directory beside it: recovery blocks it,
+        // so nothing may send its keyboard back.
+        let rig = Rig::new("f2-cancel-contradicted");
+        let hw = Hw { cancel_in: Some(rig.txn("c1")), ..Hw::good() };
+        assert_eq!(rig.run(&Keyboard::new(), &hw, "c1").outcome, Outcome::Stopped(Phase::Cancelled));
+        let dir = rig.txn("c1");
+        assert!(txn::ended_untouched(&dir).is_ok(), "an honest cancel is untouched");
+        std::fs::create_dir(dir.join("attempt-1")).unwrap();
+        assert!(txn::ended_untouched(&dir).is_err(), "contradicted: blocked, never sent back");
+        // A failure whose attempt began the erase isn't untouched.
+        let rig = Rig::new("f2-failed-erased");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![NOT_OPENED]);
+        finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(txn::ended_untouched(&t.dir).is_ok());
+        let r = t.dir.join("attempt-1").join(crate::firmware::evidence::RESULT);
+        std::fs::write(&r, std::fs::read_to_string(&r).unwrap().replace("\"erase_started\": false", "\"erase_started\": true")).unwrap();
+        assert!(txn::ended_untouched(&t.dir).is_err());
+    }
+
+    #[test]
+    fn a_backup_that_wont_restore_stops_before_the_erase() {
+        // The published keymap shortened while the keyboard waited in update
+        // mode: the set is read back at the decision, and nothing is erased.
+        let rig = Rig::new("f2-backup-broken");
+        let hw = Hw { break_backup_in: Some(rig.txn("b1")), ..Hw::good() };
+        let run = rig.run(&Keyboard::new(), &hw, "b1");
+        assert!(matches!(&run.outcome, Outcome::Stopped(Phase::Failed { at, why }) if at == "awaiting-bootloader" && why.contains("can't be restored")), "{:?}", run.outcome);
+        assert_eq!(hw.flashes.get(), 0, "nothing erased");
+        let j = txn::read_journal(&rig.txn("b1")).unwrap();
+        assert!(j.left_in_update_mode, "its own update mode, sent back");
+        assert!(txn::ended_untouched(&rig.txn("b1")).is_ok());
     }
 }

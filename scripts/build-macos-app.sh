@@ -38,7 +38,10 @@ git -C "$SFSRC" archive "$SFPIN" | tar -x -C "$SFBUILD"
   || { cat "$SFBUILD/build.log" >&2; exit 1; }
 # (--version exits 1, as upstream's does.)
 SFVER="$("$SFBUILD/sonixflasher" --version 2>&1 || true)"
-[[ $SFVER == *ak820pro* ]] || { echo "the built flasher isn't our fork's: $SFVER" >&2; exit 1; }
+# Exactly the version the agent requires (fw_hw.rs's FLASHER_VERSION), or it
+# would refuse every update.
+WANT="$(sed -n 's/^pub const FLASHER_VERSION: &str = "\(.*\)";$/\1/p' "$AGENT/src/platform/macos/fw_hw.rs")"
+[[ -n $WANT && $SFVER == *" $WANT"* ]] || { echo "the built flasher is \"$SFVER\", the agent requires $WANT" >&2; exit 1; }
 LIBUSB_VERSION="$(pkg-config --modversion libusb-1.0)"
 
 echo "==> the app (swift)"

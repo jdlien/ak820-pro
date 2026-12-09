@@ -17,7 +17,8 @@ flasher's fork** is `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in
 `deps.lock`), with `--location`, `--sha256`/`--length`, `--reboot-only`
 and `--evidence`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734`, its twelve must-fixes taken in `425570f`, verifying**
+at `7ceb734` and its first two verifies NOT READY, every finding taken,
+the third verify running**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and

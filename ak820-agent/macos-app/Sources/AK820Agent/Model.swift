@@ -160,6 +160,15 @@ final class Model: ObservableObject {
     /// isn't writable), an older copy there to the Trash first, open the copy
     /// and quit. The copy's first launch then switches the agent on.
     func moveToApplications() {
+        // It trashes and replaces the installed bundle, whose agent may be
+        // running an update.
+        if FirmwareUpdater.busy() {
+            let a = NSAlert()
+            a.messageText = "Wait for the keyboard's update to finish"
+            a.informativeText = "AK820 Agent is updating the keyboard's firmware. Move it to Applications once the update is done."
+            a.runModal()
+            return
+        }
         let fm = FileManager.default
         let src = URL(fileURLWithPath: Bundle.main.bundlePath)
         var dir = URL(fileURLWithPath: "/Applications")
@@ -230,14 +239,21 @@ final class Model: ObservableObject {
         return String(format: "In sync (%.0f ms)", abs(ms))
     }
 
+    /// Stalls outside a settings write: a flash write's blocking stall is
+    /// expected and counted apart by the firmware.
     var healthy: Bool {
-        (status["health_stall_ge_25ms"] ?? "0") == "0" && (status["health_wdt_consecutive_resets"] ?? "0") == "0"
+        let stalls = status["health_stall_ge_25ms_nonflash"] ?? status["health_stall_ge_25ms"] ?? "0"
+        return stalls == "0" && (status["health_wdt_consecutive_resets"] ?? "0") == "0"
     }
 
     var firmwareText: String {
         if !firmwareBusy && FirmwareUpdater.inUpdateMode() {
+            // Never "unplug" while an update's writer may run, or its agent
+            // will finish it (F2's second verify, 4).
+            if FirmwareUpdater.inFlightOnDisk() { return "Updating: keep it plugged in" }
             return "In update mode: slider to cable, unplug 10 s"
         }
+        if !firmwareBusy, FirmwareUpdater.recoverable() != nil { return "Update unfinished" }
         guard let token = status.currentBuildToken else { return status.onUSB ? "Reading…" : "Connect by USB to check" }
         let release = Model.releases[token] ?? "build \(token.dropFirst(2))"
         return release + (healthy ? " · healthy" : " · stalling")

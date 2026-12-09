@@ -121,7 +121,7 @@ pub fn valid_id(id: &str) -> bool {
 /// Names beside the transactions under the root, never a request's ID: the
 /// app's request inbox (`firmware/requests/`), and `staged`, where an app
 /// before 0.6.1's release candidates staged images (codex, F2's review, 9).
-pub const RESERVED: [&str; 2] = ["requests", "staged"];
+pub const RESERVED: [&str; 3] = ["requests", "staged", "writer-tests"];
 
 #[derive(Debug)]
 pub enum Claim {
@@ -286,17 +286,22 @@ impl Txn {
     /// finishing from the evidence again; nothing reflashes on a resume.
     /// Anything else stays as it is.
     pub fn retry_by_owner(&mut self) -> Result<(), String> {
-        let back = match (&self.journal.phase, self.journal.held_from.as_deref()) {
+        let back = self.retry_phase()?;
+        let was = format!("{:?}", self.journal.phase);
+        self.journal.notes.push(format!("{was}: the owner retried"));
+        self.journal.held_from = None;
+        self.set(back)
+    }
+
+    /// The phase the owner's retry goes back to, or why there's none.
+    pub fn retry_phase(&self) -> Result<Phase, String> {
+        Ok(match (&self.journal.phase, self.journal.held_from.as_deref()) {
             (Phase::Held { .. }, Some("flashing")) => Phase::Flashing,
             (Phase::Held { .. }, Some("flashed")) => Phase::Flashed,
             (Phase::Held { .. }, Some("restoring")) => Phase::Restoring,
             (Phase::Failed { at, .. }, _) if at == "restoring" => Phase::Restoring,
             (p, from) => return Err(format!("{} (from {from:?}): nothing the owner can retry", phase_name(p))),
-        };
-        let was = format!("{:?}", self.journal.phase);
-        self.journal.notes.push(format!("{was}: the owner retried"));
-        self.journal.held_from = None;
-        self.set(back)
+        })
     }
 
     pub fn fail(&mut self, at: &str, why: impl Into<String>) -> Result<(), String> {
@@ -751,8 +756,10 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
 
 /// The owner's retry of `id` (a hold at or past `flashing`, or Restore
 /// Again), checked under the lock as recovery would judge it: no other
-/// update stands; the erase was decided; the attempts are in order; then
-/// back to the phase to finish from (F2's first verify, 3).
+/// update stands; the erase was decided; the attempts are in order; and
+/// there's a phase to go back to. Nothing is changed here: the caller marks
+/// the account's update first, then [`Txn::retry_by_owner`] (F2's verifies,
+/// 3 and 6).
 pub fn owner_retry(root: &Path, id: &str, _held: &BoardLock) -> Result<Txn, String> {
     if !valid_id(id) {
         return Err(format!("not an update ID: {id}"));
@@ -780,9 +787,29 @@ pub fn owner_retry(root: &Path, id: &str, _held: &BoardLock) -> Result<Txn, Stri
     if j.attempts < 1 || !attempts_match(&dir, &entries, j.attempts, false)? {
         return Err("the attempts aren't in order".into());
     }
-    let mut t = Txn { dir, journal: j };
-    t.retry_by_owner()?;
+    let t = Txn { dir, journal: j };
+    t.retry_phase()?;
     Ok(t)
+}
+
+/// A transaction recovery judges finished, cancelled or failed (never done,
+/// never blocked), whose attempts (if any) each ended with nothing erased or
+/// programmed: its keyboard, if the update left it in update mode, is
+/// intact. Its journal, or why not (F2's second verify, 4).
+pub fn ended_untouched(dir: &Path) -> Result<Journal, String> {
+    match classify(dir)? {
+        State::Finished(Phase::Cancelled | Phase::Failed { .. }) => {}
+        other => return Err(format!("not an ended update recovery accepts: {other:?}")),
+    }
+    let j = read_journal(dir)?;
+    for k in 1..=j.attempts {
+        let a = dir.join(format!("attempt-{k}"));
+        match super::evidence::result(&a) {
+            Ok(Some(r)) if !r.erase_started && !r.programmed && r.checksum == "none" && matches!(r.exit, 1 | 2) => {}
+            other => return Err(format!("attempt {k} may have changed the keyboard: {other:?}")),
+        }
+    }
+    Ok(j)
 }
 
 /// Whether an ended transaction still says it left its keyboard in update
