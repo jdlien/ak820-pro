@@ -149,7 +149,9 @@ pub trait Platform {
     /// A firmware update the app asked for, run on its own thread (macOS).
     /// While it runs the loop leaves the board alone and keeps only its
     /// heartbeat; its state goes into `st`.
-    fn firmware_tick(_st: &mut crate::status::Status, _log: &crate::logfile::Log) -> FirmwareTick {
+    /// `lockchan_quiet`: the lock lights are revoked with nothing in flight
+    /// or pending, which an update waits for (briefly) before it starts.
+    fn firmware_tick(_st: &mut crate::status::Status, _log: &crate::logfile::Log, _lockchan_quiet: bool) -> FirmwareTick {
         FirmwareTick::Idle
     }
 

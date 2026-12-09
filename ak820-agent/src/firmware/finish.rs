@@ -70,10 +70,18 @@ impl Default for Timing {
     }
 }
 
+/// One attempt's evidence, judged.
 #[derive(Debug)]
 enum Ended {
+    /// Exit 0, the checksum's OK, every chunk programmed, the erase begun,
+    /// the run done, this image: a flash.
     Verified,
-    Failed(WriterResult),
+    /// Exit 1 after the device was opened, the board's own failure: the one
+    /// case a second erase may follow.
+    Retryable(WriterResult),
+    /// Exit 2, nothing opened or changed: never retried.
+    Refused(WriterResult),
+    /// Anything else, a contradiction or unreadable: held.
     Lost(String),
 }
 
@@ -88,11 +96,18 @@ fn target(t: &Txn, key: &[u8; 32]) -> Result<(u64, String), String> {
     if release.tag != r.tag {
         return Err(format!("the kept feed is {}, the request {}", release.tag, r.tag));
     }
+    // The selection made at the verification, made again from the request's
+    // source build: the same row, or nothing.
+    let source = u32::from_str_radix(r.source_token.trim_start_matches("0x"), 16).map_err(|_| "the request's source token")?;
+    let selected = feed::select(&release, &feed::identify(&release, source), &r.flavor, r.unknown_confirmed)?;
     let b = release
         .builds
         .iter()
         .find(|b| b.flavor == r.flavor && b.token.eq_ignore_ascii_case(token))
         .ok_or_else(|| format!("the kept feed has no {} build {token}", r.flavor))?;
+    if !selected.token.eq_ignore_ascii_case(&b.token) {
+        return Err("the kept feed's selection for this keyboard isn't the journal's target".into());
+    }
     if t.journal.length != Some(b.length) || !t.journal.sha256.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&b.sha256)) {
         return Err("the journal's image disagrees with the signed feed".into());
     }
@@ -100,45 +115,65 @@ fn target(t: &Txn, key: &[u8; 32]) -> Result<(u64, String), String> {
 }
 
 /// One attempt's evidence, judged as a pair: `None` while there's no result.
-fn judge(attempt: &Path, sha256: &str, length: u64, location: &str) -> Result<Option<Ended>, String> {
-    let Some(r) = evidence::result(attempt)? else { return Ok(None) };
-    let lost = |why: &str| Ok(Some(Ended::Lost(format!("{} ({})", why, attempt.display()))));
-    let Some(w) = evidence::writer(attempt)? else {
-        // Only a refusal before the flasher's writer.json can stand alone.
-        return if r.exit == 2 && r.stage == "refused" && !r.erase_started && !r.programmed {
-            Ok(Some(Ended::Failed(r)))
+/// Anything malformed is `Lost` (a durable hold), never an error that leaves
+/// the journal where it was.
+fn judge(attempt: &Path, sha256: &str, length: u64, location: &str) -> Option<Ended> {
+    let lost = |why: String| Some(Ended::Lost(format!("{} ({})", why, attempt.display())));
+    let r = match evidence::result(attempt) {
+        Ok(Some(r)) => r,
+        Ok(None) => return None,
+        Err(e) => return lost(format!("an unreadable result: {e}")),
+    };
+    let w = match evidence::writer(attempt) {
+        Ok(w) => w,
+        Err(e) => return lost(format!("an unreadable writer.json: {e}")),
+    };
+    // The exit the agent itself saw, when it reaped the flasher, must agree.
+    if let Ok(text) = read_regular(&attempt.join(evidence::EXIT)) {
+        if text.trim() != r.exit.to_string() {
+            return lost(format!("the result says exit {} and the process exited {}", r.exit, text.trim()));
+        }
+    }
+    let untouched = !r.erase_started && !r.programmed && r.checksum == "none";
+    let Some(w) = w else {
+        // Only a refusal before the flasher's writer.json stands alone.
+        return if r.exit == 2 && r.stage == "refused" && untouched {
+            Some(Ended::Refused(r))
         } else {
-            lost("a result without writer.json")
+            lost("a result without writer.json".into())
         };
     };
     if w.pid != r.pid || (w.start_sec, w.start_usec) != (r.start_sec, r.start_usec) || w.mode != "flash" || r.mode != "flash" {
-        return lost("writer.json and its result are from different runs");
+        return lost("writer.json and its result are from different runs".into());
     }
-    if !w.sha256.eq_ignore_ascii_case(sha256) || w.length != length || w.location != location {
-        return lost("the flasher was given another image or device");
+    if !w.sha256.eq_ignore_ascii_case(sha256) || w.length != length || w.location != location || !r.sha256.eq_ignore_ascii_case(sha256) {
+        return lost("the flasher was given another image or device".into());
     }
-    if r.verified(sha256) {
-        return Ok(Some(Ended::Verified));
+    match r.exit {
+        0 if r.verified(sha256) && r.erase_started && r.stage == "done" => Some(Ended::Verified),
+        1 if r.checksum != "ok" => Some(Ended::Retryable(r)),
+        2 if untouched => Some(Ended::Refused(r)),
+        _ => lost(format!("a result that contradicts itself: {}", r.summary())),
     }
-    if !r.sha256.is_empty() && !r.sha256.eq_ignore_ascii_case(sha256) {
-        return lost("the flasher's result is for another image");
-    }
-    Ok(Some(Ended::Failed(r)))
 }
 
 /// The attempt's writer, waited for: its judged result, or why there is none.
 fn wait_writer(attempt: &Path, sha256: &str, length: u64, location: &str, hw: &impl Finish, timing: &Timing) -> Result<Ended, String> {
     let started = Instant::now();
     loop {
-        if let Some(e) = judge(attempt, sha256, length, location)? {
+        if let Some(e) = judge(attempt, sha256, length, location) {
             return Ok(e);
         }
-        match evidence::writer(attempt)? {
+        let w = match evidence::writer(attempt) {
+            Ok(w) => w,
+            Err(e) => return Ok(Ended::Lost(format!("an unreadable writer.json: {e}"))),
+        };
+        match w {
             Some(w) => {
                 let state = hw.writer_state(w.pid, w.start_sec, w.start_usec);
                 if state == Liveness::Dead {
                     // Its result may have landed between the two looks.
-                    if let Some(e) = judge(attempt, sha256, length, location)? {
+                    if let Some(e) = judge(attempt, sha256, length, location) {
                         return Ok(e);
                     }
                     return Ok(Ended::Lost(format!("the flasher (PID {}) ended without its result", w.pid)));
@@ -192,6 +227,17 @@ fn own_set(t: &Txn) -> Result<backup::BackupSet, String> {
     if t.journal.backup.as_deref() != Some(dir.as_path()) {
         return Err("the journal's backup set isn't this update's own".into());
     }
+    // Its own directory and files, not links to another set's.
+    let real = |p: &Path, dir: bool| std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.file_type().is_dir() } else { m.file_type().is_file() });
+    if !real(&dir, true) {
+        return Err("the backup set's directory isn't a real directory".into());
+    }
+    for e in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if !real(&p, false) {
+            return Err(format!("{} isn't a regular file", p.display()));
+        }
+    }
     let set = backup::read(&dir)?;
     let r = &t.journal.request;
     if backup::provenance(&set.set)? != backup::Provenance::Native
@@ -207,25 +253,51 @@ fn own_set(t: &Txn) -> Result<backup::BackupSet, String> {
 /// failed, or held. `resumed`: the agent restarted since this transaction's
 /// flasher was started, so nothing is flashed again here. `key` is the update
 /// key the kept feed is checked with again.
-pub fn finish(t: &mut Txn, hw: &impl Finish, key: &[u8; 32], resumed: bool, timing: &Timing, say: &mut dyn FnMut(&str)) -> Result<Phase, String> {
+pub fn finish(
+    t: &mut Txn,
+    hw: &impl Finish,
+    key: &[u8; 32],
+    authorized: Option<(u64, &str)>,
+    resumed: bool,
+    timing: &Timing,
+    say: &mut dyn FnMut(&str),
+) -> Result<Phase, String> {
     let location = t.journal.request.location.clone();
     let (length, sha256) = match target(t, key) {
         Ok(x) => x,
         Err(why) => return hold(t, why),
     };
+    // The live caller's authorized row, kept from the handoff, must be it.
+    if let Some((l, sha)) = authorized {
+        if l != length || !sha.eq_ignore_ascii_case(&sha256) {
+            return hold(t, "the image authorized at the handoff isn't the kept feed's".into());
+        }
+    }
+    // Every attempt before the last exists only because its predecessor
+    // failed in the one retryable way.
+    for k in 1..t.journal.attempts {
+        match judge(&t.dir.join(format!("attempt-{k}")), &sha256, length, &location) {
+            Some(Ended::Retryable(_)) => {}
+            other => return hold(t, format!("attempt {k} before the last isn't a retryable failure: {other:?}")),
+        }
+    }
     let image = t.dir.join("image.bin");
     let mut board = None;
     loop {
         match t.journal.phase.clone() {
             Phase::Flashing => {
                 let n = t.journal.attempts;
+                let attempt = t.dir.join(format!("attempt-{n}"));
                 // A retry made its directory and died before journaling it:
-                // its flasher starts only after the journal, so nothing ran.
+                // its flasher starts only after the journal, so nothing ran;
+                // but only a retryable failure before it could have made it.
                 let next = t.dir.join(format!("attempt-{}", n + 1));
                 if next.is_dir() {
-                    std::fs::remove_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?;
+                    match judge(&attempt, &sha256, length, &location) {
+                        Some(Ended::Retryable(_)) => std::fs::remove_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?,
+                        other => return hold(t, format!("attempt-{} beside attempt {n}'s {other:?}", n + 1)),
+                    }
                 }
-                let attempt = t.dir.join(format!("attempt-{n}"));
                 say(&format!("flashing (attempt {n}): waiting for the flasher"));
                 match wait_writer(&attempt, &sha256, length, &location, hw, timing)? {
                     Ended::Verified => {
@@ -233,16 +305,20 @@ pub fn finish(t: &mut Txn, hw: &impl Finish, key: &[u8; 32], resumed: bool, timi
                         t.set(Phase::Flashed)?;
                     }
                     Ended::Lost(why) => return hold(t, why),
-                    Ended::Failed(r) => {
+                    Ended::Refused(r) | Ended::Retryable(r) => {
+                        let retryable = r.exit == 1;
                         let here = hw.bootloader_id_at(&location).ok().flatten();
                         let same = here.is_some() && here == t.journal.bootloader_id;
-                        if !resumed && n < MAX_ATTEMPTS && same {
+                        // The backup set intact before any second erase.
+                        let set_ok = own_set(t).is_ok();
+                        if retryable && !resumed && n < MAX_ATTEMPTS && same && set_ok {
                             t.journal.notes.push(format!("attempt {n}: {}; flashed again from the same verified image", r.summary()));
                             say(&format!("attempt {n} failed ({}); flashing again", r.summary()));
                             std::fs::create_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?;
                             t.journal.attempts = n + 1;
                             t.set(Phase::Flashing)?;
-                            if let Err(e) = hw.start_flasher(&next, &location, &image, length, &sha256) {
+                            let id = t.journal.bootloader_id.expect("same");
+                            if let Err(e) = hw.start_flasher(&next, &location, id, &image, length, &sha256) {
                                 return hold(t, format!("the flasher's start, attempt {}: {e}", n + 1));
                             }
                             continue;
@@ -267,7 +343,7 @@ pub fn finish(t: &mut Txn, hw: &impl Finish, key: &[u8; 32], resumed: bool, timi
             Phase::Flashed | Phase::Restoring if board.is_none() => {
                 // On a resume, the evidence again before anything is restored.
                 let attempt = t.dir.join(format!("attempt-{}", t.journal.attempts));
-                match judge(&attempt, &sha256, length, &location)? {
+                match judge(&attempt, &sha256, length, &location) {
                     Some(Ended::Verified) => {}
                     Some(Ended::Lost(why)) => return hold(t, why),
                     other => return hold(t, format!("past the flash without a verified result: {other:?}")),

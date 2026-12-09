@@ -81,8 +81,8 @@ impl crate::platform::Platform for Native {
         update_nudge::maybe(state_dir)
     }
 
-    fn firmware_tick(st: &mut crate::status::Status, log: &crate::logfile::Log) -> crate::platform::FirmwareTick {
-        fw_agent::tick(st, log)
+    fn firmware_tick(st: &mut crate::status::Status, log: &crate::logfile::Log, lockchan_quiet: bool) -> crate::platform::FirmwareTick {
+        fw_agent::tick(st, log, lockchan_quiet)
     }
 
     /// Measured on Buzz, 12-07: median 6.2 ms over 200 frames, p10-p90

@@ -155,6 +155,14 @@ struct BundledBuild {
     token: String,
 }
 
+/// The release a token names in the bundled table, if any (for the owner's
+/// words only: never for a decision).
+pub fn bundled_tag(token: u32) -> Option<String> {
+    let table: Bundled = serde_json::from_str(BUNDLED).ok()?;
+    let t = format!("0x{token:08x}");
+    table.builds.into_iter().find(|b| b.token.eq_ignore_ascii_case(&t)).map(|b| b.tag)
+}
+
 /// A feed's own consistency, and its agreement with the bundled table:
 /// well-formed fields, unique history tokens, every build of the release in
 /// the history under its tag, and every bundled token there too.

@@ -279,20 +279,53 @@ fn own_marker() -> std::path::PathBuf {
     marker_dir().join(format!("firmware-{}.active", unsafe { getuid() }))
 }
 
-/// This account's update is running: `txn` named, synced.
+/// This account's update `txn` is running: named in the marker, synced. The
+/// temporary is created exclusively and never through a link (the directory
+/// is shared). An existing marker naming another transaction is kept, and
+/// refuses: that one hasn't ended (F2's first verify, 7).
 pub fn mark_update(txn: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = marker_dir();
     shared_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = own_marker();
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, format!("{}\n", txn.display())).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::File::open(&tmp).and_then(|f| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+    if let Some(other) = marked_update()? {
+        if other != txn {
+            return Err(format!("this account's update {} hasn't ended", other.display()));
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!(".firmware-{}-{}-{nanos}.tmp", unsafe { getuid() }, std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW)
+        .mode(0o644)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let written = f.write_all(format!("{}\n", txn.display()).as_bytes()).and_then(|_| f.sync_all());
+    drop(f);
+    if let Err(e) = written.and_then(|_| std::fs::rename(&tmp, &p)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", p.display()));
+    }
     crate::firmware::txn::sync_dir(&dir)
 }
 
-/// This account's update has ended.
-pub fn clear_update() -> Result<(), String> {
+/// The transaction this account's marker names, if any.
+pub fn marked_update() -> Result<Option<std::path::PathBuf>, String> {
+    match crate::firmware::txn::read_regular(&own_marker()) {
+        Ok(text) => Ok(Some(std::path::PathBuf::from(text.trim()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", own_marker().display())),
+    }
+}
+
+/// This account's update `txn` has ended: its marker goes, and only its.
+pub fn clear_update(txn: &std::path::Path) -> Result<(), String> {
+    if marked_update()?.as_deref() != Some(txn) {
+        return Ok(());
+    }
     match std::fs::remove_file(own_marker()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

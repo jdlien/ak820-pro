@@ -73,7 +73,7 @@ final class Model: ObservableObject {
     /// restarted once, from the bundle as it is now.
     private func restartIfOutdated() {
         refresh()
-        guard service == .enabled, status.fresh, !FirmwareUpdater.active(status),
+        guard service == .enabled, status.fresh, !FirmwareUpdater.busy(),
               let line = status["version"], let mine = Model.appVersion else { return }
         let words = line.split(separator: " ")
         guard words.count > 1, words[0] == "ak820-agent", words[1] != mine else { return }
@@ -110,7 +110,9 @@ final class Model: ObservableObject {
     var firmwareBusy: Bool { FirmwareUpdater.active(status) }
 
     func setOn(_ wanted: Bool) {
-        if !wanted && firmwareBusy { return }
+        // Read now, not the last refresh's: an unregister mid-update is the
+        // teardown the plan rules out.
+        if !wanted && FirmwareUpdater.busy() { return }
         UserDefaults.standard.set(true, forKey: Model.decidedKey)
         do {
             if wanted { try agent.register() } else { try agent.unregister() }
@@ -121,11 +123,11 @@ final class Model: ObservableObject {
     }
 
     private func repairIfStale() {
-        guard !repaired, service == .enabled, !status.fresh, !firmwareBusy else { return }
-        // A transaction past its claim on disk, even with the agent silent:
-        // the agent settles it at its start, and an unregister mid-flash
-        // would be the teardown the plan rules out.
-        if FirmwareUpdater.unfinishedOnDisk() { return }
+        guard !repaired, service == .enabled, !status.fresh else { return }
+        // An update not ended on disk, even with the agent silent: the agent
+        // settles it at its start, and an unregister mid-flash would be the
+        // teardown the plan rules out.
+        if FirmwareUpdater.busy() { return }
         repaired = true
         try? agent.unregister()
         try? agent.register()
@@ -183,7 +185,7 @@ final class Model: ObservableObject {
 
     func restartAgent() {
         // Never under a firmware update: the agent runs it.
-        if FirmwareUpdater.active(AgentStatus.read()) { return }
+        if FirmwareUpdater.busy() { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         p.arguments = ["kickstart", "-k", "gui/\(getuid())/\(Model.label)"]
@@ -233,6 +235,9 @@ final class Model: ObservableObject {
     }
 
     var firmwareText: String {
+        if !firmwareBusy && FirmwareUpdater.inUpdateMode() {
+            return "In update mode: slider to cable, unplug 10 s"
+        }
         guard let token = status.currentBuildToken else { return status.onUSB ? "Reading…" : "Connect by USB to check" }
         let release = Model.releases[token] ?? "build \(token.dropFirst(2))"
         return release + (healthy ? " · healthy" : " · stalling")

@@ -25,6 +25,7 @@ struct FirmwareSheet: View {
         .frame(width: 420)
         .onAppear {
             if let r = running { flavor = r.flavor }
+            fw.reattach(model.status)
         }
     }
 
@@ -106,6 +107,9 @@ struct FirmwareSheet: View {
         HStack {
             Spacer()
             if ended {
+                if fw.canRetry {
+                    Button(fw.phase == "held" ? "Try Again" : "Restore Again") { fw.retry() }
+                }
                 Button("Close") { fw.reset(); shown = false }.keyboardShortcut(.defaultAction)
             } else {
                 Button(fw.cancelling ? "Cancelling…" : "Cancel") { fw.cancel() }

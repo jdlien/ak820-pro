@@ -22,6 +22,10 @@ use crate::firmware::txn::{self, Decision};
 use super::device::{self, Device};
 use super::discovery::{usb_devices, usb_locations};
 
+/// The flasher fork's version this agent drives (`--registry-id` and the
+/// strict open arrived in it): an older fork is refused.
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.2";
+
 pub const SONIX_VID: i64 = 0x0C45;
 pub const BOOTLOADER_PID: i64 = 0x7140;
 const KEYBOARD_VID: i64 = crate::hid::VID as i64;
@@ -114,15 +118,54 @@ pub fn usb_now() -> Result<(Vec<String>, Vec<String>), String> {
     Ok((s(usb_locations(KEYBOARD_VID, KEYBOARD_PID)?), s(usb_locations(SONIX_VID, BOOTLOADER_PID)?)))
 }
 
-/// The registry ID of update mode at `location` when it is alone: exactly
-/// one update mode on USB, there, and no keyboard.
+/// One look at the registry: the keyboards' locations, and every update
+/// mode with its registry ID.
+pub struct UsbSnapshot {
+    pub keyboards: Vec<String>,
+    pub bootloaders: Vec<(String, u64)>,
+}
+
+impl UsbSnapshot {
+    pub fn now() -> Result<UsbSnapshot, String> {
+        Ok(UsbSnapshot {
+            keyboards: usb_locations(KEYBOARD_VID, KEYBOARD_PID)?.into_iter().map(|l| l.to_string()).collect(),
+            bootloaders: usb_devices(SONIX_VID, BOOTLOADER_PID)?.into_iter().map(|(l, id)| (l.to_string(), id)).collect(),
+        })
+    }
+
+    /// Update mode alone at `location`: exactly one on USB, there, and no
+    /// keyboard. Its registry ID.
+    pub fn alone_at(&self, location: &str) -> Option<u64> {
+        match self.bootloaders.as_slice() {
+            [(l, id)] if self.keyboards.is_empty() && l == location => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+/// The registry ID of update mode at `location` when it is alone.
 pub fn bootloader_alone_at(location: &str) -> Result<Option<u64>, String> {
-    let keyboards = usb_locations(KEYBOARD_VID, KEYBOARD_PID)?;
-    let boots = usb_devices(SONIX_VID, BOOTLOADER_PID)?;
-    Ok(match boots.as_slice() {
-        [(l, id)] if keyboards.is_empty() && l.to_string() == location => Some(*id),
+    Ok(UsbSnapshot::now()?.alone_at(location))
+}
+
+/// The owner's words for update mode, for the firmware the keyboard runs:
+/// v0.6.0 and later have Bootloader under Diagnostics, v0.2.0 to v0.5.0 at
+/// the top of the menu's second page, anything else Fn+Esc alone.
+pub fn update_mode_prompt(source_tag: Option<&str>) -> String {
+    let v = source_tag.and_then(|t| {
+        let mut p = t.trim_start_matches('v').split('.').map(|x| x.parse::<u32>().ok());
+        Some((p.next()??, p.next()??, p.next()??))
+    });
+    let menu = match v {
+        Some(v) if v >= (0, 6, 0) => Some("or press Fn and click the knob, then choose Diagnostics > Bootloader"),
+        Some(v) if v >= (0, 2, 0) => Some("or press Fn and click the knob, then choose Bootloader at the top of the menu's second page"),
         _ => None,
-    })
+    };
+    let how = match menu {
+        Some(m) => format!("press Fn+Esc, {m}"),
+        None => "press Fn+Esc".into(),
+    };
+    format!("Put the keyboard in update mode: {how}. The keyboard will look off until the update finishes.")
 }
 
 pub struct MacHw<'a> {
@@ -135,6 +178,8 @@ pub struct MacHw<'a> {
     pub txn_dir: Option<PathBuf>,
     /// Progress for the window or the terminal.
     pub say: &'a dyn Fn(&str),
+    /// The words for update mode, for the firmware the keyboard runs.
+    pub prompt: String,
     /// The board's handle is gone (it left for update mode).
     pub left: Cell<bool>,
 }
@@ -145,10 +190,7 @@ impl MacHw<'_> {
     }
 
     fn manual_prompt(&self) {
-        (self.say)(
-            "Put the keyboard in update mode: press Fn+Esc, or press Fn and click the knob, then choose Diagnostics > Bootloader. \
-             The keyboard will look off until the update finishes.",
-        );
+        (self.say)(&self.prompt);
     }
 }
 
@@ -170,7 +212,16 @@ impl Hardware for MacHw<'_> {
         let busy_until = (Instant::now() + Duration::from_secs(60)).min(deadline);
         let mut prompted = false;
         let (mut power, mut read_at);
+        // A jump needs room after it to be seen: one sent at the deadline
+        // would leave an intact keyboard in update mode, timed out.
+        let room = Duration::from_secs(30);
         loop {
+            if self.cancelled() {
+                return Err("cancelled".into());
+            }
+            if Instant::now() + room >= deadline {
+                return Err("no time left to ask for update mode".into());
+            }
             // The power, read and admitted immediately before every jump:
             // nothing leaves QMK on a reserve or an unknown supply.
             power = self.power();
@@ -184,10 +235,7 @@ impl Hardware for MacHw<'_> {
                 Jump::Busy(why) if Instant::now() < busy_until => {
                     let why = if why == 1 { "a key moved in the last 2 s" } else { "Bluetooth key releases not yet delivered" };
                     (self.say)(&format!("the keyboard is busy ({why}): asking again"));
-                    std::thread::sleep(Duration::from_secs(2));
-                    if self.cancelled() {
-                        return Err("cancelled".into());
-                    }
+                    std::thread::sleep(Duration::from_secs(2).min(busy_until.saturating_duration_since(Instant::now())));
                 }
                 Jump::Unhandled | Jump::Busy(_) | Jump::Failed(_) => {
                     self.manual_prompt();
@@ -198,17 +246,19 @@ impl Hardware for MacHw<'_> {
         }
         let jumped_at = Instant::now();
         while Instant::now() < deadline {
-            let (keyboards, bootloaders) = usb_now()?;
-            if !bootloaders.is_empty() {
+            // One snapshot: the count and the ID from the same look.
+            let snap = UsbSnapshot::now()?;
+            let keyboards = &snap.keyboards;
+            if !snap.bootloaders.is_empty() {
                 self.left.set(true);
-                let at = if bootloaders.iter().any(|b| b == location) { location.to_string() } else { bootloaders[0].clone() };
+                let at = if snap.bootloaders.iter().any(|(b, _)| b == location) { location.to_string() } else { snap.bootloaders[0].0.clone() };
                 return Ok(BootloaderSeen {
                     location: at,
                     keyboards: keyboards.len(),
-                    bootloaders: bootloaders.len(),
+                    bootloaders: snap.bootloaders.len(),
                     power,
                     power_age: read_at.elapsed(),
-                    id: bootloader_alone_at(location)?,
+                    id: snap.alone_at(location),
                 });
             }
             if self.cancelled() {
@@ -234,7 +284,7 @@ impl Hardware for MacHw<'_> {
         bootloader_alone_at(location)
     }
 
-    fn start_flasher(&self, attempt: &Path, location: &str, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
+    fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
         let log = File::create(attempt.join(evidence::LOG)).map_err(|e| format!("{}: {e}", attempt.display()))?;
         let err = log.try_clone().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&self.flasher);
@@ -250,6 +300,8 @@ impl Hardware for MacHw<'_> {
             .arg(sha256)
             .arg("--evidence")
             .arg(attempt)
+            .arg("--registry-id")
+            .arg(bootloader_id.to_string())
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(err);
@@ -261,9 +313,17 @@ impl Hardware for MacHw<'_> {
         }
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", self.flasher.display()))?;
         (self.say)(&format!("the flasher started (PID {})", child.id()));
-        // Reaped here, so a finished flasher's PID is gone, not a zombie.
+        // Reaped here, so a finished flasher's PID is gone, not a zombie; its
+        // exit status recorded beside its evidence, which must agree with it.
+        let exit_file = attempt.join(evidence::EXIT);
         std::thread::spawn(move || {
-            let _ = child.wait();
+            if let Ok(status) = child.wait() {
+                let code = status.code().map_or_else(|| "signal".to_string(), |c| c.to_string());
+                let tmp = exit_file.with_extension("tmp");
+                if std::fs::write(&tmp, format!("{code}\n")).is_ok() {
+                    let _ = std::fs::rename(&tmp, &exit_file);
+                }
+            }
         });
         Ok(())
     }
@@ -316,20 +376,20 @@ pub fn flasher_runs(flasher: &Path) -> Result<(), String> {
         .output()
         .map_err(|e| format!("the flasher {}: {e}", flasher.display()))?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if text.contains("ak820pro") {
+    if text.split_whitespace().any(|w| w == FLASHER_VERSION) {
         Ok(())
     } else {
-        Err(format!("the flasher {} isn't our fork (it says {:?})", flasher.display(), text.trim()))
+        Err(format!("the flasher {} isn't our fork's {FLASHER_VERSION} (it says {:?})", flasher.display(), text.trim()))
     }
 }
 
 /// Send the keyboard in update mode at `location` back to its firmware,
 /// nothing erased (`--reboot-only`), and wait for the flasher.
-pub fn reboot_only(flasher: &Path, location: &str, dir: &Path) -> Result<(), String> {
+pub fn reboot_only(flasher: &Path, location: &str, bootloader_id: u64, dir: &Path) -> Result<(), String> {
     let log = File::create(dir.join("reboot-only.log")).map_err(|e| format!("{}: {e}", dir.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let status = Command::new(flasher)
-        .args(["--vidpid", "0c45/7140", "--location", location, "--reboot-only"])
+        .args(["--vidpid", "0c45/7140", "--location", location, "--reboot-only", "--registry-id", &bootloader_id.to_string()])
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(err)
@@ -345,6 +405,14 @@ pub fn reboot_only(flasher: &Path, location: &str, dir: &Path) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_update_mode_prompt_is_worded_for_the_running_firmware() {
+        assert!(update_mode_prompt(Some("v0.6.0")).contains("Diagnostics > Bootloader"));
+        assert!(update_mode_prompt(Some("v0.3.1")).contains("top of the menu's second page"));
+        let plain = update_mode_prompt(None);
+        assert!(plain.contains("Fn+Esc") && !plain.contains("knob"));
+    }
 
     #[test]
     fn this_process_start_time_is_readable_and_another_pid_is_not_this_one() {

@@ -100,7 +100,7 @@ pub trait Hardware {
     /// evidence, the location, the verified image, its length and SHA-256.
     /// The flasher checks the length and digest itself, on the bytes it will
     /// program.
-    fn start_flasher(&self, attempt: &Path, location: &str, image: &Path, length: u64, sha256: &str) -> Result<(), String>;
+    fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String>;
 }
 
 pub struct Inputs<'a> {
@@ -115,8 +115,9 @@ pub struct Inputs<'a> {
 /// How the run ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The flasher started: F2's reconciliation takes it from here.
-    HandedOff { attempt: PathBuf },
+    /// The flasher started: F2's reconciliation takes it from here, with the
+    /// authorized image's length and digest.
+    HandedOff { attempt: PathBuf, length: u64, sha256: String },
     /// This ID ran before: its recorded phase (`None`: claimed and never
     /// journaled, cancelled at the agent's start).
     Recorded(Option<Phase>),
@@ -507,13 +508,14 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     let attempt = t.dir.join(format!("attempt-{}", t.journal.attempts));
     std::fs::create_dir(&attempt).map_err(|e| format!("{}: {e}", attempt.display()))?;
     t.set(Phase::Flashing)?;
-    if let Err(e) = hw.start_flasher(&attempt, &location, &kept_image, build.length, &build.sha256) {
+    let id = seen.id.expect("identified");
+    if let Err(e) = hw.start_flasher(&attempt, &location, id, &kept_image, build.length, &build.sha256) {
         // Started or not is the writer's evidence's to say (F2): held, not
         // failed, so nothing reflashes on a guess.
         t.hold(format!("the flasher's start: {e}"))?;
         return Ok(Outcome::Stopped(t.journal.phase.clone()));
     }
-    Ok(Outcome::HandedOff { attempt })
+    Ok(Outcome::HandedOff { attempt, length: build.length, sha256: build.sha256 })
 }
 
 #[cfg(test)]
@@ -671,7 +673,8 @@ mod tests {
             assert_eq!(location, HERE);
             Ok(self.boot_id.get())
         }
-        fn start_flasher(&self, attempt: &Path, location: &str, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
+        fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
+            assert_eq!(bootloader_id, 7, "the seen instance");
             self.flashes.set(self.flashes.get() + 1);
             assert!(attempt.is_dir());
             self.args.borrow_mut().push((image.to_path_buf(), location.into(), length, sha256.into()));
@@ -800,7 +803,7 @@ mod tests {
         let hw = Hw::good();
         let run = rig.run(&kb, &hw, "u1");
         match &run.outcome {
-            Outcome::HandedOff { attempt } => assert!(attempt.ends_with("attempt-1")),
+            Outcome::HandedOff { attempt, .. } => assert!(attempt.ends_with("attempt-1")),
             other => panic!("{other:?}"),
         }
         assert!(run.lock.is_some(), "the lock goes to the caller");
@@ -1074,7 +1077,7 @@ mod tests {
         let rig = Rig::new("f2-ok");
         let (hw, mut t, back) = handed_off(&rig, "u1", vec![OK]);
         let original = Keyboard::new();
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert_eq!(phase, Phase::Done, "{:?}", t.journal.notes);
         assert_eq!(*back.km.keymap.borrow(), *original.km.keymap.borrow(), "the keymap restored");
         assert_eq!(hw.flashes.get(), 1);
@@ -1085,7 +1088,7 @@ mod tests {
     fn a_failed_checksum_flashes_once_more_from_the_same_image_then_holds() {
         let rig = Rig::new("f2-retry");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
-        assert_eq!(finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         assert_eq!(hw.flashes.get(), 2);
         let args = hw.args.borrow();
         assert_eq!(args[0], args[1], "the same verified image, location, length and digest");
@@ -1094,7 +1097,7 @@ mod tests {
 
         let rig = Rig::new("f2-retry2");
         let (hw, mut t, back) = handed_off(&rig, "u1", vec![BAD_SUM, BAD_SUM, OK]);
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(phase, Phase::Held { .. }), "{phase:?}");
         assert_eq!(hw.flashes.get(), 2, "two attempts, no third");
         assert!(back.km.keymap.borrow().iter().all(|&b| b == 0x01), "nothing restored");
@@ -1105,7 +1108,7 @@ mod tests {
     fn a_resume_never_flashes_again() {
         let rig = Rig::new("f2-resume");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
-        let phase = finish(&mut t, &hw, &test_key::public(), true, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(phase, Phase::Held { .. }), "{phase:?}");
         assert_eq!(hw.flashes.get(), 1);
     }
@@ -1114,7 +1117,7 @@ mod tests {
     fn nothing_erased_and_alone_in_update_mode_fails_rather_than_holds() {
         let rig = Rig::new("f2-unopened");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![NOT_OPENED, NOT_OPENED]);
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Failed { at, .. } if at == "flashing"), "{phase:?}");
         assert_eq!(hw.flashes.get(), 2);
         assert!(classified(&t).starts_with("Finished(Failed"), "{}", classified(&t));
@@ -1124,7 +1127,7 @@ mod tests {
         let rig = Rig::new("f2-unopened2");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![NOT_OPENED]);
         hw.boot_id.set(Some(8));
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Failed { at, .. } if at == "flashing"), "{phase:?}");
         assert_eq!(hw.flashes.get(), 1, "another device instance gets no retry");
         assert!(!t.journal.left_in_update_mode);
@@ -1134,19 +1137,19 @@ mod tests {
     fn a_writer_without_its_result_holds_and_a_live_one_is_waited_for() {
         let rig = Rig::new("f2-lost");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![None]);
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("without its result")), "{phase:?}");
         // Alive past the limit: held, never flashed again.
         let rig = Rig::new("f2-slow");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![None]);
         hw.alive.set(true);
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("still running")), "{phase:?}");
         assert_eq!(hw.flashes.get(), 1);
         // No evidence at all.
         let rig = Rig::new("f2-none");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![]);
-        assert!(matches!(finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
+        assert!(matches!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
     }
 
     #[test]
@@ -1156,14 +1159,14 @@ mod tests {
         let other = std::rc::Rc::new(Keyboard::with_token(0x22222222));
         other.km.keymap.borrow_mut().fill(0x01);
         *hw.back.borrow_mut() = Some(other.clone());
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("0x22222222")), "{phase:?}");
         assert!(other.km.writes.borrow().is_empty(), "nothing written to it");
 
         let rig = Rig::new("f2-gone");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
         *hw.back.borrow_mut() = None;
-        assert!(matches!(finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
+        assert!(matches!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
     }
 
     #[test]
@@ -1174,7 +1177,7 @@ mod tests {
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM]);
         std::fs::create_dir(t.dir.join("attempt-2")).unwrap();
         assert!(classified(&t).starts_with("Open"), "the pipeline's own order: {}", classified(&t));
-        let phase = finish(&mut t, &hw, &test_key::public(), true, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(phase, Phase::Held { .. }), "a resume never reflashes: {phase:?}");
         assert!(!t.dir.join("attempt-2").exists());
         assert_eq!(hw.flashes.get(), 1);
@@ -1184,7 +1187,7 @@ mod tests {
     fn an_erase_by_any_attempt_holds_even_when_the_last_erased_nothing() {
         let rig = Rig::new("f2-erased-before");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, NOT_OPENED]);
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(phase, Phase::Held { .. }), "{phase:?}");
         assert!(classified(&t).starts_with("Blocked"));
     }
@@ -1196,14 +1199,14 @@ mod tests {
         let rig = Rig::new("f2-nowriter");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
         std::fs::remove_file(t.dir.join("attempt-1").join(evidence::WRITER)).unwrap();
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("without writer.json")), "{phase:?}");
         // writer.json from another process.
         let rig = Rig::new("f2-otherpid");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
         let sha = t.journal.sha256.clone().unwrap();
         std::fs::write(t.dir.join("attempt-1").join(evidence::WRITER), writer_json(999, &sha, t.journal.length.unwrap())).unwrap();
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("different runs")), "{phase:?}");
         // A failed result for another image: held, not retried.
         let rig = Rig::new("f2-otherimage");
@@ -1213,7 +1216,7 @@ mod tests {
             result_json(1, "verify", true, true, "failed", &"ab".repeat(32)),
         )
         .unwrap();
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(phase, Phase::Held { .. }), "{phase:?}");
         assert_eq!(hw.flashes.get(), 1);
     }
@@ -1225,7 +1228,7 @@ mod tests {
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
         t.journal.sha256 = Some("cd".repeat(32));
         t.set(Phase::Flashing).unwrap();
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("signed feed")), "{phase:?}");
         assert_eq!(hw.flashes.get(), 1);
         // A journal naming another backup set: nothing restored.
@@ -1233,7 +1236,7 @@ mod tests {
         let (hw, mut t, back) = handed_off(&rig, "u1", vec![OK]);
         t.journal.backup = Some(rig.root.join("elsewhere"));
         t.set(Phase::Flashing).unwrap();
-        let phase = finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("own")), "{phase:?}");
         assert!(back.km.writes.borrow().is_empty(), "nothing written");
     }
@@ -1243,11 +1246,11 @@ mod tests {
         let rig = Rig::new("f2-retry-held");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
         *hw.back.borrow_mut() = None; // late: held
-        assert!(matches!(finish(&mut t, &hw, &test_key::public(), false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
+        assert!(matches!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
         assert_eq!(t.journal.held_from.as_deref(), Some("flashed"));
         *hw.back.borrow_mut() = Some(std::rc::Rc::new(Keyboard::with_token(0x11111111)));
         t.retry_by_owner().unwrap();
-        assert_eq!(finish(&mut t, &hw, &test_key::public(), true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         assert_eq!(hw.flashes.get(), 1, "the retry finishes from the evidence");
     }
 
@@ -1269,7 +1272,7 @@ mod tests {
         let (hw, mut t, back) = handed_off(&rig, "u1", vec![OK]);
         t.set(Phase::Flashed).unwrap();
         t.set(Phase::Restoring).unwrap();
-        assert_eq!(finish(&mut t, &hw, &test_key::public(), true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         assert_eq!(*back.km.keymap.borrow(), *Keyboard::new().km.keymap.borrow());
     }
 
@@ -1292,5 +1295,47 @@ mod tests {
         r[23] = 0x80;
         r[31] = 2;
         assert_eq!(power_of(&r), Power::Unknown, "a firmware before the gauge's v3");
+    }
+
+    #[test]
+    fn a_result_that_contradicts_itself_holds_and_a_refusal_is_never_retried() {
+        let rig = Rig::new("f2-contradiction");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![Some((0, "verify", true, true, "failed"))]);
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("contradicts")), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 1);
+        // Refused at its open (another update mode on USB): nothing touched,
+        // and never a second attempt.
+        let rig = Rig::new("f2-refused");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![Some((2, "open", false, false, "none"))]);
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Failed { at, .. } if at == "flashing"), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 1);
+        // The authorized image at the handoff must be the kept feed's.
+        let rig = Rig::new("f2-authorized");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let phase = finish(&mut t, &hw, &test_key::public(), Some((1, "ab")), false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("authorized")), "{phase:?}");
+    }
+
+    #[test]
+    fn the_owners_retry_is_checked_as_recovery_judges_it() {
+        let rig = Rig::new("f2-owner-retry");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        *hw.back.borrow_mut() = None;
+        assert!(matches!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Held { .. }));
+        let lock = txn::try_lock_board(&rig.root.join("own.lock")).unwrap().unwrap();
+        let root = rig.root.join("txn");
+        // Another update standing refuses it.
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::fs::write(root.join("other").join("journal.json"), "{").unwrap();
+        assert!(txn::owner_retry(&root, "u1", &lock).unwrap_err().contains("other updates"));
+        std::fs::remove_dir_all(root.join("other")).unwrap();
+        // The erase's decision gone: refused.
+        std::fs::rename(t.dir.join("decision"), t.dir.join("decision.away")).unwrap();
+        assert!(txn::owner_retry(&root, "u1", &lock).is_err());
+        std::fs::rename(t.dir.join("decision.away"), t.dir.join("decision")).unwrap();
+        let t2 = txn::owner_retry(&root, "u1", &lock).unwrap();
+        assert_eq!(t2.journal.phase, Phase::Flashed);
     }
 }

@@ -732,10 +732,14 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
             }
             State::BeforeDecision(mut t) => {
                 t.journal.notes.push("cancelled at the agent's restart, before anything was erased".into());
+                // Its own update mode, if one was seen, may still be waiting:
+                // the caller's settle sends it back when it can prove it.
+                t.journal.left_in_update_mode = t.journal.bootloader_id.is_some();
                 t.set(Phase::Cancelled)?;
             }
             State::AuthorizedNotStarted(mut t) => {
                 t.journal.notes.push("the agent stopped after deciding to flash and before starting the flasher: nothing was written; the keyboard may be waiting in update mode".into());
+                t.journal.left_in_update_mode = t.journal.bootloader_id.is_some();
                 t.fail("authorized", "the agent stopped before the flasher started")?;
             }
             State::Open(t) => found.open.push(t),
@@ -743,6 +747,49 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
         }
     }
     Ok(found)
+}
+
+/// The owner's retry of `id` (a hold at or past `flashing`, or Restore
+/// Again), checked under the lock as recovery would judge it: no other
+/// update stands; the erase was decided; the attempts are in order; then
+/// back to the phase to finish from (F2's first verify, 3).
+pub fn owner_retry(root: &Path, id: &str, _held: &BoardLock) -> Result<Txn, String> {
+    if !valid_id(id) {
+        return Err(format!("not an update ID: {id}"));
+    }
+    let others: Vec<_> = blockers(root)?.into_iter().filter(|(b, _)| b != id).collect();
+    if !others.is_empty() {
+        return Err(format!("other updates stand first: {others:?}"));
+    }
+    let dir = root.join(id);
+    if !fs::symlink_metadata(&dir).map_err(|e| io(&dir, e))?.file_type().is_dir() {
+        return Err(format!("{}: not a directory", dir.display()));
+    }
+    let entries = names(&dir)?;
+    let j = match journal_state(&dir)? {
+        JournalState::Read(j) => *j,
+        JournalState::Missing => return Err("no journal".into()),
+        JournalState::Unreadable(why) => return Err(why),
+    };
+    if entries.iter().any(|e| e == RECOVERED) {
+        return Err("a never-journaled marker beside the journal".into());
+    }
+    if decision(&dir)? != Some(Decision::Authorize) {
+        return Err("the erase was never decided: nothing past the flash to retry".into());
+    }
+    if j.attempts < 1 || !attempts_match(&dir, &entries, j.attempts, false)? {
+        return Err("the attempts aren't in order".into());
+    }
+    let mut t = Txn { dir, journal: j };
+    t.retry_by_owner()?;
+    Ok(t)
+}
+
+/// Whether an ended transaction still says it left its keyboard in update
+/// mode: cleanup a crash cut short, for the caller's settle.
+pub fn any_left_in_update_mode(root: &Path) -> bool {
+    let Ok(dirs) = transaction_dirs(root) else { return false };
+    dirs.iter().any(|(_, d)| read_journal(d).is_ok_and(|j| j.left_in_update_mode && j.phase.finished()))
 }
 
 /// Whether [`recover`] has anything to act on: what it settles or resumes,

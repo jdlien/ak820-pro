@@ -6,6 +6,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         !Updates.shared.background
     }
 
+    /// Never quit under a firmware update: Sparkle installs a pending update
+    /// at termination, and that restarts the agent running the flash. The
+    /// app waits for the update to end, then quits.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.busy() }
+        guard busy else { return .terminateNow }
+        Task { @MainActor in
+            while FirmwareUpdater.busy() {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
         if Updates.shared.background {

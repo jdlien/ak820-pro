@@ -47,8 +47,10 @@ spike (`SPIKE_DIR` was a scratch directory).
 
 The real job runs the agent from the app bundle (`BundleProgram`,
 `AssociatedBundleIdentifiers`, `ProcessType` Standard), registered by
-SMAppService. Part two runs the agent's own writer launch (the flasher with
-`--evidence`, on a board that isn't in the bootloader, so it opens nothing)
-from an app build. It tears the agent down by `kickstart -k`, then by the
-app's switch (unregister, then register), and checks that the same PID and
-start time leave a result.
+SMAppService. Part two tears that agent down while its writer demonstrably
+runs: during a real flash on white (the flasher programs for about half a
+minute), by `kickstart -k`, then in a second flash by the app's switch
+(unregister, then register). The same PID and start time must leave a
+verified result, and the restarted agent must restore from it. A flasher
+aimed at an absent device no longer serves: the fork's strict open now
+refuses at once (codex, F2's first verify).

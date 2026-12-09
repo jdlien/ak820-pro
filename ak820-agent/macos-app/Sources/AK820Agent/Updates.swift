@@ -36,7 +36,7 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     nonisolated func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
         // Never under a firmware update: replacing the app would restart the
         // agent that runs it.
-        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.active(AgentStatus.read()) }
+        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.busy() }
         if busy {
             throw NSError(domain: "com.jdlien.ak820pro.app", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "Not now: the keyboard's firmware is being updated."])
@@ -77,10 +77,10 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     /// to end: replacing the app restarts the agent that runs it (F2's
     /// review, 12).
     nonisolated func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
-        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.active(AgentStatus.read()) || FirmwareUpdater.unfinishedOnDisk() }
+        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.busy() }
         guard busy else { return false }
         Task { @MainActor in
-            while FirmwareUpdater.active(AgentStatus.read()) || FirmwareUpdater.unfinishedOnDisk() {
+            while FirmwareUpdater.busy() {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
             installHandler()

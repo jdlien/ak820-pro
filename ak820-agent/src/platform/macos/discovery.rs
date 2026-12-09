@@ -213,7 +213,10 @@ pub fn usb_devices(vid: i64, pid: i64) -> Result<Vec<(i64, u64)>, String> {
             }
             let service = Io(service);
             let mut registry_id = 0u64;
-            IORegistryEntryGetRegistryEntryID(service.0, &mut registry_id);
+            let kr = IORegistryEntryGetRegistryEntryID(service.0, &mut registry_id);
+            if kr != 0 || registry_id == 0 {
+                return Err(format!("a {vid:04x}:{pid:04x} device's registry ID: {}", ioreturn_name(kr)));
+            }
             match property(service.0, "locationID").and_then(|v| v.to_i64()) {
                 Some(l) => out.push((l, registry_id)),
                 None => return Err(format!("a {vid:04x}:{pid:04x} device with no locationID")),

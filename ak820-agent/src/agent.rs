@@ -394,7 +394,12 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
 
         // A firmware update (macOS, the app's request): while it runs, the
         // board is its alone; only the heartbeat goes on.
-        match P::firmware_tick(&mut st, &log) {
+        // Quiet: not granted, nothing being sent, no restore pending.
+        let lockchan_quiet = lockchan.as_ref().is_none_or(|lc| {
+            let s = lc.status();
+            !lc.granted() && !s.restore_pending && s.state != "sending"
+        });
+        match P::firmware_tick(&mut st, &log, lockchan_quiet) {
             crate::platform::FirmwareTick::Busy => {
                 // The lock lights pause too: the board is the update's alone
                 // (F2's review, 11).

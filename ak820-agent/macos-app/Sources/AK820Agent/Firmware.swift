@@ -247,22 +247,78 @@ final class FirmwareUpdater: ObservableObject {
         return ["", "claimed", "verified", "backed-up", "awaiting-bootloader"].contains(phase)
     }
 
-    /// An update runs: the app keeps its hands off the agent.
+    /// An update runs in a live agent (its status fresh, so a dead one's
+    /// stale word doesn't hold the app forever).
     static func active(_ status: AgentStatus) -> Bool {
-        status["firmware_active"] == "true"
+        status.fresh && status["firmware_active"] == "true"
     }
 
-    /// An update past its claim and not finished, by its journal on disk:
-    /// at or past the handoff, the agent must be left to settle it.
+    /// An update not ended, by its journal on disk: claimed and not yet done,
+    /// failed, cancelled or held. The agent settles it; the app leaves it be.
     static func unfinishedOnDisk() -> Bool {
         let fm = FileManager.default
         guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return false }
         for id in ids where id != "requests" && id != "staged" {
             let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
             guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
-            if case .word(let w) = j.phase, ["authorized", "flashing", "flashed", "restoring"].contains(w) { return true }
+            if case .word(let w) = j.phase, !["done", "cancelled"].contains(w) { return true }
         }
         return false
+    }
+
+    /// The one test for every operation that could interrupt an update: the
+    /// switch, a restart, a repair, an installation and quitting. It needs a
+    /// live agent: one that's gone isn't interrupted (the flasher outlives
+    /// it, and its restart resumes from the evidence), and the app must stay
+    /// able to quit and to repair it.
+    static func busy() -> Bool {
+        let status = AgentStatus.read()
+        return status.fresh && (status["firmware_active"] == "true" || unfinishedOnDisk())
+    }
+
+    /// A keyboard in update mode on USB (and none on its firmware), read
+    /// from the registry with nothing opened.
+    static func inUpdateMode() -> Bool {
+        func count(_ product: Int) -> Int {
+            guard let matching = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary? else { return 0 }
+            matching["idVendor"] = 0x0C45
+            matching["idProduct"] = product
+            var iter: io_iterator_t = 0
+            guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { return 0 }
+            defer { IOObjectRelease(iter) }
+            var n = 0
+            while case let s = IOIteratorNext(iter), s != 0 { n += 1; IOObjectRelease(s) }
+            return n
+        }
+        return count(0x7140) > 0 && count(0x8009) == 0
+    }
+
+    /// Reattach to an update the agent runs (the window reopened).
+    func reattach(_ status: AgentStatus) {
+        guard case .idle = step, Self.active(status), let id = status["firmware_id"], id.hasPrefix("app-") else { return }
+        step = .waiting(id: id)
+        follow(id)
+    }
+
+    /// Try Again (a hold) or Restore Again (a failed restore): the agent
+    /// checks it as recovery would, then finishes from the evidence.
+    func retry() {
+        guard case .finished(let id, _) = step else { return }
+        let inbox = Self.stateDir.appendingPathComponent("requests")
+        try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let tmp = inbox.appendingPathComponent(".\(id).retry.tmp")
+        guard (try? Data().write(to: tmp)) != nil,
+              (try? FileManager.default.moveItem(at: tmp, to: inbox.appendingPathComponent("\(id).retry"))) != nil else { return }
+        phase = "retrying"
+        progress = "Trying again…"
+        step = .waiting(id: id)
+        follow(id)
+    }
+
+    /// Whether the agent can try the ended update again.
+    var canRetry: Bool {
+        guard case .finished(_, let ok) = step, !ok else { return false }
+        return phase == "held" || progress.hasPrefix("Stopped (restoring)")
     }
 
     func reset() {

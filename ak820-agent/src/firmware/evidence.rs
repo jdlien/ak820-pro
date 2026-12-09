@@ -15,6 +15,8 @@ pub const WRITER: &str = "writer.json";
 pub const RESULT: &str = "writer-result.json";
 /// The flasher's log, beside its evidence.
 pub const LOG: &str = "flasher.log";
+/// The flasher's exit status as the agent that reaped it saw it.
+pub const EXIT: &str = "exit-status";
 
 /// Who opened (or was about to open) the device, with which image.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
