@@ -66,6 +66,8 @@ pub struct View {
     pub bluetooth: String,
     pub updates: String,
     pub update_button: Option<(&'static str, Hit)>,
+    /// Why the last check or install failed, whole: wrapped under the row.
+    pub update_detail: Option<String>,
 }
 
 pub const CLASS: PCWSTR = w!("AK820AgentWindow");
@@ -526,7 +528,13 @@ fn paint(win: &mut Window) -> windows::core::Result<f32> {
     row(y, '\u{E930}', match view.healthy { Some(true) => GREEN, Some(false) => RED, None => GRAY }, "Firmware", &view.firmware, right)?;
     y += ROW_H + 14.0;
 
-    let g2 = rect(x0, y, inner, ROW_H * 2.0);
+    // Why an update check or install failed, whole, wrapped under its row.
+    let detail_x = x0 + 12.0 + TILE + 10.0;
+    let detail_h = match &view.update_detail {
+        Some(d) => measure(dw, &fmt.small_wrap, d, right - detail_x).1.ceil() + 10.0,
+        None => 0.0,
+    };
+    let g2 = rect(x0, y, inner, ROW_H * 2.0 + detail_h);
     round(g2, 8.0, pal.group)?;
     outline(g2, 8.0, pal.border)?;
     row(y, '\u{E702}', INDIGO, "Bluetooth", &view.bluetooth, right)?;
@@ -538,7 +546,16 @@ fn paint(win: &mut Window) -> windows::core::Result<f32> {
         value_right = right - bw - 8.0;
     }
     row(y, '\u{E896}', GRAY, "Updates", &view.updates, value_right)?;
-    y += ROW_H + 12.0;
+    y += ROW_H;
+    if let Some(d) = &view.update_detail {
+        let b = brush(pal.warning)?;
+        let t = wide(d);
+        unsafe {
+            rt.DrawText(&t, &fmt.small_wrap, &rect(detail_x, y - 6.0, right - detail_x, detail_h), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL)
+        };
+        y += detail_h;
+    }
+    y += 12.0;
 
     // The links: the accent, lightened on dark as Windows draws its links.
     let link_c = pal.accent;

@@ -132,6 +132,7 @@ fn window() {
                 bluetooth: "Not in use".into(),
                 updates: "Up to date (0.6.0)".into(),
                 update_button: Some(("Check", ui::Hit::Check)),
+                update_detail: None,
                 ..Default::default()
             },
         );

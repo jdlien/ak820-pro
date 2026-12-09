@@ -39,7 +39,10 @@ pub enum Updates {
     UpToDate,
     Available(update::Offer),
     Downloading(i16),
+    /// The check failed: why.
     Failed(String),
+    /// The download or its checks failed, before anything was installed: why.
+    InstallFailed(String),
 }
 
 pub struct Shared {
@@ -395,7 +398,7 @@ pub fn offer_install(owner: Option<HWND>) {
                 Ok(()) => {}
                 Err(e) => {
                     log::line(&format!("update: {e}"));
-                    shared().lock().unwrap().updates = Updates::Failed(e);
+                    shared().lock().unwrap().updates = Updates::InstallFailed(e);
                     poke();
                 }
             }
@@ -471,7 +474,14 @@ pub fn view() -> View {
         Updates::Available(o) if s.busy.is_none() => (format!("{} is ready", o.version), Some(("Install", Hit::Install))),
         Updates::Available(o) => (format!("{} is ready", o.version), None),
         Updates::Downloading(p) => (format!("Downloading… {p}%"), None),
-        Updates::Failed(e) => (format!("Couldn't check: {}", e.chars().take(60).collect::<String>()), Some(("Check", Hit::Check))),
+        Updates::Failed(_) => ("Couldn't check".into(), Some(("Check", Hit::Check))),
+        Updates::InstallFailed(_) => ("Couldn't install".into(), Some(("Check", Hit::Check))),
+    };
+    // Why, whole, on its own line under the row (JD, 12-09: cut to one line,
+    // the part that mattered was lost).
+    let update_detail = match &s.updates {
+        Updates::Failed(e) | Updates::InstallFailed(e) => Some(e.clone()),
+        _ => None,
     };
     View {
         status,
@@ -487,6 +497,7 @@ pub fn view() -> View {
         bluetooth: t.bluetooth,
         updates,
         update_button,
+        update_detail,
     }
 }
 

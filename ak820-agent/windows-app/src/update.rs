@@ -276,8 +276,17 @@ pub fn download(offer: &Offer, progress: impl FnMut(i16)) -> Result<PathBuf, Str
         manifest::check_package(&offer.package, &file)?;
         let scratch = app_root()?.join("verify");
         let _ = std::fs::remove_dir_all(&scratch);
-        let checked = manifest::extract_exes(&offer.package, &file, &scratch)
-            .and_then(|exes| exes.iter().try_for_each(|e| trust::require_like_me(e)));
+        // Said by the file's own name in the update, not the scratch copy's
+        // path (`verify\0-AK820 Agent.exe`), which means nothing to the owner.
+        let checked = manifest::extract_exes(&offer.package, &file, &scratch).and_then(|exes| {
+            exes.iter().try_for_each(|e| {
+                trust::require_like_me(e).map_err(|why| {
+                    let staged = e.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let name = staged.split_once('-').map_or(staged.as_str(), |(_, n)| n);
+                    why.replace(&e.display().to_string(), &format!("{name} in the update"))
+                })
+            })
+        });
         let _ = std::fs::remove_dir_all(&scratch);
         checked
     })();
