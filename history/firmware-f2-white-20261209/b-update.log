@@ -1,0 +1,20 @@
+04:31:39   (a debug build's test key: not the release's)
+04:31:39 updating build 0xf14ac342 at USB location 51589632 to v0.6.100 (cli-1796812299-602193000)
+04:31:41   asked the keyboard to enter update mode
+04:31:42   TEST: this attempt flips one byte in transit, so the board's checksum fails and the retry runs
+04:31:42   the flasher started (PID 38641)
+04:31:42   flashing (/Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812299-602193000/attempt-1)
+04:31:42   flashing (attempt 1): waiting for the flasher
+04:31:51   attempt 1 failed (the flasher exited 1 at its verify stage, checksum failed); flashing again
+04:31:51   the flasher started (PID 38842)
+04:31:51   flashing (attempt 2): waiting for the flasher
+04:32:02   the flasher's checksum is OK
+04:32:02   waiting for the keyboard to come back
+04:32:06   restoring the keymap, the profiles and the lighting
+04:32:06   note: attempt 1: the flasher exited 1 at its verify stage, checksum failed; flashed again from the same verified image
+04:32:06   note: restoring by process PID 38526
+04:32:06   note: keymap restored and read back (0 macro bytes)
+04:32:06   note: profiles and live settings restored and read back
+04:32:06 cli-1796812299-602193000: Done
+04:32:06 (the agent syncs the keyboard's clock when it next sees it)
+EXIT 0 04:32:06

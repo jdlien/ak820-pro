@@ -1,0 +1,16 @@
+04:33:39   (a debug build's test key: not the release's)
+04:33:39 updating build 0x6536cbc3 at USB location 51589632 to v0.6.99 (cli-1796812419-761592000)
+04:33:42   asked the keyboard to enter update mode
+04:33:42 TEST: ak820 firmware cancel cli-1796812419-761592000: error: too late to cancel: the authorize decision stands
+04:33:42   the flasher started (PID 42774)
+04:33:42   flashing (/Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812419-761592000/attempt-1)
+04:33:42   flashing (attempt 1): waiting for the flasher
+04:33:53   the flasher's checksum is OK
+04:33:53   waiting for the keyboard to come back
+04:33:56   restoring the keymap, the profiles and the lighting
+04:33:57   note: restoring by process PID 42509
+04:33:57   note: keymap restored and read back (0 macro bytes)
+04:33:57   note: profiles and live settings restored and read back
+04:33:57 cli-1796812419-761592000: Done
+04:33:57 (the agent syncs the keyboard's clock when it next sees it)
+EXIT 0

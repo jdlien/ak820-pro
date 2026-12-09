@@ -1,0 +1,14 @@
+04:33:20   (a debug build's test key: not the release's)
+04:33:20 updating build 0x6536cbc3 at USB location 51589632 to v0.6.99 (cli-1796812400-920534000)
+04:33:23   asked the keyboard to enter update mode
+04:33:23   the flasher started (PID 41920)
+04:33:23   flashing (/Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812400-920534000/attempt-1)
+04:33:23   flashing (attempt 1): waiting for the flasher
+04:33:23 TEST: cli-1796812400-920534000's image.bin replaced by via-dev-db2499171c-20261207-231348.bin (671d4fb28cc09a8b...)
+04:33:26   the keyboard was sent back to its firmware; nothing was erased
+04:33:26   note: nothing was erased; the keyboard is left in update mode, and is sent back to its firmware
+04:33:26   note: the keyboard was sent back to its firmware; nothing was erased
+04:33:26 cli-1796812400-920534000: Failed { at: "flashing", why: "the flasher exited 2 at its refused stage: the file's SHA-256 isn't --sha256: nothing opened, nothing erased" }
+04:33:26 (the agent syncs the keyboard's clock when it next sees it)
+04:33:26 error: the update ended Failed { at: "flashing", why: "the flasher exited 2 at its refused stage: the file's SHA-256 isn't --sha256: nothing opened, nothing erased" }
+EXIT 1

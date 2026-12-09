@@ -1235,7 +1235,17 @@ fn firmware_retry(flags: &[&str]) -> Result<(), String> {
     // Its run in the log whenever it ends (the busy rule).
     let _ran = super::fw_agent::RanGuard(format!("cli-{}", std::process::id()));
     let root = super::daemon::state_dir().join("firmware");
+    let was_done = |r: &std::path::Path| txn::read_journal(&r.join(id)).is_ok_and(|j| matches!(j.phase, txn::Phase::Done));
+    let done_before = was_done(&root);
     recover_cli(&root, &lock, &f.flasher, &f.key)?;
+    // An interrupted run of this very update, finished by the recovery just
+    // above: that is the retry's result, not an error (found on white 12-09,
+    // a restore killed mid-way, then retried).
+    if !done_before && was_done(&root) {
+        println!("{id}: Done (finished by the recovery above; nothing left to retry)");
+        drop(lock);
+        return partial_said(&root.join(id));
+    }
     // Checked under the lock as recovery judges it, marked for every
     // account, and only then reopened (F2's second verify, 6).
     let mut t = txn::owner_retry(&root, id, &lock)?;

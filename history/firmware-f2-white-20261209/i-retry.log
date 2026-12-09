@@ -1,0 +1,11 @@
+== retry 04:42:02
+  (a debug build's test key: not the release's)
+an update not finished: /Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812905-661278000 at restoring
+  waiting for the keyboard to come back
+  restoring the keymap, the profiles and the lighting
+  note: restoring by process PID 63550
+  note: keymap restored and read back (0 macro bytes)
+  note: profiles and live settings restored and read back
+  -> Done
+cli-1796812905-661278000: Done (finished by the recovery above; nothing left to retry)
+EXIT 0 04:42:05

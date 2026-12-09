@@ -1,0 +1,12 @@
+2026-12-09 04:37:15 mediaremote: helper started, pid 52440
+2026-12-09 04:37:15 board: unknown -> present
+2026-12-09 04:37:47 firmware: writer test s1a: started PID 53540 (60 s, opening nothing) by agent PID 52437
+2026-12-09 04:37:57 mediaremote: helper started, pid 53769
+2026-12-09 04:37:57 firmware: writer test s1a: its launcher (agent PID 52437) is gone and the writer (PID 53540, started 1796812667.328970) runs on, seen by agent PID 53734
+2026-12-09 04:37:57 board: unknown -> present
+2026-12-09 04:38:51 firmware: writer test s1a: launched by agent PID 52437, reconciled by agent PID 53734; writer.json PID 53540 started 1796812667.328970; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 52437) was gone: it outlived it
+2026-12-09 04:38:55 firmware: writer test s1b: started PID 55185 (60 s, opening nothing) by agent PID 53734
+2026-12-09 04:39:06 mediaremote: helper started, pid 55485
+2026-12-09 04:39:06 firmware: writer test s1b: its launcher (agent PID 53734) is gone and the writer (PID 55185, started 1796812735.486310) runs on, seen by agent PID 55482
+2026-12-09 04:39:06 board: unknown -> present
+2026-12-09 04:40:03 firmware: writer test s1b: launched by agent PID 53734, reconciled by agent PID 55482; writer.json PID 55185 started 1796812735.486310; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 53734) was gone: it outlived it

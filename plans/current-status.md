@@ -8,20 +8,24 @@ look there for the detail behind anything summarized here.
 
 ## Where things stand
 
-**Firmware updates from AK820 Agent (F2), as of 02:00 12-09.** Built and
-pushed, never yet run on hardware. Codex verified it seventeen times, every
-finding taken; none since the ninth has found a way to flash wrong bytes or
-the wrong keyboard, restore on an unverified flash, reflash in recovery or
-lose a backup, and the last rounds found only timing coincidences needing a
-second update request. Codex's own advice (the seventeenth): run S1 part
-two now, then the white flashes with JD approving each step, while the
-review continues; keep the app's Update button hidden in public releases
-until then. The button is now off unless `defaults write
-com.jdlien.ak820pro.app FirmwareUpdatesEnabled -bool YES`. Waiting on JD:
-S1 part two's go, then each white flash's, and v0.6.1 (it can ship with the
-button hidden). The plan and the review record:
-[`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md),
-[`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md).
+**Firmware updates from AK820 Agent (F2), as of 04:45 12-09.** First run
+on hardware that morning, hands-free with JD's go: every CLI case on white
+passed (a real flash through the dev jump in 18 s, a forced checksum
+failure reflashed from the verified image, a replaced and a short image
+refused before the erase, a Cancel in update mode, a killed restore resumed,
+each read back identical after a restart;
+[`../history/firmware-f2-white-20261209/`](../history/firmware-f2-white-20261209/README.md)),
+and S1 part two passed on the installed app
+([`../history/firmware-s1-part2-20261209/`](../history/firmware-s1-part2-20261209/README.md)).
+**White runs `b4e2960b4f` dev (`0xf14ac342`, v0.6.0's source with the jump),
+and Buzz runs AK820 Agent built from `0c4fff9`** (v0.6.0's copy is in
+`~/Documents/ak820pro-app-v0.6.0/`). Next: JD signs the two test feeds in
+`~/Documents/ak820pro-f2-white-20261209/` with the release key (one command
+in his Terminal), then the agent's own teardowns mid-flash run hands-free;
+then a release build through `Fn`+`Esc` with JD at the board, and F3 through
+the window. Codex's review loop is stopped (seventeen verifies, every finding
+taken). JD wants v0.6.1 held until the update works from the app. The plan:
+[`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md).
 
 **The firmware is feature-complete for JD's board, and released.**
 [v0.5.0](https://github.com/jdlien/ak820-pro/releases/tag/v0.5.0) went out

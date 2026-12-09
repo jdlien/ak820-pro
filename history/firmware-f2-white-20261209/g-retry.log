@@ -1,0 +1,20 @@
+== status 04:35:42
+cli-1796812419-761592000: Done
+    restoring by process PID 42509
+    keymap restored and read back (0 macro bytes)
+    profiles and live settings restored and read back
+cli-1796812464-688742000: Cancelled
+    cancelled before the flash; nothing was written; the keyboard is sent back to its firmware
+    the keyboard was sent back to its firmware; nothing was erased
+cli-1796812520-891928000: Restoring (unfinished)
+== retry 04:35:42
+  (a debug build's test key: not the release's)
+an update not finished: /Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812520-891928000 at restoring
+  waiting for the keyboard to come back
+  restoring the keymap, the profiles and the lighting
+  note: restoring by process PID 49313
+  note: keymap restored and read back (0 macro bytes)
+  note: profiles and live settings restored and read back
+  -> Done
+error: done (from None): nothing the owner can retry
+EXIT 1 04:35:44

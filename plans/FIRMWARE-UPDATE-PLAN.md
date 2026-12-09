@@ -19,27 +19,31 @@ it waits for an app build with F2's code. **The flasher's fork** is
 `ak820pro.10`), with `--location`, `--registry-id`, `--sha256`/`--length`,
 `--reboot-only`, `--evidence`, `--not-after`, and the tests'
 `--test-writer` and `--test-flip-byte`.
-**F2 BUILT 12-08, not yet flashed on hardware. Codex's review NOT READY
-at `7ceb734` and its seventeen verifies NOT READY, every finding taken
-(the last round's in the commit after `d7c1533`); since the ninth, none has
-found an accidental path to wrong bytes, a wrong device, a restore on an
-unverified result, a reflash in recovery or an overwritten backup, and the
-findings narrowed to timing coincidences round by round. The seventeenth
-answered the question put to it: run S1 part two now, then the white
-flashes, each step approved, while the review continues; keep the Update
-button hidden in public releases until those gates pass and the must-fixes
-close. So the app offers an update only with `defaults write
-com.jdlien.ak820pro.app FirmwareUpdatesEnabled -bool YES` (off by default;
-"Updating…", "Waiting…" and "Finish…" for an update already under way still
-show). The verify loop is paused there for JD's call (02:00 12-09).**
+**F2 BUILT 12-08; FIRST FLASHED ON WHITE 12-09, every CLI case passed**
+([`history/firmware-f2-white-20261209/`](../history/firmware-f2-white-20261209/README.md)):
+a dev build through its jump (18 s end to end), a forced checksum failure
+flashed again from the verified image, a replaced image and a short one
+refused before the erase, a Cancel in update mode sent back unerased, a
+killed restore resumed by `retry`, each read back identical after a restart.
+One finding (`retry`'s wording after recovery finished the update) fixed.
+**S1 part two passed 12-09 on the installed app**
+([`history/firmware-s1-part2-20261209/`](../history/firmware-s1-part2-20261209/README.md)).
+Owed: the agent's own path (its teardowns mid-flash, and the kill before the
+restore), which needs a feed signed with the release key (two are ready in
+JD's `~/Documents/ak820pro-f2-white-20261209/` to sign); a release build
+through `Fn`+`Esc`; F3 through the window. Codex's review stopped after
+seventeen verifies, every finding taken; none since the ninth found a path
+to wrong bytes, a wrong device, a restore on an unverified result, a reflash
+in recovery or an overwritten backup. The app offers an update only with
+`defaults write com.jdlien.ak820pro.app FirmwareUpdatesEnabled -bool YES`
+(off by default) until the agent's path passes too.
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and
 start time) and `fw_agent` (the request inbox, the worker thread, recovery
 at the agent's start); `ak820 firmware update|status|cancel|check-feed`. On
 white, a feed signed with another key and an image that isn't the feed's
-each refused at `verified`. Owed: S1 part two (harmless), then the F2 gate's
-flashes (each with JD's go), whose teardowns are the real-flash ones.
+each refused at `verified`.
 **F3 begun 12-08:** the app's Firmware row and sheet, the bundled flasher
 (built for macOS 15 with Homebrew's static libusb; libusb's own source
 release beside the DMG is owed), the hands-off rules, and the signed feed in

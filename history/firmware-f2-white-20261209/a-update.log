@@ -1,0 +1,15 @@
+04:29:48   (a debug build's test key: not the release's)
+04:29:48 updating build 0x6536cbc3 at USB location 51589632 to v0.6.99 (cli-1796812188-634685000)
+04:29:50   asked the keyboard to enter update mode
+04:29:51   the flasher started (PID 34357)
+04:29:51   flashing (/Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812188-634685000/attempt-1)
+04:29:51   flashing (attempt 1): waiting for the flasher
+04:30:02   the flasher's checksum is OK
+04:30:02   waiting for the keyboard to come back
+04:30:05   restoring the keymap, the profiles and the lighting
+04:30:06   note: restoring by process PID 34238
+04:30:06   note: keymap restored and read back (0 macro bytes)
+04:30:06   note: profiles and live settings restored and read back
+04:30:06 cli-1796812188-634685000: Done
+04:30:06 (the agent syncs the keyboard's clock when it next sees it)
+EXIT 0 04:30:06

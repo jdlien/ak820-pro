@@ -1,0 +1,1 @@
+writer test s1b: launched by agent PID 53734, reconciled by agent PID 55482; writer.json PID 55185 started 1796812735.486310; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 53734) was gone: it outlived it

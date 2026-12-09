@@ -1,0 +1,9 @@
+04:34:24   (a debug build's test key: not the release's)
+04:34:24 updating build 0xf14ac342 at USB location 51589632 to v0.6.100 (cli-1796812464-688742000)
+04:34:24 TEST: ak820 firmware cancel cli-1796812464-688742000: cancelled: nothing will be erased
+04:34:27   asked the keyboard to enter update mode
+04:34:30   the keyboard was sent back to its firmware; nothing was erased
+04:34:30   note: cancelled before the flash; nothing was written; the keyboard is sent back to its firmware
+04:34:30   note: the keyboard was sent back to its firmware; nothing was erased
+04:34:30 error: not flashed: Stopped(Cancelled)
+EXIT 1

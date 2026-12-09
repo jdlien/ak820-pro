@@ -1,0 +1,11 @@
+04:41:45   (a debug build's test key: not the release's)
+04:41:45 updating build 0x6536cbc3 at USB location 51589632 to v0.6.99 (cli-1796812905-661278000)
+04:41:48   asked the keyboard to enter update mode
+04:41:48   the flasher started (PID 60751)
+04:41:48   flashing (/Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812905-661278000/attempt-1)
+04:41:48   flashing (attempt 1): waiting for the flasher
+04:41:59   the flasher's checksum is OK
+04:41:59   waiting for the keyboard to come back
+04:42:02   restoring the keymap, the profiles and the lighting
+EXIT 137
+04:42:02 TEST: the update's ak820 killed (SIGKILL) at its restore: phase "phase": "restoring"

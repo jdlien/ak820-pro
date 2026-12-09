@@ -1,0 +1,96 @@
+{
+ "schema": 1,
+ "tag": "v0.6.100",
+ "assets_crc": "5c829f45",
+ "builds": [
+  {
+   "flavor": "daily",
+   "file": "via-dev-db2499171c-20261207-231348.bin",
+   "token": "0x6536cbc3",
+   "length": 262144,
+   "sha256": "671d4fb28cc09a8bd6d93920d2fbe2b96c15fc3879272df18e8fb6c97c8000e2",
+   "layers": 4,
+   "macro_buffer": 18
+  }
+ ],
+ "history": [
+  {
+   "tag": "v0.2.0",
+   "flavor": "daily",
+   "token": "0x441616c4",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.2.0",
+   "flavor": "fpb",
+   "token": "0x26393c59",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.3.0",
+   "flavor": "daily",
+   "token": "0x7b83a0dc",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.3.0",
+   "flavor": "fpb",
+   "token": "0x0beb195c",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.3.1",
+   "flavor": "daily",
+   "token": "0x09c4964a",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.3.1",
+   "flavor": "fpb",
+   "token": "0x64eafd40",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.4.0",
+   "flavor": "daily",
+   "token": "0x1bf1cfeb",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.4.0",
+   "flavor": "fpb",
+   "token": "0xbbc59c82",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.5.0",
+   "flavor": "daily",
+   "token": "0x8c6de7d9",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.5.0",
+   "flavor": "fpb",
+   "token": "0x15023c4d",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.6.0",
+   "flavor": "daily",
+   "token": "0xd9f6c353",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.6.0",
+   "flavor": "fpb",
+   "token": "0x3f74b1d3",
+   "assets_crc": "5c829f45"
+  },
+  {
+   "tag": "v0.6.100",
+   "flavor": "daily",
+   "token": "0x6536cbc3",
+   "assets_crc": "5c829f45"
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+04:40:36   (a debug build's test key: not the release's)
+04:40:36 updating build 0x6536cbc3 at USB location 51589632 to v0.6.99 (cli-1796812836-747004000)
+04:40:39   asked the keyboard to enter update mode
+04:40:39   the flasher started (PID 57937)
+04:40:39   flashing (/Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796812836-747004000/attempt-1)
+04:40:39   flashing (attempt 1): waiting for the flasher
+04:40:39 TEST: cli-1796812836-747004000's image.bin replaced by short-131072.bin (60c287f9a1b02667...)
+04:40:42   the keyboard was sent back to its firmware; nothing was erased
+04:40:42   note: nothing was erased; the keyboard is left in update mode, and is sent back to its firmware
+04:40:42   note: the keyboard was sent back to its firmware; nothing was erased
+04:40:42 cli-1796812836-747004000: Failed { at: "flashing", why: "the flasher exited 2 at its refused stage: the file is shorter than --length" }
+04:40:42 (the agent syncs the keyboard's clock when it next sees it)
+04:40:42 error: the update ended Failed { at: "flashing", why: "the flasher exited 2 at its refused stage: the file is shorter than --length" }
+EXIT 1

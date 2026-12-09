@@ -1,0 +1,14 @@
+{
+  "tool": "sonixflasher 2.0.8-ak820pro.10",
+  "mode": "test",
+  "pid": 55185,
+  "start_sec": 1796812735,
+  "start_usec": 486310,
+  "sha256": "",
+  "length": 0,
+  "location": "",
+  "registry_id": 0,
+  "test_flip": -1,
+  "launcher": 53734,
+  "file": ""
+}

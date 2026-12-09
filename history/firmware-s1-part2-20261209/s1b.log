@@ -1,0 +1,11 @@
+04:38:55 agent PID before: 53734
+04:38:55 wrote requests/s1b.writer-test
+04:38:55 agent log: firmware: writer test s1b: started PID 55185 (60 s, opening nothing) by agent PID 53734
+04:39:05 writer PID 55185 alive before the teardown: 55185 Wed  9 Dec 04:38:55 2026    
+04:39:05 the app's own unregister and register:
+    before: 1; unregistered; registered; after: 1
+04:39:07 writer PID 55185 alive after the teardown: 55185 Wed  9 Dec 04:38:55 2026    
+04:39:07 agent PID after: 55482
+04:39:07 agent log: 2026-12-09 04:39:06 firmware: writer test s1b: its launcher (agent PID 53734) is gone and the writer (PID 55185, started 1796812735.486310) runs on, seen by agent PID 55482
+04:40:03 agent log: 2026-12-09 04:40:03 firmware: writer test s1b: launched by agent PID 53734, reconciled by agent PID 55482; writer.json PID 55185 started 1796812735.486310; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 53734) was gone: it outlived it
+04:40:03 evidence: coordinator flasher.log launcher reconciled survived writer-result.json writer.json 
