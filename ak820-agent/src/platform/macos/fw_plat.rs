@@ -18,6 +18,9 @@ pub use super::radio_lock::{
 /// A USB location as the registry gives it (`locationID`).
 pub type Location = i64;
 
+/// The app that carries the flasher, for the owner's words.
+pub const APP_NAME: &str = "AK820 Agent.app";
+
 /// The flasher, beside the agent and the CLI.
 pub const FLASHER_EXE: &str = "sonixflasher";
 

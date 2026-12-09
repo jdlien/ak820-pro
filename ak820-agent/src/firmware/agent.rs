@@ -750,7 +750,7 @@ fn run(
     // handoff could only hold.
     if request.is_some() {
         if !flasher.is_file() {
-            return Err(format!("no flasher beside the agent ({}): firmware updates need AK820 Agent.app", flasher.display()));
+            return Err(format!("no flasher beside the agent ({}): firmware updates need {}", flasher.display(), plat::APP_NAME));
         }
         plat::flasher_runs(&flasher)?;
     }

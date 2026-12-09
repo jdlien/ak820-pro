@@ -104,6 +104,12 @@ impl crate::platform::Platform for Native {
         identity::own_created()
     }
 
+    /// A firmware update the app asked for (F4): the Mac's inbox, worker and
+    /// recovery, on Windows' own calls (`fw_plat`).
+    fn firmware_tick(st: &mut crate::status::Status, log: &crate::logfile::Log, lockchan_quiet: bool) -> crate::platform::FirmwareTick {
+        crate::firmware::agent::tick(st, log, lockchan_quiet)
+    }
+
     fn spawn_lockchan() -> Option<Result<crate::lockchan::sender::Handle, String>> {
         Some(crate::lockchan::sender::spawn(lock_lights::WinPlat::default()))
     }

@@ -20,6 +20,7 @@ use std::process::ExitCode;
 
 use super::device::{self, Device, Queue};
 use super::path;
+use crate::firmware::cli as fw;
 use crate::flash;
 use crate::hid::{Drained, HidTransport};
 
@@ -52,6 +53,32 @@ pub fn main() -> ExitCode {
         ["radio", "anchor", n] => match n.parse::<u32>() {
             Ok(n) if (1..=500).contains(&n) => radio_anchor(n),
             _ => Err("radio anchor takes 1-500 samples".into()),
+        },
+        // Firmware updates (plans/FIRMWARE-UPDATE-PLAN.md, F4): the Mac's commands,
+        // on the same core (crate::firmware::cli).
+        ["firmware", "backup", dir, flags @ ..] => fw::firmware_backup(dir, flags),
+        ["firmware", "restore", dir, flags @ ..] => return fw::firmware_restore_main(dir, flags),
+        ["firmware", "show", dir] => fw::firmware_show(dir),
+        ["firmware", "update", flags @ ..] => fw::firmware_update(flags),
+        ["firmware", "status"] => fw::firmware_status(),
+        ["firmware", "cancel", id] => fw::firmware_cancel(id),
+        ["firmware", "resume", flags @ ..] => fw::firmware_resume(flags),
+        ["firmware", "retry", flags @ ..] => fw::firmware_retry(flags),
+        ["firmware", "check-feed", feed, sig] => fw::firmware_check_feed(feed, sig, &crate::firmware::feed::UPDATE_KEY),
+        #[cfg(debug_assertions)]
+        ["firmware", "check-feed", feed, sig, "--test-key"] => fw::firmware_check_feed(feed, sig, &crate::firmware::feed::test_key::public()),
+        #[cfg(debug_assertions)]
+        ["firmware", "test-sign", file] => match std::fs::read(file) {
+            Ok(b) => {
+                println!("{}", crate::firmware::feed::test_key::sign_b64(&b));
+                Ok(())
+            }
+            Err(e) => Err(format!("{file}: {e}")),
+        },
+        ["firmware", "import", dir, keymap, lighting, rest @ ..] => match rest {
+            [] => fw::firmware_import(dir, keymap, lighting, None),
+            [profiles] => fw::firmware_import(dir, keymap, lighting, Some(profiles)),
+            _ => Err("firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json]".into()),
         },
         ["status"] => status(),
         ["--version"] | ["version"] => {
@@ -115,6 +142,17 @@ fn usage() {
          \x20                      the Python timekeeper, ak820ctl, another read)\n\
          \x20 ak820 radio anchor N the 2.4G dongle's clock latency over N samples (dev builds; the daemon\n\
          \x20                      stopped, the slider on 2.4G, the cable in for the readback)\n\
+         \n\
+         \n\
+         Firmware updates (these write the board: the keymap, the lighting, the settings, and\n\
+         an update flashes it; each refuses beside a running agent unless --anyway):\n\
+         \x20 ak820 firmware backup DIR [--anyway]           the keymap, lighting and settings, as a set\n\
+         \x20 ak820 firmware restore DIR [--anyway] [--any-port]\n\
+         \x20 ak820 firmware show DIR | import DIR KEYMAP.json LIGHTING.json [PROFILES.json]\n\
+         \x20 ak820 firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown]\n\
+         \x20   [--drop-macros] [--flasher PATH] [--anyway]  the update end to end, as the agent runs it\n\
+         \x20 ak820 firmware status | cancel ID | resume [--flasher PATH] [--anyway]\n\
+         \x20 ak820 firmware retry ID [--flasher PATH] [--anyway] | check-feed FEED SIG\n\
          \n\
          Provisioning stays in ak820ctl: it is the only thing that erases flash.\n\
          Setting the clock stays in the daemon: one owner, or the learner is wrong."

@@ -15,6 +15,9 @@ pub use super::radio_lock::{
     take_board_waiting, BoardLock,
 };
 
+/// The app that carries the flasher, for the owner's words.
+pub const APP_NAME: &str = "AK820 Agent";
+
 /// A USB location as the device tree gives it (the first location path).
 pub type Location = String;
 
