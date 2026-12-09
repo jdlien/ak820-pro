@@ -155,9 +155,14 @@ fn may_send_back(dir: &Path) -> Result<u64, String> {
 /// is said. A transaction recovery blocks is the owner's, and left as it is.
 /// The account's marker goes once its update has ended as recovery judges it.
 pub fn settle(dir: &Path, flasher: &Path, say: &dyn Fn(&str)) {
-    let ended = matches!(txn::classify(dir), Ok(txn::State::Finished(_)));
-    if !ended {
-        return;
+    match txn::classify(dir) {
+        Ok(txn::State::Finished(_)) => {}
+        // A claim that never ran: nothing to send back, its marker goes.
+        Ok(txn::State::Unjournaled { marked: true }) => {
+            let _ = radio_lock::clear_update(dir);
+            return;
+        }
+        _ => return,
     }
     let Ok(mut j) = txn::read_journal(dir) else { return };
     if j.left_in_update_mode {
@@ -193,7 +198,7 @@ pub fn settle_all(root: &Path, flasher: &Path, say: &dyn Fn(&str)) {
     }
     if let Ok(Some(marked)) = radio_lock::marked_update() {
         let gone = matches!(std::fs::symlink_metadata(&marked), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-        if gone || matches!(txn::classify(&marked), Ok(txn::State::Finished(_))) {
+        if gone || txn::settled(&marked) {
             let _ = radio_lock::clear_update(&marked);
         }
     }
@@ -209,7 +214,7 @@ fn writer_tests(log: &Log) {
     let base = root().join("writer-tests");
     for (id, p) in inbox_files(&inbox(), ".writer-test") {
         let _ = std::fs::remove_file(&p);
-        if !root().join("allow-writer-test").is_file() {
+        if !base.join("allow").is_file() {
             log.line(&format!("firmware: writer test {id}: refused (no allow-writer-test)"));
             continue;
         }
@@ -225,8 +230,15 @@ fn writer_tests(log: &Log) {
                 continue;
             }
         };
+        // Who launched it: this agent's PID and start time.
+        let me = std::process::id() as i32;
+        let launcher = fw_hw::start_time(me).map(|(s, u)| format!("{me} {s} {u}\n")).unwrap_or_default();
+        if launcher.is_empty() || std::fs::write(dir.join("launcher"), &launcher).is_err() {
+            log.line(&format!("firmware: writer test {id}: this agent's identity can't be recorded"));
+            continue;
+        }
         match fw_hw::start_test_writer(&flasher, &dir, 60) {
-            Ok(pid) => log.line(&format!("firmware: writer test {id}: started PID {pid} (60 s, opening nothing)")),
+            Ok(pid) => log.line(&format!("firmware: writer test {id}: started PID {pid} (60 s, opening nothing) by agent PID {me}")),
             Err(e) => log.line(&format!("firmware: writer test {id}: {e}")),
         }
     }
@@ -239,12 +251,27 @@ fn writer_tests(log: &Log) {
         }
         let (Ok(Some(w)), Ok(Some(r))) = (evidence::writer(&dir), evidence::result(&dir)) else { continue };
         let same = w.pid == r.pid && (w.start_sec, w.start_usec) == (r.start_sec, r.start_usec) && w.mode == "test" && r.mode == "test";
+        // The launcher, and whether it's this agent or still alive.
+        let launch: Vec<i64> = txn::read_regular(&dir.join("launcher"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        let [lpid, ls, lu] = launch[..] else { continue };
+        let me = std::process::id() as i64;
+        let ours = lpid == me && fw_hw::start_time(me as i32) == Some((ls, lu));
+        let launcher_alive = fw_hw::liveness(lpid as i32, (ls, lu)) == crate::firmware::finish::Liveness::Alive;
         let reaped = match txn::read_regular(&dir.join(evidence::EXIT)) {
-            Ok(code) => format!("reaped by the agent that started it (exit {})", code.trim()),
-            Err(_) => "not reaped by this agent: it outlived the agent that started it".into(),
+            Ok(code) => format!("reaped by its launcher (exit {})", code.trim()),
+            // The launcher's reaper writes in a moment: wait for it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && (ours || launcher_alive) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                format!("no exit record, and its launcher (agent PID {lpid}) is gone: the writer outlived it")
+            }
+            Err(e) => format!("its exit record is unreadable ({e}): survival not shown"),
         };
         let line = format!(
-            "writer test {id}: writer.json PID {} started {}.{:06}; result exit {} at {} ({}), {}; {reaped}",
+            "writer test {id}: launched by agent PID {lpid}, reconciled by agent PID {me}; writer.json PID {} started {}.{:06}; result exit {} at {} ({}), {}; {reaped}",
             w.pid,
             w.start_sec,
             w.start_usec,
@@ -465,6 +492,22 @@ fn run(
     recovered();
 
     if let Some(rid) = retry {
+        // The owner's choice is used once: taken from the inbox before
+        // anything is reopened, so a restart never repeats it; and it holds
+        // only for the journal the owner saw (its phase and its notes'
+        // count), never for a later end (F2's third verify, 9).
+        let file = inbox().join(format!("{rid}.retry"));
+        let seen = txn::read_regular(&file).unwrap_or_default();
+        std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        txn::sync_dir(&inbox())?;
+        if !seen.trim().is_empty() {
+            let j = txn::read_journal(&root.join(rid))?;
+            let now = serde_json::json!({ "phase": txn::phase_name(&j.phase), "notes": j.notes.len() });
+            let want: serde_json::Value = serde_json::from_str(seen.trim()).map_err(|e| format!("the retry's record: {e}"))?;
+            if want != now {
+                return Err("the update changed since Try Again was pressed: look again, then choose".into());
+            }
+        }
         // The owner's Try Again: checked as recovery judges it, then finished
         // from the evidence, never reflashed.
         // Checked, then marked for every account, then reopened (F2's
@@ -546,12 +589,36 @@ fn run(
         Ok(other) => Ok(format!("{id}: not flashed: {other:?}")),
         Err(e) => Err(e),
     };
-    if dir.exists() {
-        settle(&dir, &flasher, &say);
-    } else {
-        let _ = radio_lock::clear_update(&dir);
+    if let Some(cancelled) = settle_own(&root, &dir, &lock, &flasher, &say) {
+        return Err(cancelled);
     }
     result
+}
+
+/// The end of a request's own run, under its lock: its record settled; its
+/// marker gone if its directory is (by an explicit NotFound, never a failed
+/// look); and a Cancel that won the claim (the owner's, before the agent's
+/// mkdir) settled as recovery settles it and answered cancelled (F2's third
+/// verify, 6).
+pub fn settle_own(root: &Path, dir: &Path, lock: &txn::BoardLock, flasher: &Path, say: &dyn Fn(&str)) -> Option<String> {
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = radio_lock::clear_update(dir);
+            None
+        }
+        Err(_) => None,
+        Ok(_) if txn::read_journal(dir).is_err() && txn::decision(dir) == Ok(Some(txn::Decision::Cancel)) => {
+            let _ = txn::recover(root, lock);
+            if txn::settled(dir) {
+                let _ = radio_lock::clear_update(dir);
+            }
+            Some("cancelled before it started: nothing was opened".into())
+        }
+        Ok(_) => {
+            settle(dir, flasher, say);
+            None
+        }
+    }
 }
 
 #[cfg(test)]

@@ -328,6 +328,33 @@ final class FirmwareUpdater: ObservableObject {
         return status.alive && (status["firmware_active"] == "true" || inFlightOnDisk())
     }
 
+    /// Another account's update, by the machine-wide marker its agent keeps
+    /// beside the board lock from its claim to its end (radio_lock.rs).
+    static func otherAccountUpdating() -> Bool {
+        let shared = URL(fileURLWithPath: "/Users/Shared/ak820pro")
+        let mine = "firmware-\(getuid()).active"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: shared.path)) ?? []
+        return names.contains { $0.hasPrefix("firmware-") && $0.hasSuffix(".active") && $0 != mine }
+    }
+
+    /// A keyboard some update still claims: in flight, held (it may be
+    /// erased), failed in its restore, an unreadable journal beside an
+    /// attempt, or another account's. The unclaimed board's cold exit is
+    /// never said for one of these (F2's third verify, 4).
+    static func claimed() -> Bool {
+        if inFlightOnDisk() || recoverable() != nil || otherAccountUpdating() { return true }
+        let fm = FileManager.default
+        for id in (try? fm.contentsOfDirectory(atPath: stateDir.path)) ?? [] where !["requests", "staged", "writer-tests"].contains(id) {
+            let dir = stateDir.appendingPathComponent(id)
+            let entries = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            guard entries.contains(where: { $0.hasPrefix("attempt-") }) else { continue }
+            if let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
+               (try? JSONDecoder().decode(FirmwareJournal.self, from: data)) != nil { continue }
+            return true
+        }
+        return false
+    }
+
     /// The newest update of the app's that ended held, or failed in its
     /// restore: the owner can finish it (Try Again, Restore Again).
     static func recoverable() -> String? {
@@ -377,8 +404,14 @@ final class FirmwareUpdater: ObservableObject {
             follow(id)
         } else if let id = Self.recoverable() {
             step = .waiting(id: id)
-            poll(id)
-            if case .waiting = step { step = .finished(id: id, ok: false) }
+            let queued = FileManager.default.fileExists(atPath: Self.stateDir.appendingPathComponent("requests/\(id).retry").path)
+            if queued {
+                // A Try Again the agent hasn't taken yet: followed.
+                follow(id)
+            } else {
+                poll(id)
+                if case .waiting = step { step = .finished(id: id, ok: false) }
+            }
         }
     }
 
@@ -389,7 +422,11 @@ final class FirmwareUpdater: ObservableObject {
         let inbox = Self.stateDir.appendingPathComponent("requests")
         try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         let tmp = inbox.appendingPathComponent(".\(id).retry.tmp")
-        guard (try? Data().write(to: tmp)) != nil,
+        // The journal the owner saw: its phase and its notes' count. The
+        // agent acts only if it's still that (F2's third verify, 9).
+        let seen: [String: Any] = ["phase": phase, "notes": notes.count]
+        guard let record = try? JSONSerialization.data(withJSONObject: seen),
+              (try? record.write(to: tmp)) != nil,
               (try? FileManager.default.moveItem(at: tmp, to: inbox.appendingPathComponent("\(id).retry"))) != nil else { return }
         phase = "retrying"
         progress = "Trying again…"

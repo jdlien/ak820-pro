@@ -250,7 +250,8 @@ final class Model: ObservableObject {
         if !firmwareBusy && FirmwareUpdater.inUpdateMode() {
             // Never "unplug" while an update's writer may run, or its agent
             // will finish it (F2's second verify, 4).
-            if FirmwareUpdater.inFlightOnDisk() { return "Updating: keep it plugged in" }
+            if FirmwareUpdater.inFlightOnDisk() || FirmwareUpdater.otherAccountUpdating() { return "Updating: keep it plugged in" }
+            if FirmwareUpdater.claimed() { return "Update unfinished: keep it plugged in" }
             return "In update mode: slider to cable, unplug 10 s"
         }
         if !firmwareBusy, FirmwareUpdater.recoverable() != nil { return "Update unfinished" }

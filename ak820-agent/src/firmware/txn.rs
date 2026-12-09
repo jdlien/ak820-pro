@@ -805,11 +805,21 @@ pub fn ended_untouched(dir: &Path) -> Result<Journal, String> {
     for k in 1..=j.attempts {
         let a = dir.join(format!("attempt-{k}"));
         match super::evidence::result(&a) {
-            Ok(Some(r)) if !r.erase_started && !r.programmed && r.checksum == "none" && matches!(r.exit, 1 | 2) => {}
+            Ok(Some(r))
+                if !r.erase_started
+                    && !r.programmed
+                    && r.checksum == "none"
+                    && matches!((r.exit, r.stage.as_str()), (1, "open" | "init") | (2, "refused" | "open")) => {}
             other => return Err(format!("attempt {k} may have changed the keyboard: {other:?}")),
         }
     }
     Ok(j)
+}
+
+/// Settled as recovery accepts it: finished, or a claim marked as never
+/// journaled (nothing past the claim ran). Its account marker may go.
+pub fn settled(dir: &Path) -> bool {
+    matches!(classify(dir), Ok(State::Finished(_) | State::Unjournaled { marked: true }))
 }
 
 /// Whether an ended transaction still says it left its keyboard in update

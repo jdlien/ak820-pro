@@ -452,6 +452,23 @@ pub fn check_records(block: &[u8]) -> Result<(), ProfilesError> {
     Ok(())
 }
 
+/// What the restore checks with no board, before an erase: the format and
+/// the block's length, the live record, every occupied record whole (or no
+/// records without a header), and the count a firmware since 10-27 keeps
+/// (F2's third verify, 5).
+pub fn preflight(b: &Profiles) -> Result<(), String> {
+    let slots = if b.format == 1 { 4 } else { 8 };
+    if !(1..=4).contains(&b.format) || b.block.len() != 2 + slots * REC || !rec_ok(&b.live) {
+        return Err("the profiles backup is malformed".into());
+    }
+    if slots_of(b.block[0]) == block_slots(&b.block).ok() {
+        check_records(&b.block).map_err(|e| e.to_string())?;
+    } else if (0..slots).any(|s| rec(&b.block, s)[0] != 0) {
+        return Err("the backup's profile block holds records and no header".into());
+    }
+    fits(&b.block)
+}
+
 /// The profiles a backup holds (`fits`'s count).
 pub fn held(block: &[u8]) -> usize {
     match (block.first().and_then(|&m| user_of(m)), block_slots(block)) {

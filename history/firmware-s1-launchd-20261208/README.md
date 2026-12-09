@@ -53,7 +53,10 @@ same evidence and signal handling as a flash, a line a second, nothing
 opened. The agent starts it exactly as it starts a flash's writer
 (`spawn_writer`: `setsid`, the log, the reaper, the exit's record), from
 `requests/<id>.writer-test`, and only while
-`~/Library/Application Support/ak820pro/firmware/allow-writer-test` exists.
+`~/Library/Application Support/ak820pro/firmware/writer-tests/allow` exists.
+It records the launching agent's PID and start time beside the evidence,
+and the agent that reconciles the result says which it is: survival is
+claimed only when there's no exit record and the launcher is gone.
 It isn't an update, so the app's hands-off rule doesn't hold the switch or a
 restart, which is what the test needs; the rule for real updates is
 unchanged.
@@ -61,13 +64,14 @@ unchanged.
 1. An app build carrying F2 runs the job (it replaces JD's running agent,
    so JD's yes first).
 2. `touch` the switch file; write `requests/s1a.writer-test`. The log says
-   `writer test s1a: started PID N`.
+   `writer test s1a: started PID N ... by agent PID A`.
 3. About 10 s in: `launchctl kickstart -k gui/$UID/com.jdlien.ak820pro.app.agent`.
    PID N must still run (`ps -p N`).
-4. At 60 s the result lands. The restarted agent logs
-   `writer test s1a: writer.json PID N ...; result exit 0 at done (the same
-   process), complete; not reaped by this agent: it outlived the agent that
-   started it`.
+4. At 60 s the result lands. The restarted agent (PID B) logs
+   `writer test s1a: launched by agent PID A, reconciled by agent PID B;
+   writer.json PID N ...; result exit 0 at done (the same process),
+   complete; no exit record, and its launcher (agent PID A) is gone: the
+   writer outlived it`.
 5. Again with `s1b`, torn down by the app's switch: off (unregister), then
    on (register).
 6. Remove the switch file.

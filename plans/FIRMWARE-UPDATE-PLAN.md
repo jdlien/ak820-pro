@@ -17,8 +17,8 @@ flasher's fork** is `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in
 `deps.lock`), with `--location`, `--sha256`/`--length`, `--reboot-only`
 and `--evidence`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first two verifies NOT READY, every finding taken,
-the third verify running**
+at `7ceb734` and its first three verifies NOT READY, every finding taken,
+the fourth verify running**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and
@@ -430,9 +430,14 @@ Bluetooth.
   installed app.
 - **F2, the flash, from the CLI and the agent on white:**
   - A release build through `Fn`+`Esc`, and a dev build through its jump.
-  - The agent's job torn down mid-flash, by `kickstart -k` and by the app's
+  - The agent's job torn down mid-flash, by `kickstart -k` and by an
     unregister and register: exactly one writer through each, the flash
-    completes, and the restarted agent restores from the journal's set.
+    completes, and the restarted agent restores from the journal's set. The
+    app's switch refuses mid-update (its hands-off rule, rightly), so the
+    test's unregister is launchd's own: `launchctl bootout
+    gui/$UID/com.jdlien.ak820pro.app.agent`, what SMAppService's unregister
+    does (S1 part one), then the app opened, which registers the agent
+    again. The production rule is left as it is.
   - The agent killed after the board returns to QMK and before the restore:
     the restart restores.
   - A replaced image (same length) and a short one: refused before the

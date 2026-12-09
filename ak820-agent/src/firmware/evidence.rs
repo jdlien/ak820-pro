@@ -53,6 +53,10 @@ pub struct WriterResult {
     /// The last stage reached: refused, open, init, code-security, erase,
     /// program, verify, reboot, done.
     pub stage: String,
+    /// Why that stage failed: "board" (the bootloader answered no), or
+    /// "transport" (a transfer that didn't complete), or "none".
+    #[serde(default)]
+    pub cause: String,
     /// The board may have been changed (from the code security's reset or
     /// the erase on).
     pub erase_started: bool,
@@ -105,9 +109,11 @@ pub mod tests {
     use super::*;
 
     /// What the fork writes, as the fork writes it.
+    /// A failure (exit 1) is the board's own unless a test says otherwise.
     pub fn result_json(exit: i32, stage: &str, erase: bool, programmed: bool, checksum: &str, sha: &str) -> String {
+        let cause = if exit == 1 { "board" } else { "none" };
         format!(
-            "{{\n  \"pid\": 4242,\n  \"start_sec\": 1796784142,\n  \"start_usec\": 108886,\n  \"mode\": \"flash\",\n  \"exit\": {exit},\n  \"stage\": \"{stage}\",\n  \"erase_started\": {erase},\n  \"programmed\": {programmed},\n  \"checksum\": \"{checksum}\",\n  \"rebooted\": {programmed},\n  \"sha256\": \"{sha}\",\n  \"detail\": \"\",\n  \"ended_sec\": 1796784200\n}}\n"
+            "{{\n  \"pid\": 4242,\n  \"start_sec\": 1796784142,\n  \"start_usec\": 108886,\n  \"mode\": \"flash\",\n  \"exit\": {exit},\n  \"stage\": \"{stage}\",\n  \"cause\": \"{cause}\",\n  \"erase_started\": {erase},\n  \"programmed\": {programmed},\n  \"checksum\": \"{checksum}\",\n  \"rebooted\": {programmed},\n  \"sha256\": \"{sha}\",\n  \"detail\": \"\",\n  \"ended_sec\": 1796784200\n}}\n"
         )
     }
 

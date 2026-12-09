@@ -385,7 +385,7 @@ pub fn restorable(dir: &Path, layers: u8) -> Result<BackupSet, String> {
     let set = read(dir)?;
     super::keymap::shape(&set.keymap, layers).map_err(|e| format!("the backup set's keymap: {e}"))?;
     if let Some(p) = &set.profiles {
-        super::profiles::fits(&p.block).map_err(|e| format!("the backup set's profiles: {e}"))?;
+        super::profiles::preflight(p).map_err(|e| format!("the backup set's profiles: {e}"))?;
     }
     Ok(set)
 }
@@ -433,6 +433,33 @@ mod tests {
         let mut b = vec![0xA4, 0xFF];
         b.resize(2 + 8 * REC, 0);
         b
+    }
+
+    #[test]
+    fn a_set_restorable_on_disk_and_one_damaged_in_place() {
+        let d = scratch("restorable");
+        let mut set = sample();
+        // One occupied profile record, whole.
+        let p = set.profiles.as_mut().unwrap();
+        p.block[2] = 0x01;
+        p.block[2 + 26] = profiles::crc8(&p.block[3..2 + 26]);
+        publish(&d, &set).unwrap();
+        assert!(restorable(&d, 4).is_ok());
+        assert!(restorable(&d, 3).unwrap_err().contains("layers"), "the target's layers");
+        // The record's crc damaged in place, the same length: refused
+        // before an erase, not found after it.
+        let pf = d.join("profiles.json");
+        let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&pf).unwrap()).unwrap();
+        let mut bad = set.profiles.clone().unwrap();
+        bad.block[2 + 26] ^= 1;
+        let hex: String = bad.block.iter().map(|b| format!("{b:02x}")).collect();
+        let key = v.as_object().unwrap().iter().find(|(_, x)| x.as_str().is_some_and(|t| t.len() == hex.len())).map(|(k, _)| k.clone());
+        let key = key.expect("the block's hex field");
+        v[key.as_str()] = serde_json::Value::String(hex);
+        fs::write(&pf, v.to_string()).unwrap();
+        let e = restorable(&d, 4).unwrap_err();
+        assert!(e.contains("damaged"), "{e}");
+        let _ = fs::remove_dir_all(&d);
     }
 
     fn sample() -> BackupSet {

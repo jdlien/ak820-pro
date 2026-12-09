@@ -631,6 +631,8 @@ mod tests {
         /// now (the seen instance is 7).
         boot_id: Cell<Option<u64>>,
         back: RefCell<Option<std::rc::Rc<Keyboard>>>,
+        /// Each attempt's flasher as this process reaped it.
+        reaped: RefCell<std::collections::HashMap<PathBuf, crate::firmware::finish::Reaped>>,
     }
 
     impl Hw {
@@ -654,6 +656,7 @@ mod tests {
                 alive: Cell::new(false),
                 boot_id: Cell::new(Some(7)),
                 back: RefCell::new(None),
+                reaped: RefCell::new(std::collections::HashMap::new()),
             }
         }
         fn seeing(f: impl FnOnce(&mut BootloaderSeen)) -> Hw {
@@ -698,10 +701,18 @@ mod tests {
             if let Some(step) = self.script.borrow_mut().pop_front() {
                 use crate::firmware::evidence::{self, tests::{result_json, writer_json}};
                 std::fs::write(attempt.join(evidence::WRITER), writer_json(4242, sha256, length)).unwrap();
-                if let Some((exit, stage, erase, programmed, checksum)) = step {
-                    std::fs::write(attempt.join(evidence::RESULT), result_json(exit, stage, erase, programmed, checksum, sha256)).unwrap();
-                    // The live caller's reaper records the exit it saw.
-                    std::fs::write(attempt.join(evidence::EXIT), format!("{exit}\n")).unwrap();
+                use crate::firmware::finish::Reaped;
+                let mut reaped = self.reaped.borrow_mut();
+                match step {
+                    Some((exit, stage, erase, programmed, checksum)) => {
+                        std::fs::write(attempt.join(evidence::RESULT), result_json(exit, stage, erase, programmed, checksum, sha256)).unwrap();
+                        // The live caller's reaper: in memory, and recorded.
+                        std::fs::write(attempt.join(evidence::EXIT), format!("{exit}\n")).unwrap();
+                        reaped.insert(attempt.to_path_buf(), Reaped::Exited(exit.to_string()));
+                    }
+                    None => {
+                        reaped.insert(attempt.to_path_buf(), Reaped::Running);
+                    }
                 }
             }
             Ok(())
@@ -740,6 +751,9 @@ mod tests {
         fn await_keyboard(&self, location: &str, _deadline: Instant) -> Result<Back, String> {
             assert_eq!(location, HERE);
             self.back.borrow().clone().map(Back).ok_or_else(|| "not back".to_string())
+        }
+        fn reaped(&self, attempt: &Path) -> crate::firmware::finish::Reaped {
+            self.reaped.borrow().get(attempt).cloned().unwrap_or(crate::firmware::finish::Reaped::NotOurs)
         }
     }
 
@@ -1421,11 +1435,14 @@ mod tests {
     #[test]
     fn the_live_caller_waits_for_the_exit_it_reaped_and_it_must_agree() {
         use crate::firmware::evidence;
-        // The result says done, and no exit was recorded: the live caller
-        // (which reaps its flasher) waits, then holds; it never restores.
+        use crate::firmware::finish::Reaped;
+        // The result says done, the writer's gone, and its reaper never
+        // records an exit: held, never restored.
         let rig = Rig::new("f2-no-exit");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
-        std::fs::remove_file(t.dir.join("attempt-1").join(evidence::EXIT)).unwrap();
+        let a1 = t.dir.join("attempt-1");
+        std::fs::remove_file(a1.join(evidence::EXIT)).unwrap();
+        hw.reaped.borrow_mut().insert(a1.clone(), Reaped::Running);
         let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("exit unrecorded")), "{phase:?}");
         // Killed by a signal after its result: held.
@@ -1434,11 +1451,23 @@ mod tests {
         std::fs::write(t.dir.join("attempt-1").join(evidence::EXIT), "signal\n").unwrap();
         let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("process exited signal")), "{phase:?}");
-        // A resume (another process reaped it, or nobody did): the result
-        // stands alone.
+        // The signal held only in memory (its record couldn't be written):
+        // the same agent's Try Again still sees it (F2's third verify, 3).
+        let rig = Rig::new("f2-signal-memory");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let a1 = t.dir.join("attempt-1");
+        std::fs::remove_file(a1.join(evidence::EXIT)).unwrap();
+        hw.reaped.borrow_mut().insert(a1.clone(), Reaped::Exited("signal".into()));
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { .. }), "{phase:?}");
+        t.retry_by_owner().unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("process exited signal")), "{phase:?}");
+        // Another process's flasher (a restart since): the result stands.
         let rig = Rig::new("f2-resumed-no-exit");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
         std::fs::remove_file(t.dir.join("attempt-1").join(evidence::EXIT)).unwrap();
+        hw.reaped.borrow_mut().clear();
         assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         // An unreadable record holds.
         let rig = Rig::new("f2-exit-dir");
@@ -1448,6 +1477,20 @@ mod tests {
         std::fs::create_dir(&e).unwrap();
         let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Held { why } if why.contains("unreadable")), "{phase:?}");
+    }
+
+    #[test]
+    fn a_lost_transfer_after_the_erase_began_holds_and_never_flashes_again() {
+        use crate::firmware::evidence;
+        for (stage, programmed, checksum) in [("erase", false, "none"), ("program", false, "none"), ("verify", true, "none")] {
+            let rig = Rig::new(&format!("f2-transport-{stage}"));
+            let (hw, mut t, _) = handed_off(&rig, "u1", vec![Some((1, stage, true, programmed, checksum)), OK]);
+            let r = t.dir.join("attempt-1").join(evidence::RESULT);
+            std::fs::write(&r, std::fs::read_to_string(&r).unwrap().replace("\"cause\": \"board\"", "\"cause\": \"transport\"")).unwrap();
+            let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+            assert!(matches!(&phase, Phase::Held { why } if why.contains("lost its connection")), "{stage}: {phase:?}");
+            assert_eq!(hw.flashes.get(), 1, "{stage}");
+        }
     }
 
     #[test]

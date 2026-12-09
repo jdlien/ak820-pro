@@ -76,3 +76,26 @@ own run; Try Again and Restore Again stay reachable after a relaunch (the
 row's Finish, the sheet's reattachment, the retry followed until answered);
 the update-mode words use the verified feed's history; the fork's default
 (hidapi) build compiles again.
+
+**Third (NOT READY at `6720dd3`):** ten must-fixes and four should-fixes,
+all taken (the fork's `b954566`, `ak820pro.4`):
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | The 10 s continuity checked only on polls that found no update mode | Checked on the poll that finds it too: a wait that stalled past the gap refuses what it finds, with the cold exit said |
+| 2 | A lost USB transfer at the erase read as the board's failure | The fork's result names its cause, `board` (the bootloader answered no) or `transport` (a transfer that didn't complete), reset at each stage; a second erase only on `board`; a lost transfer after the erase began holds |
+| 3 | A Try Again in the same agent accepted an exit its reaper couldn't record | The reaped exit held in the agent's memory too (`Reaped`), and every judgement compares it |
+| 4 | The cold exit said for a held board, or during another account's flash | Said only for a keyboard no update claims: none in flight, held, failed in its restore, unreadable beside an attempt, nor another account's marker |
+| 5 | A same-length damaged profile record passed the pre-erase check | `profiles::preflight`, the restore's offline checks (format and length, the live record, every occupied record's crc, the count) |
+| 6 | A never-journaled claim kept its marker forever; a failed look read as absence | `txn::settled` (finished, or a marked never-journaled claim) clears it; absence only by an explicit NotFound; a Cancel that won the claim is settled and answered cancelled |
+| 7 | `ak820pro.3` named two evidence formats | `ak820pro.4`, required exactly by the agent and the app's build |
+| 8 | The BUSY minute's end not checked after the power read | Checked: the owner's turn, no jump |
+| 9 | A `.retry` could be acted on twice across a crash | Taken from the inbox before anything is reopened, and bound to the journal the owner saw (its phase and its notes' count) |
+| 10 | The S1 reconciler took any missing exit record for survival | The launcher's identity recorded; survival only with no record and the launcher gone; the F2 gate's unregister is launchd's own `bootout` (the switch rightly refuses mid-update) |
+
+Should-fixes: a queued Try Again is followed after a relaunch; `resume`'s
+retry advice only for a failed restore; a poisoned lock-light sender waits
+the five seconds; the S1 switch inside the reserved `writer-tests/`. The note's
+hardening taken too: an untouched attempt must have ended at a pre-erase
+stage.
+

@@ -1108,7 +1108,7 @@ fn recover_cli(
         // A restore that failed here ends the transaction (it's no blocker),
         // but it isn't done: reported with what stands.
         if let txn::Phase::Failed { at, why } = &p {
-            ended_badly.push((t.journal.request.id.clone(), format!("failed at {at}: {why}")));
+            ended_badly.push((t.journal.request.id.clone(), at.clone(), format!("failed at {at}: {why}")));
         }
     }
     super::fw_agent::settle_all(root, flasher, &say);
@@ -1117,10 +1117,14 @@ fn recover_cli(
         let phase = txn::read_journal(&root.join(id)).map(|j| txn::phase_name(&j.phase).to_string()).unwrap_or_else(|_| "unreadable".into());
         println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on");
     }
-    for (id, why) in &ended_badly {
-        println!("ended unfinished: {id}, {why}; `ak820 firmware retry {id}` restores again");
+    for (id, at, why) in &ended_badly {
+        if at == "restoring" {
+            println!("ended unfinished: {id}, {why}; `ak820 firmware retry {id}` restores again");
+        } else {
+            println!("ended unfinished: {id}, {why}");
+        }
     }
-    standing.extend(ended_badly);
+    standing.extend(ended_badly.into_iter().map(|(id, _, why)| (id, why)));
     Ok(standing)
 }
 
@@ -1286,10 +1290,8 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
         Ok(other) => Err(format!("not flashed: {other:?}")),
         Err(e) => Err(e),
     };
-    if dir.exists() {
-        super::fw_agent::settle(&dir, &f.flasher, &say);
-    } else {
-        let _ = super::radio_lock::clear_update(&dir);
+    if let Some(cancelled) = super::fw_agent::settle_own(&root, &dir, &lock, &f.flasher, &say) {
+        return Err(cancelled);
     }
     print_notes(&dir);
     drop(dev);

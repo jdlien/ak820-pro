@@ -24,7 +24,7 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.3";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.4";
 
 pub const SONIX_VID: i64 = 0x0C45;
 /// How long update mode may take to appear after the keyboard leaves USB.
@@ -245,11 +245,16 @@ impl Hardware for MacHw<'_> {
             power = self.power();
             read_at = Instant::now();
             power.admitted()?;
-            // Checked again after the exchange: a Cancel, or the deadline,
-            // that came while the power was read sends nothing (F2's second
-            // verify, 8).
+            // Checked again after the exchange: a Cancel, the deadline, or the
+            // BUSY minute's end that came while the power was read sends
+            // nothing (F2's verifies, 8).
             if let Some(why) = stop_now() {
                 return Err(why);
+            }
+            if asked && Instant::now() >= busy_until {
+                self.manual_prompt();
+                prompted = true;
+                break;
             }
             asked = true;
             match pipeline::request_bootloader(board) {
@@ -271,14 +276,24 @@ impl Hardware for MacHw<'_> {
             }
         }
         let jumped_at = Instant::now();
-        // When the keyboard was last listed at its location: update mode must
-        // follow its leaving within LEFT_GAP, or the device that appears
-        // isn't known to be this keyboard (F2's second verify, 1).
+        // When the keyboard was last listed at its location (it was just
+        // talked to): update mode must follow its leaving within LEFT_GAP, or
+        // the device that appears isn't known to be this keyboard (F2's
+        // verifies, 1).
         let mut keyboard_seen = Instant::now();
         while Instant::now() < deadline {
             // One snapshot: the count and the ID from the same look.
             let snap = UsbSnapshot::now()?;
             let keyboards = &snap.keyboards;
+            // Checked on the poll that finds update mode too: a wait that
+            // stalled (a sleeping Mac) past the gap can't accept what it
+            // finds on waking.
+            if !snap.bootloaders.is_empty() && !keyboards.iter().any(|k| k == location) && keyboard_seen.elapsed() > LEFT_GAP {
+                return Err(format!(
+                    "update mode appeared more than {} s after the keyboard was last seen: it isn't known to be this keyboard; nothing was written; leave update mode by hand: the slider to the cable, unplug for 10 s",
+                    LEFT_GAP.as_secs()
+                ));
+            }
             if !snap.bootloaders.is_empty() {
                 self.left.set(true);
                 let at = if snap.bootloaders.iter().any(|(b, _)| b == location) { location.to_string() } else { snap.bootloaders[0].0.clone() };
@@ -366,9 +381,17 @@ pub fn spawn_writer(flasher: &Path, args: &[std::ffi::OsString], dir: &Path) -> 
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", flasher.display()))?;
     let pid = child.id();
     let exit_file = dir.join(evidence::EXIT);
+    let key = dir.to_path_buf();
+    REAPED.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), None);
     std::thread::spawn(move || {
-        if let Ok(status) = child.wait() {
-            let code = status.code().map_or_else(|| "signal".to_string(), |c| c.to_string());
+        let code = match child.wait() {
+            Ok(status) => status.code().map_or_else(|| "signal".to_string(), |c| c.to_string()),
+            Err(e) => format!("unknown ({e})"),
+        };
+        // In memory first: the record below may fail, and a Try Again in
+        // this agent must still see the exit (F2's third verify, 3).
+        REAPED.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Some(code.clone()));
+        {
             let tmp = exit_file.with_extension("tmp");
             let written = std::fs::write(&tmp, format!("{code}\n"))
                 .and_then(|_| File::open(&tmp).and_then(|f| f.sync_all()))
@@ -383,6 +406,21 @@ pub fn spawn_writer(flasher: &Path, args: &[std::ffi::OsString], dir: &Path) -> 
     Ok(pid)
 }
 
+/// Every writer this process started, by its evidence directory: `None`
+/// while it runs, then its exit as reaped.
+static REAPED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Option<String>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The writer at `dir` as this process reaped it.
+pub fn reaped(dir: &Path) -> crate::firmware::finish::Reaped {
+    use crate::firmware::finish::Reaped;
+    match REAPED.lock().unwrap_or_else(|e| e.into_inner()).get(dir).cloned() {
+        None => Reaped::NotOurs,
+        Some(None) => Reaped::Running,
+        Some(Some(code)) => Reaped::Exited(code),
+    }
+}
+
 /// The harmless writer of the installed-app teardown test (S1 part two): our
 /// fork's `--test-writer`, started exactly as a flash is, opening nothing.
 pub fn start_test_writer(flasher: &Path, dir: &Path, secs: u32) -> Result<u32, String> {
@@ -395,6 +433,10 @@ impl Finish for MacHw<'_> {
 
     fn writer_state(&self, pid: i32, start_sec: i64, start_usec: i64) -> Liveness {
         liveness(pid, (start_sec, start_usec))
+    }
+
+    fn reaped(&self, attempt: &Path) -> crate::firmware::finish::Reaped {
+        reaped(attempt)
     }
 
     fn await_keyboard(&self, location: &str, deadline: Instant) -> Result<Device, String> {

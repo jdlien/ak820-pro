@@ -398,7 +398,9 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
         // "sending", "sending clock"), no restore pending.
         let lockchan_quiet = lockchan.as_ref().is_none_or(|lc| {
             let s = lc.status();
-            !lc.granted() && !s.restore_pending && !s.state.starts_with("sending")
+            // A poisoned sender may still own a submitted write: never
+            // quiet; the update waits its five seconds (F2's third verify).
+            !lc.granted() && !s.restore_pending && !s.state.starts_with("sending") && s.state != "poisoned"
         });
         match P::firmware_tick(&mut st, &log, lockchan_quiet) {
             crate::platform::FirmwareTick::Busy => {
