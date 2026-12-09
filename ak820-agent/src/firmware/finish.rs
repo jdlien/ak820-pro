@@ -648,6 +648,7 @@ pub fn finish(
                             // said plainly (F2's twelfth verify, 4).
                             Some(restore::Partial::MacrosSkipped) => {
                                 if !t.journal.request.macros_dropped_ok {
+                                    t.journal.macros_skipped = true;
                                     t.journal.notes.push(format!(
                                         "the macros weren't restored: the keyboard's macro space turned out smaller than the release said; they're in {kept}"
                                     ));

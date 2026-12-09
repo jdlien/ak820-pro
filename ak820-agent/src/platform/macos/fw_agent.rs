@@ -156,21 +156,60 @@ fn owed_now() -> bool {
 /// removed now, never run (F2's second verify, 7).
 fn next_request(dir: &Path) -> Option<PathBuf> {
     let waiting = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let absent = |p: &Path| match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(true),
+        Ok(_) => Some(false),
+        Err(_) => None,
+    };
     for (id, p) in inbox_files(dir, ".json") {
         if waiting.contains_key(&id) {
             continue;
         }
         // Run only on a definite absence of its answer: a look that fails
         // leaves it waiting, never run (F2's twelfth verify, 3).
-        match std::fs::symlink_metadata(dir.join(format!("{id}.refused"))) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(p),
-            Ok(_) => {
-                let _ = std::fs::remove_file(&p);
+        match absent(&dir.join(format!("{id}.refused"))) {
+            Some(true) => {}
+            Some(false) => {
+                remove_request(dir, &id);
+                continue;
             }
-            Err(_) => {}
+            None => continue,
+        }
+        // Taken by an agent before, and never answered (it stopped before its
+        // answer could be saved): answered now, never run. One that reached
+        // its claim is answered from its record by the run (F2's fourteenth
+        // verify, 1).
+        match (absent(&dir.join(format!("{id}.taken"))), absent(&root().join(&id))) {
+            (Some(true), _) | (Some(false), Some(false)) => return Some(p),
+            (Some(false), Some(true)) => {
+                let why = "the agent stopped before answering this update: nothing was opened; start it again";
+                if !answer_busy(&root(), &id, why) {
+                    UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).insert(id, why.into());
+                }
+            }
+            _ => {}
         }
     }
     None
+}
+
+/// A request reserved before anything is done for it, on disk: one an agent
+/// took and never answered is never run by the next (F2's fourteenth
+/// verify, 1).
+fn reserve(id: &str) -> Result<(), String> {
+    let p = inbox().join(format!("{id}.taken"));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+        Ok(f) => f.sync_all().map_err(|e| format!("{}: {e}", p.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    }
+    txn::sync_dir(&inbox())
+}
+
+/// A request and its reservation gone from the inbox, once answered.
+fn remove_request(dir: &Path, id: &str) {
+    let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+    let _ = std::fs::remove_file(dir.join(format!("{id}.taken")));
 }
 
 /// Every new request but `running`'s, answered busy: arrived while an update
@@ -195,7 +234,7 @@ pub fn refuse_request(dir: &Path, id: &str, why: &str) -> bool {
         .is_ok()
         && txn::sync_dir(dir).is_ok();
     if published {
-        let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+        remove_request(dir, id);
     }
     published
 }
@@ -453,7 +492,12 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
                 UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 let said = txn::read_regular(&inbox().join(format!("{id}.refused"))).map(|t| t.trim().to_string()).unwrap_or(why);
                 let phase = if said.starts_with("cancelled") { "cancelled" } else { "refused" };
-                st.firmware = Some(FirmwareStatus { id, phase: phase.into(), progress: said, active: false });
+                // Never over an owed recovery's own status: the app's
+                // hands-off rule holds through it (F2's fourteenth verify, 5);
+                // the window reads the saved answer itself.
+                if !OWED.load(Ordering::SeqCst) {
+                    st.firmware = Some(FirmwareStatus { id, phase: phase.into(), progress: said, active: false });
+                }
             }
         }
         // Looked at once a second: a listing, nothing opened.
@@ -499,6 +543,13 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     if pending.is_none() {
         *pending = if let Some(p) = next_request(&inbox()) {
+            let id = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).unwrap_or_default().to_string();
+            // Reserved first; a reservation that can't be saved leaves the
+            // request waiting, untouched.
+            if let Err(e) = reserve(&id) {
+                log.line(&format!("firmware: {id}: couldn't be reserved ({e}): waits"));
+                return if OWED.load(Ordering::SeqCst) { FirmwareTick::Busy } else { FirmwareTick::Idle };
+            }
             Some(Job::Request(p))
         } else if let Some((id, p)) = inbox_files(&inbox(), ".retry").into_iter().next() {
             // Taken from the inbox once, here: whatever happens next (a
@@ -631,7 +682,7 @@ fn work(job: Job, shared: Arc<Mutex<Shared>>) {
             set_status(&id, phase, &progress);
         }
         _ => {
-            let _ = std::fs::remove_file(inbox().join(format!("{id}.json")));
+            remove_request(&inbox(), &id);
             let phase = journal.map(|j| txn::phase_name(&j.phase).to_string()).unwrap_or_else(|_| "refused".into());
             set_status(&id, &phase, &progress);
         }

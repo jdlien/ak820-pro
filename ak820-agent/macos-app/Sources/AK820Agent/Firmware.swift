@@ -26,6 +26,11 @@ struct FirmwareJournal: Decodable {
     let notes: [String]
     /// The request it ran: its keyboard's build, the target and flavour.
     let request: Request?
+    /// When its run began (wall-clock ns) and the attempts it made.
+    let claimed_ns: UInt64?
+    let attempts: Int?
+    /// Done but for the macros, never agreed to (a partial result).
+    let macros_skipped: Bool?
     struct Request: Decodable { let source_token: String; let tag: String; let flavor: String }
     enum Phase: Decodable {
         case word(String)
@@ -40,7 +45,7 @@ struct FirmwareJournal: Decodable {
             if let f = w.failed { self = .failed(at: f.at, why: f.why) } else if let h = w.held { self = .held(why: h.why) } else { self = .word("unknown") }
         }
     }
-    private enum CodingKeys: String, CodingKey { case phase, notes, request }
+    private enum CodingKeys: String, CodingKey { case phase, notes, request, claimed_ns, attempts, macros_skipped }
 }
 
 @MainActor
@@ -218,7 +223,11 @@ final class FirmwareUpdater: ObservableObject {
             progress = status["firmware_progress"] ?? progress
         }
         let journalURL = Self.stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
+        var journalRead = false
+        var macrosSkipped = false
         if let data = try? Data(contentsOf: journalURL), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
+            journalRead = true
+            macrosSkipped = j.macros_skipped ?? false
             notes = j.notes
             // The offer it ran, from its own record: kept after a relaunch,
             // so a stop on the macros still offers to go on without them.
@@ -269,7 +278,10 @@ final class FirmwareUpdater: ObservableObject {
         let pending = !requestGone || retrying
         // Never while its own Cancel is still running: its answer may be the
         // one that stands (F2's eleventh verify).
-        if ended && !active && !pending && !cancelling {
+        // Done is said only from the journal itself, read on this look: a
+        // partial result (the macros) is in it, not in the heartbeat.
+        let doneUnread = phase == "done" && !journalRead
+        if ended && !active && !pending && !cancelling && !doneUnread {
             // The durable decision, read at the end itself: a Cancel that won
             // the claim after a busy answer was taken is the answer.
             if phase == "refused" && Self.cancelledBeforeClaim(id) {
@@ -281,7 +293,7 @@ final class FirmwareUpdater: ObservableObject {
             timer?.invalidate()
             // Done, but with the macros skipped though the owner never agreed:
             // a partial result, said as one.
-            let macrosLost = notes.contains { $0.hasPrefix("the macros weren't restored") }
+            let macrosLost = macrosSkipped
             if phase == "done" && macrosLost { progress = "Updated, but the macros weren't restored: they're in the saved copy." }
             step = .finished(id: id, ok: phase == "done" && !macrosLost)
         }
@@ -341,7 +353,9 @@ final class FirmwareUpdater: ObservableObject {
 
     var canCancel: Bool {
         guard case .waiting = step else { return false }
-        return ["", "claimed", "verified", "backed-up", "awaiting-bootloader"].contains(phase)
+        // "answering": refused, its answer not yet saved; a Cancel still
+        // stands until it is (F2's fourteenth verify, 1).
+        return ["", "claimed", "answering", "verified", "backed-up", "awaiting-bootloader"].contains(phase)
     }
 
     /// An update runs in a live agent (its status fresh, so a dead one's
@@ -534,13 +548,37 @@ final class FirmwareUpdater: ObservableObject {
 
     /// The newest update of the app's that ended held, or failed in its
     /// restore: the owner can finish it (Try Again, Restore Again).
+    /// The request of the newest app update, if it stopped because the
+    /// macros won't fit.
+    static func newestMacroStop() -> FirmwareJournal.Request? {
+        guard let ids = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else { return nil }
+        var newest: (UInt64, FirmwareJournal)?
+        for id in ids where id.hasPrefix("app-") && isTransaction(id) {
+            let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
+            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
+            let at = j.claimed_ns ?? 0
+            if newest == nil || at > newest!.0 { newest = (at, j) }
+        }
+        guard let j = newest?.1, case .failed(_, let why) = j.phase, why.contains("the macros use") else { return nil }
+        return j.request
+    }
+
     static func recoverable() -> String? {
         let fm = FileManager.default
         guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return nil }
         var best: (Date, String)?
-        for id in ids where id.hasPrefix("app-") && isTransaction(id) {
+        var journals: [(String, FirmwareJournal)] = []
+        for id in ids where isTransaction(id) {
             let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
-            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
+            if let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) { journals.append((id, j)) }
+        }
+        for (id, j) in journals where id.hasPrefix("app-") {
+            let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
+            // Superseded: a later update has flashed the keyboard since, so
+            // its backup isn't offered over the newer settings (the agent
+            // refuses it too).
+            let since = j.claimed_ns ?? 0
+            if journals.contains(where: { $0.0 != id && ($0.1.claimed_ns ?? 0) > since && ($0.1.attempts ?? 0) > 0 }) { continue }
             let open: Bool
             switch j.phase {
             case .held: open = true
@@ -576,6 +614,11 @@ final class FirmwareUpdater: ObservableObject {
     /// so Try Again and Restore Again stay reachable.
     func reattach(_ status: AgentStatus) {
         guard case .idle = step else { return }
+        // The newest update stopped on the macros (a relaunch since): its
+        // offer is kept, so "Update without the macros" is offered again.
+        if macrosWontFitFor == nil, let r = Self.newestMacroStop() {
+            macrosWontFitFor = Self.offerKey(token: r.source_token, tag: r.tag, flavor: r.flavor)
+        }
         if Self.active(status), let id = status["firmware_id"], id.hasPrefix("app-") {
             step = .waiting(id: id)
             follow(id)

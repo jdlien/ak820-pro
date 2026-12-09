@@ -197,10 +197,13 @@ fi
 # The macro buffer from the pinned commit's own config.h, never the working
 # tree's: an edit or a checkout between the clean check above and here would
 # sign a size the binary doesn't have (F2's thirteenth verify, 4).
-git -C "$FW" show "$pin:keyboards/a_jazz/ak820pro/config.h" > "$stage/config.h" \
-    || die "couldn't read config.h at the pin ${pin:0:8}"
+# Outside the stage, which is uploaded whole.
+cfg=$(mktemp)
+git -C "$FW" show "$pin:keyboards/a_jazz/ak820pro/config.h" > "$cfg" \
+    || { rm -f "$cfg"; die "couldn't read config.h at the pin ${pin:0:8}"; }
 python3 "$ROOT/scripts/firmware_feed.py" "$stage" "$ROOT/ak820-agent/firmware-releases.json" "$(crc32 "$assets")" \
-    "$stage/config.h" > "$stage/firmware-release.json" || die "the feed couldn't be written"
+    "$cfg" > "$stage/firmware-release.json" || { rm -f "$cfg"; die "the feed couldn't be written"; }
+rm -f "$cfg"
 SIGN_UPDATE="$(find "$ROOT/ak820-agent/macos-app/.build/artifacts" -name sign_update -type f 2>/dev/null | head -1)"
 [[ -x $SIGN_UPDATE ]] || die "Sparkle's sign_update not found (cd ak820-agent/macos-app && swift package resolve)"
 "$SIGN_UPDATE" -p --account ak820-agent "$stage/firmware-release.json" > "$stage/firmware-release.json.sig" \

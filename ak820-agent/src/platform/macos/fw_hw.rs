@@ -242,7 +242,9 @@ impl Hardware for MacHw<'_> {
         let mut asked = false;
         let mut sent = false;
         // The power reading and its time, on the clock that counts sleep.
-        let (mut power, mut read_at);
+        // Unknown until the first reading (the loop's first pass always
+        // takes one: the early way out is only on a retry).
+        let (mut power, mut read_at) = (Power::Unknown, Duration::ZERO);
         // The last time the board itself answered, or its registry entry was
         // seen at its location: the continuity window runs from there, and
         // nothing else moves it (F2's fifth verify, 1).
@@ -269,7 +271,20 @@ impl Hardware for MacHw<'_> {
             // Timed from before the exchange: a reply that waited out a
             // sleep is as old as the request (F2's sixth verify, 3).
             let before = awake_or_asleep();
-            power = self.power();
+            let reading = self.power();
+            // No answer on a retry, and the keyboard gone from its location:
+            // the owner's own Fn+Esc in the BUSY wait. Watched for as update
+            // mode, with the reading before it, never left unseen (F2's
+            // fourteenth verify, 4).
+            if asked && matches!(reading, Power::Unknown) {
+                if let Ok(snap) = UsbSnapshot::now() {
+                    if !snap.keyboards.iter().any(|(l, id)| l == location && *id == source) {
+                        prompted = true;
+                        break;
+                    }
+                }
+            }
+            power = reading;
             read_at = before;
             if !matches!(power, Power::Unknown) {
                 keyboard_seen = Some(read_at);

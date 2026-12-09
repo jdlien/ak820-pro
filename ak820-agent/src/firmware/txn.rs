@@ -123,6 +123,10 @@ pub struct Journal {
     /// the idle time between runs isn't a run (F2's eighth verify, 3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_runs: Vec<(u64, u64)>,
+    /// Done, but the macros weren't restored and the owner never agreed to
+    /// that: a partial result, said as one (F2's fourteenth verify).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub macros_skipped: bool,
 }
 
 /// Now on the wall clock, in Unix seconds.
@@ -321,6 +325,7 @@ pub fn claim(root: &Path, req: Request, now_unix: &dyn Fn() -> u64, arrived_ns: 
         claimed_ns: Some(arrived_ns.map_or(claimed, |a| a.min(claimed))),
         ended_ns: None,
         earlier_runs: Vec::new(),
+        macros_skipped: false,
     };
     write_journal(&dir, &j)?;
     let mut t = Txn { dir, journal: j };
@@ -859,10 +864,13 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
     Ok(found)
 }
 
-/// Another update that ran when a request arrived (`arrived_ns`, its file's
-/// time): claimed before it and not ended until after it. Such a request is
-/// answered busy whenever it's picked up, whatever restarts came between: the
-/// journals are the record (F2's seventh verify, 5).
+/// Another update that ran at any time from a request's arrival
+/// (`arrived_ns`) to now, its own claim: one not ended before the arrival,
+/// whether it began before it (the request came while it ran) or after it
+/// (it began and ended while the request was being prepared; F2's
+/// fourteenth verify, 2). Called under the board lock, before the claim, so
+/// nothing can begin after it. Such a request is answered busy whenever it's
+/// picked up, whatever restarts came between: the journals are the record.
 pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<String>, String> {
     let ns = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
     for (other, dir) in transaction_dirs(root)? {
@@ -894,7 +902,7 @@ pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<S
             // during it (F2's eleventh verify, 2).
             JournalState::Unreadable(e) => return Err(format!("{}: {e}", dir.display())),
         };
-        if runs.iter().any(|&(c, e)| c <= arrived_ns && e.is_none_or(|e| arrived_ns <= e)) {
+        if runs.iter().any(|&(_, e)| e.is_none_or(|e| arrived_ns <= e)) {
             return Ok(Some(other));
         }
     }
@@ -912,7 +920,38 @@ pub fn owner_retry(root: &Path, id: &str, held: &BoardLock) -> Result<Txn, Strin
     if !others.is_empty() {
         return Err(format!("other updates stand first: {others:?}"));
     }
+    if let Some(later) = superseded_by(root, id)? {
+        return Err(format!(
+            "a later update ({later}) has flashed the keyboard since: this one's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
+        ));
+    }
     owner_retry_alone(root, id, held)
+}
+
+/// A later update that flashed the keyboard after `id` began (its journal's
+/// run starts later and it made an attempt): `id`'s backup is older than
+/// the keyboard's settings since, so Restore Again won't apply it (F2's
+/// fourteenth verify, 3). A journal that can't be read is no proof
+/// otherwise.
+pub fn superseded_by(root: &Path, id: &str) -> Result<Option<String>, String> {
+    let mine = read_journal(&root.join(id))?;
+    let since = mine.earlier_runs.first().map(|&(c, _)| c).or(mine.claimed_ns).unwrap_or(0);
+    for (other, dir) in transaction_dirs(root)? {
+        if other == id {
+            continue;
+        }
+        match journal_state(&dir)? {
+            JournalState::Read(j) => {
+                let began = j.earlier_runs.first().map(|&(c, _)| c).or(j.claimed_ns).unwrap_or(0);
+                if began > since && j.attempts > 0 {
+                    return Ok(Some(other));
+                }
+            }
+            JournalState::Missing => {}
+            JournalState::Unreadable(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Ok(None)
 }
 
 /// [`owner_retry`]'s checks of `id` itself, the others standing aside.

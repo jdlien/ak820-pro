@@ -1346,6 +1346,11 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     println!("{id}: {p:?}");
     println!("(the agent syncs the keyboard's clock when it next sees it)");
     if matches!(p, txn::Phase::Done) {
+        // Done but for the macros, which the owner never agreed to leave out:
+        // a partial result, and the exit says so.
+        if txn::read_journal(&dir).is_ok_and(|j| j.macros_skipped) {
+            return Err("updated, but the macros weren't restored: they're in the update's backup (see the notes)".into());
+        }
         Ok(())
     } else {
         Err(format!("the update ended {p:?}"))

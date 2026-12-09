@@ -498,8 +498,22 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     let identified = seen.location == location && (seen.keyboards, seen.bootloaders) == (0, 1) && seen.id.is_some();
     t.journal.bootloader_id = if identified { seen.id } else { None };
     // Kept at once: a stop before the decision leaves recovery the device
-    // to send back (F2's twelfth verify, 5).
-    txn::write_journal(&t.dir, &t.journal)?;
+    // to send back (F2's twelfth verify, 5). Tried again while this run can
+    // still prove it; if it can't be kept, the owner is told the way out
+    // (F2's fourteenth verify, 4).
+    let mut kept = txn::write_journal(&t.dir, &t.journal);
+    for _ in 0..3 {
+        if kept.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        kept = txn::write_journal(&t.dir, &t.journal);
+    }
+    if let Err(e) = kept {
+        return Err(format!(
+            "{e}: the update stopped before anything was written; leave update mode by hand: the slider to the cable, unplug for 10 s"
+        ));
+    }
     let refuse = if seen.location != location {
         Some(format!("update mode appeared at USB location {}, not the keyboard's {location}", seen.location))
     } else if (seen.keyboards, seen.bootloaders) != (0, 1) {
@@ -1807,8 +1821,9 @@ mod tests {
         let claimed = t.journal.claimed_ns.expect("claimed");
         // While it runs (not ended): busy.
         assert_eq!(txn::arrived_during(&root, "b1", claimed + 1).unwrap(), Some("u1".to_string()));
-        // Before it: not.
-        assert_eq!(txn::arrived_during(&root, "b1", claimed - 1).unwrap(), None);
+        // Before it, but picked up after it began: busy too, since it ran
+        // between that arrival and this claim (F2's fourteenth verify, 2).
+        assert_eq!(txn::arrived_during(&root, "b1", claimed - 1).unwrap(), Some("u1".to_string()));
         // Its own ID: never its own blocker.
         assert_eq!(txn::arrived_during(&root, "u1", claimed + 1).unwrap(), None);
         // Once ended: busy only up to its end.
@@ -1831,7 +1846,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let during = txn::wall_ns();
         assert_eq!(txn::arrived_during(&root, "b1", during).unwrap(), Some("x1".to_string()), "unmarked: still running");
-        assert_eq!(txn::arrived_during(&root, "b1", before).unwrap(), None);
+        assert_eq!(txn::arrived_during(&root, "b1", before).unwrap(), Some("x1".to_string()), "it began after, and ran before this claim");
         // The owner's Cancel before any claim (it made the directory and
         // says so): not a run, and recovery reads it as a bare claim.
         std::fs::create_dir(root.join("c1")).unwrap();
@@ -1861,7 +1876,7 @@ mod tests {
         t.set(Phase::Restoring).unwrap();
         assert_eq!(t.journal.earlier_runs, vec![(first, ended)]);
         assert_eq!(txn::arrived_during(&root, "b1", first + 1).unwrap(), Some("u1".to_string()), "the first run");
-        assert_eq!(txn::arrived_during(&root, "b1", gap).unwrap(), None, "the idle gap");
+        assert_eq!(txn::arrived_during(&root, "b1", gap).unwrap(), Some("u1".to_string()), "the idle gap, picked up after the second run began");
         assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), Some("u1".to_string()), "the second run");
     }
 
@@ -1895,7 +1910,27 @@ mod tests {
         let mut t = Txn { dir: t.dir.clone(), journal: j };
         t.set(Phase::Restoring).unwrap();
         assert_eq!(t.journal.earlier_runs, vec![(first, published)]);
-        assert_eq!(txn::arrived_during(&root, "b1", gap).unwrap(), None, "the idle gap");
+        assert_eq!(txn::arrived_during(&root, "b1", gap).unwrap(), Some("u1".to_string()), "the idle gap, picked up after the second run began");
         assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), Some("u1".to_string()), "the new run");
+    }
+
+    #[test]
+    fn a_restore_again_is_refused_once_a_later_update_flashed_the_keyboard() {
+        let rig = Rig::new("f2-superseded");
+        let (_hw, t, _) = handed_off(&rig, "u1", vec![OK]);
+        let root = rig.root.join("txn");
+        let mut t = Txn { dir: t.dir.clone(), journal: txn::read_journal(&t.dir).unwrap() };
+        t.set(Phase::Failed { at: "restoring".into(), why: "x".into() }).unwrap();
+        assert_eq!(txn::superseded_by(&root, "u1").unwrap(), None, "nothing later");
+        // A later update that flashed (an attempt): this one's backup is older.
+        std::thread::sleep(Duration::from_millis(20));
+        let mut later = request("u2");
+        later.image = rig.root.join("image.bin");
+        let txn::Claim::New(mut t2) = txn::claim(&root, later, &|| 1_000, None).unwrap() else { panic!() };
+        assert_eq!(txn::superseded_by(&root, "u1").unwrap(), None, "a later claim that flashed nothing");
+        t2.journal.attempts = 1;
+        t2.set(Phase::Done).unwrap();
+        assert_eq!(txn::superseded_by(&root, "u1").unwrap(), Some("u2".to_string()));
+        assert_eq!(txn::superseded_by(&root, "u2").unwrap(), None, "the later one isn't superseded by the earlier");
     }
 }

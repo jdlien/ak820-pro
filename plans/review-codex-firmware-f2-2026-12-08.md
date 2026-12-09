@@ -342,3 +342,20 @@ owed, at a run's end and at the next look, which also ends the hands-off
 rule once nothing is owed whatever the inbox holds; the macro offer rebuilt
 from the journal after a relaunch; a decision that isn't text is damage.
 
+**Fourteenth (NOT READY at `250c71e`; S1 part two and every white
+procedure ready):** five must-fixes and three should-fixes, taken, one by a
+change of rule:
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | An unsaved refusal could be run by the next agent; Cancel closed while it was unsaved (an erase) | A request is reserved on disk (`<id>.taken`) before anything is done for it; one taken and never answered is answered by the next agent, never run; Cancel stays open while an answer is unsaved |
+| 2 | A run that began and ended while a CLI update prepared passed the arrival check (an erase) | **The rule changed:** a request is busy if any other update ran at any time from its arrival to its claim, whether it began before the arrival or after |
+| 3 | Restore Again could put an older backup over a later update | Refused (`superseded_by`) once a later update has flashed the keyboard; the app's Finish no longer offers it |
+| 4 | Fn+Esc in the BUSY wait, or a failed write of the device ID, could strand an intact keyboard | An unanswered retry with the keyboard gone becomes the watch for update mode; the ID's write is tried again, and a failure tells the owner the way out |
+| 5 | A saved answer replaced an owed recovery's status | Not while recovery is owed: the window reads the saved answer itself |
+
+Should-fixes: an unagreed macro skip is the journal's `macros_skipped`, the
+CLI's exit says so, and the window finishes only on a journal read that
+look; the macro offer comes back after a relaunch from the newest update's
+journal; `config.h` is extracted outside the uploaded stage.
+
