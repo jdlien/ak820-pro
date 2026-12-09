@@ -9,7 +9,13 @@ the first with both apps) and in `CLAUDE.md`, "Releasing". In short:
   --prepare vX.Y.Z` writes the firmware's rows into
   `ak820-agent/firmware-releases.json` before the tag, with `deps.lock`'s pin
   moved first; it reads `qmk_firmware-ak820pro`, which must sit clean at the
-  pin.
+  pin. Each row carries its release's assets CRC.
+- **The firmware's upload signs the update feed** (`scripts/release-firmware.sh
+  vX.Y.Z` from the tag). It writes `firmware-release.json`, the feed AK820
+  Agent updates keyboards from, and signs it with Sparkle's key (`sign_update
+  --account ak820-agent`). `ak820 firmware check-feed` then checks it with the
+  agent's own pinned key before anything is uploaded. So it runs on the Mac,
+  in JD's own Terminal, as `release-macos.sh` does.
 - **The tag's CI** builds the GitHub release and the CLI zip.
 - **Windows:** `pwsh scripts\release-windows.ps1 -Upload` on gremlin, from a
   clean checkout at the tag (Warren's). `-FirstRelease` was v0.6.0's only: it

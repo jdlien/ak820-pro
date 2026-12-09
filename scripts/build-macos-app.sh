@@ -36,7 +36,9 @@ git -C "$SFSRC" archive "$SFPIN" | tar -x -C "$SFBUILD"
 (cd "$SFBUILD" && MACOSX_DEPLOYMENT_TARGET=15.0 make USE_LIBUSB=1 \
    LIBS="$LIBUSB/lib/libusb-1.0.a -framework IOKit -framework CoreFoundation -framework Security" sonixflasher >/dev/null 2>"$SFBUILD/build.log") \
   || { cat "$SFBUILD/build.log" >&2; exit 1; }
-"$SFBUILD/sonixflasher" --version 2>&1 | grep -q 'ak820pro' || { echo "the built flasher isn't our fork's" >&2; exit 1; }
+# (--version exits 1, as upstream's does.)
+SFVER="$("$SFBUILD/sonixflasher" --version 2>&1 || true)"
+[[ $SFVER == *ak820pro* ]] || { echo "the built flasher isn't our fork's: $SFVER" >&2; exit 1; }
 LIBUSB_VERSION="$(pkg-config --modversion libusb-1.0)"
 
 echo "==> the app (swift)"

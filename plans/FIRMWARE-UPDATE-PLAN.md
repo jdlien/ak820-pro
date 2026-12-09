@@ -16,8 +16,20 @@ part two, on the installed app, waits for an app build with F2's code. **The
 flasher's fork** is `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in
 `deps.lock`), with `--location`, `--sha256`/`--length`, `--reboot-only`
 and `--evidence`.
-**Status: a plan, revision 3 (after codex's review and its verify,
-[`review-codex-firmware-update-plan-2026-12-08.md`](review-codex-firmware-update-plan-2026-12-08.md)); not built.**
+**F2 BUILT 12-08 (codex's review running), not yet flashed on hardware**:
+`firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
+counts, power, the jump, the flasher under `setsid`, liveness by PID and
+start time) and `fw_agent` (the request inbox, the worker thread, recovery
+at the agent's start); `ak820 firmware update|status|cancel|check-feed`. On
+white, a feed signed with another key and an image that isn't the feed's
+each refused at `verified`. Owed: the F2 gate's flashes (each with JD's go),
+which carry S1 part two (the agent torn down mid-flash).
+**F3 begun 12-08:** the app's Firmware row and sheet, the bundled flasher
+(built for macOS 15 with Homebrew's static libusb; libusb's own source
+release beside the DMG is owed), the hands-off rules, and the signed feed in
+`release-firmware.sh`. Not yet reviewed or run end to end.
+**The plan:** revision 3 (after codex's review and its verify,
+[`review-codex-firmware-update-plan-2026-12-08.md`](review-codex-firmware-update-plan-2026-12-08.md)).
 The goal: the owner of a keyboard on an older release updates its firmware
 from the app, without a clone, a terminal or `flash.sh`. Mac first; Windows
 on the same core, in Warren's app, after.
