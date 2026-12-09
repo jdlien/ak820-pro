@@ -74,6 +74,7 @@ pub fn main() -> ExitCode {
         ["firmware", "update", flags @ ..] => firmware_update(flags),
         ["firmware", "status"] => firmware_status(),
         ["firmware", "cancel", id] => firmware_cancel(id),
+        ["firmware", "resume", flags @ ..] => firmware_resume(flags),
         ["firmware", "check-feed", feed, sig] => firmware_check_feed(feed, sig),
         #[cfg(debug_assertions)]
         ["firmware", "test-sign", file] => {
@@ -95,7 +96,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware check-feed FEED SIG");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware check-feed FEED SIG");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -1005,6 +1006,55 @@ fn firmware_status() -> Result<(), String> {
     Ok(())
 }
 
+/// Recovery under the held lock: what's unfinished is resumed from its
+/// evidence (never reflashed), what's held is named.
+fn recover_cli(root: &std::path::Path, lock: &crate::firmware::txn::BoardLock, flasher: &std::path::Path) -> Result<usize, String> {
+    use crate::firmware::{finish, txn};
+    let say = |m: &str| println!("  {m}");
+    let recovered = txn::recover(root, lock)?;
+    for (dir, why) in &recovered.blocked {
+        println!("held: {} ({why})", dir.display());
+    }
+    let n = recovered.open.len();
+    for mut t in recovered.open {
+        println!("an update not finished: {} at {}", t.dir.display(), txn::phase_name(&t.journal.phase));
+        let hw = super::fw_hw::MacHw { board: None, flasher: flasher.to_path_buf(), txn_dir: None, say: &say, left: std::cell::Cell::new(true) };
+        let p = finish::finish(&mut t, &hw, true, &finish::Timing::default(), &mut |m| say(m))?;
+        for note in &t.journal.notes {
+            println!("  note: {note}");
+        }
+        println!("  -> {p:?}");
+    }
+    Ok(n)
+}
+
+/// Recovery alone, as the agent runs it at its start.
+fn firmware_resume(flags: &[&str]) -> Result<(), String> {
+    use std::path::PathBuf;
+    let (mut flasher, mut anyway) = (None, false);
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        match *f {
+            "--flasher" => flasher = Some(it.next().ok_or("--flasher needs a path")?.to_string()),
+            "--anyway" => anyway = true,
+            other => return Err(format!("firmware resume: unknown flag {other}")),
+        }
+    }
+    let flasher = match flasher {
+        Some(f) => PathBuf::from(f),
+        None => std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("sonixflasher"),
+    };
+    no_agent_running(anyway)?;
+    let guard = super::radio_lock::take_board_waiting(std::time::Duration::from_secs(3))?
+        .ok_or("the keyboard stayed busy for 3 s")?;
+    let lock = crate::firmware::txn::BoardLock::held(guard);
+    let n = recover_cli(&super::daemon::state_dir().join("firmware"), &lock, &flasher)?;
+    if n == 0 {
+        println!("nothing to resume");
+    }
+    Ok(())
+}
+
 /// The update end to end, from the terminal: the same core the agent runs.
 fn firmware_update(flags: &[&str]) -> Result<(), String> {
     use crate::firmware::{finish, pipeline, txn};
@@ -1055,16 +1105,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     let lock = txn::BoardLock::held(guard);
     let root = super::daemon::state_dir().join("firmware");
     let say = |m: &str| println!("  {m}");
-    let recovered = txn::recover(&root, &lock)?;
-    for (dir, why) in &recovered.blocked {
-        println!("held: {} ({why})", dir.display());
-    }
-    for mut t in recovered.open {
-        println!("an update the agent didn't finish: {}", t.dir.display());
-        let hw = super::fw_hw::MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, left: std::cell::Cell::new(true) };
-        let p = finish::finish(&mut t, &hw, true, &finish::Timing::default(), &mut |m| say(m))?;
-        println!("  -> {p:?}");
-    }
+    recover_cli(&root, &lock, &flasher)?;
 
     let (location, dev, token) = the_keyboard()?;
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
