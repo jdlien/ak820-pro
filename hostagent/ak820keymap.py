@@ -278,8 +278,11 @@ def cmd_restore(path):
             # it has any, are cleared (a backup from before P5a carries no
             # buffer, and leaves them). After a flash they're already empty,
             # and nothing is written.
+            # Macros on the board, or its validity byte left set by a clear
+            # that was cut short: cleared.
             msize = macro_size(h)
-            if msize and macros_used(read_macros(h)):
+            board = read_macros(h) if msize else b""
+            if msize and (macros_used(board) or board[-1] != 0):
                 write_macros(h, b"", msize)
                 back = read_macros(h)
                 if macros_used(back) or back[-1] != 0:

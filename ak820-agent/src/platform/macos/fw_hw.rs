@@ -15,12 +15,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::firmware::evidence;
-use crate::firmware::finish::Finish;
+use crate::firmware::finish::{Finish, Liveness};
 use crate::firmware::pipeline::{self, BootloaderSeen, Hardware, Jump, Power, POWER_FRESH};
 use crate::firmware::txn::{self, Decision};
 
 use super::device::{self, Device};
-use super::discovery::usb_locations;
+use super::discovery::{usb_devices, usb_locations};
 
 pub const SONIX_VID: i64 = 0x0C45;
 pub const BOOTLOADER_PID: i64 = 0x7140;
@@ -62,17 +62,49 @@ struct ProcBsdInfo {
     start_tvusec: u64,
 }
 
-/// A process's start time (seconds, microseconds), as the kernel keeps it:
-/// the flasher writes its own into `writer.json` from the same record.
-pub fn start_time(pid: i32) -> Option<(i64, i64)> {
+/// `<sys/proc.h>`'s SZOMB: exited, not yet reaped.
+const SZOMB: u32 = 5;
+
+/// A process's start time (seconds, microseconds) as the kernel keeps it
+/// (the flasher writes its own into `writer.json` from the same record), and
+/// whether it's a zombie.
+pub fn proc_record(pid: i32) -> Result<((i64, i64), bool), Option<i32>> {
     let mut info = std::mem::MaybeUninit::<ProcBsdInfo>::zeroed();
     let size = std::mem::size_of::<ProcBsdInfo>() as i32;
     let n = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
     if n != size {
-        return None;
+        return Err(std::io::Error::last_os_error().raw_os_error());
     }
     let info = unsafe { info.assume_init() };
-    Some((info.start_tvsec as i64, info.start_tvusec as i64))
+    Ok(((info.start_tvsec as i64, info.start_tvusec as i64), info.status == SZOMB))
+}
+
+pub fn start_time(pid: i32) -> Option<(i64, i64)> {
+    proc_record(pid).ok().map(|(t, _)| t)
+}
+
+/// A writer by its PID and start time: alive, dead (gone, a zombie, or
+/// another process under the PID), or not to be told.
+pub fn liveness(pid: i32, start: (i64, i64)) -> Liveness {
+    if pid <= 0 || start.0 <= 0 {
+        return Liveness::Unknown;
+    }
+    let exists = unsafe { kill(pid, 0) } == 0;
+    let errno = std::io::Error::last_os_error().raw_os_error();
+    if !exists && errno == Some(3) {
+        return Liveness::Dead; // ESRCH
+    }
+    if !exists && errno != Some(1) {
+        return Liveness::Unknown; // not EPERM: can't tell
+    }
+    match proc_record(pid) {
+        Ok((_, true)) => Liveness::Dead,
+        Ok((t, false)) if t == start => Liveness::Alive,
+        Ok(_) => Liveness::Dead, // another process under the PID
+        // A zombie still answers kill(0), and its record is gone (ESRCH).
+        Err(Some(3)) => Liveness::Dead,
+        Err(_) => Liveness::Unknown,
+    }
 }
 
 /// The keyboards (`0C45:8009`) and update modes (`0C45:7140`) on USB, by
@@ -80,6 +112,17 @@ pub fn start_time(pid: i32) -> Option<(i64, i64)> {
 pub fn usb_now() -> Result<(Vec<String>, Vec<String>), String> {
     let s = |v: Vec<i64>| v.into_iter().map(|l| l.to_string()).collect::<Vec<_>>();
     Ok((s(usb_locations(KEYBOARD_VID, KEYBOARD_PID)?), s(usb_locations(SONIX_VID, BOOTLOADER_PID)?)))
+}
+
+/// The registry ID of update mode at `location` when it is alone: exactly
+/// one update mode on USB, there, and no keyboard.
+pub fn bootloader_alone_at(location: &str) -> Result<Option<u64>, String> {
+    let keyboards = usb_locations(KEYBOARD_VID, KEYBOARD_PID)?;
+    let boots = usb_devices(SONIX_VID, BOOTLOADER_PID)?;
+    Ok(match boots.as_slice() {
+        [(l, id)] if keyboards.is_empty() && l.to_string() == location => Some(*id),
+        _ => None,
+    })
 }
 
 pub struct MacHw<'a> {
@@ -124,12 +167,15 @@ impl Hardware for MacHw<'_> {
 
     fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String> {
         let Some(board) = self.board else { return Err("no keyboard handle to ask for update mode".into()) };
-        // The power, read immediately before the jump.
-        let mut power = self.power();
-        let mut read_at = Instant::now();
-        let busy_until = Instant::now() + Duration::from_secs(60);
+        let busy_until = (Instant::now() + Duration::from_secs(60)).min(deadline);
         let mut prompted = false;
+        let (mut power, mut read_at);
         loop {
+            // The power, read and admitted immediately before every jump:
+            // nothing leaves QMK on a reserve or an unknown supply.
+            power = self.power();
+            read_at = Instant::now();
+            power.admitted()?;
             match pipeline::request_bootloader(board) {
                 Jump::Jumped => {
                     (self.say)("asked the keyboard to enter update mode");
@@ -142,8 +188,6 @@ impl Hardware for MacHw<'_> {
                     if self.cancelled() {
                         return Err("cancelled".into());
                     }
-                    power = self.power();
-                    read_at = Instant::now();
                 }
                 Jump::Unhandled | Jump::Busy(_) | Jump::Failed(_) => {
                     self.manual_prompt();
@@ -164,6 +208,7 @@ impl Hardware for MacHw<'_> {
                     bootloaders: bootloaders.len(),
                     power,
                     power_age: read_at.elapsed(),
+                    id: bootloader_alone_at(location)?,
                 });
             }
             if self.cancelled() {
@@ -174,17 +219,19 @@ impl Hardware for MacHw<'_> {
                 self.manual_prompt();
                 prompted = true;
             }
-            // While it waits in QMK, the power once more each minute.
+            // While it waits in QMK, the power once more each minute: the
+            // newest reading stands, an unreadable one too (F2's review, 6).
             if keyboards.iter().any(|k| k == location) && read_at.elapsed() >= POWER_FRESH - Duration::from_secs(10) {
-                let p = pipeline::read_power(board);
-                if p != Power::Unknown {
-                    power = p;
-                    read_at = Instant::now();
-                }
+                power = pipeline::read_power(board);
+                read_at = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(250));
         }
         Err("update mode didn't appear within 10 minutes".into())
+    }
+
+    fn bootloader_id_at(&self, location: &str) -> Result<Option<u64>, String> {
+        bootloader_alone_at(location)
     }
 
     fn start_flasher(&self, attempt: &Path, location: &str, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
@@ -225,12 +272,8 @@ impl Hardware for MacHw<'_> {
 impl Finish for MacHw<'_> {
     type Opened = Device;
 
-    fn writer_alive(&self, pid: i32, start_sec: i64, start_usec: i64) -> bool {
-        if pid <= 0 {
-            return false;
-        }
-        let exists = unsafe { kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1); // EPERM
-        exists && start_time(pid) == Some((start_sec, start_usec))
+    fn writer_state(&self, pid: i32, start_sec: i64, start_usec: i64) -> Liveness {
+        liveness(pid, (start_sec, start_usec))
     }
 
     fn await_keyboard(&self, location: &str, deadline: Instant) -> Result<Device, String> {
@@ -262,10 +305,6 @@ impl Finish for MacHw<'_> {
         Err(last)
     }
 
-    fn in_update_mode(&self, location: &str) -> Result<bool, String> {
-        let (keyboards, bootloaders) = usb_now()?;
-        Ok(keyboards.is_empty() && bootloaders.len() == 1 && bootloaders[0] == location)
-    }
 }
 
 /// The flasher runs, and is our fork: checked before an update is claimed,
@@ -312,8 +351,18 @@ mod tests {
         let me = std::process::id() as i32;
         let (s, u) = start_time(me).expect("our own start time");
         assert!(s > 1_700_000_000 && (0..1_000_000).contains(&u));
-        let hw_alive = |pid: i32, s: i64, u: i64| unsafe { kill(pid, 0) } == 0 && start_time(pid) == Some((s, u));
-        assert!(hw_alive(me, s, u));
-        assert!(!hw_alive(me, s, u + 1), "the same PID with another start time is another process");
+        assert_eq!(liveness(me, (s, u)), Liveness::Alive);
+        assert_eq!(liveness(me, (s, u + 1)), Liveness::Dead, "the same PID with another start time is another process");
+        assert_eq!(liveness(me, (0, 0)), Liveness::Unknown, "no start time recorded: can't tell");
+        // A child that has exited and isn't reaped is a zombie: dead.
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id() as i32;
+        let start = start_time(pid);
+        std::thread::sleep(Duration::from_millis(300));
+        if let Some(st) = start {
+            assert_eq!(liveness(pid, st), Liveness::Dead, "a zombie");
+        }
+        child.wait().unwrap();
+        assert_eq!(liveness(pid, start.unwrap_or((1, 1))), Liveness::Dead, "reaped");
     }
 }

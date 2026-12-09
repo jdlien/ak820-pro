@@ -258,6 +258,69 @@ fn regular(f: File) -> std::io::Result<File> {
     }
 }
 
+// ---- An update in progress, by account (F2's review, 7) ----
+//
+// The board lock is machine-wide, but each account keeps its updates in its
+// own home. An account whose agent died with its flasher still running would
+// leave the keyboard to another account's update or backup. So an update
+// marks itself here, beside the board lock, from its claim until it ends
+// (done, failed or cancelled; a hold keeps it), and every account's update,
+// backup and restore refuses while another account's marker stands.
+
+extern "C" {
+    fn getuid() -> u32;
+}
+
+fn marker_dir() -> std::path::PathBuf {
+    board_path().parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| "/Users/Shared/ak820pro".into())
+}
+
+fn own_marker() -> std::path::PathBuf {
+    marker_dir().join(format!("firmware-{}.active", unsafe { getuid() }))
+}
+
+/// This account's update is running: `txn` named, synced.
+pub fn mark_update(txn: &std::path::Path) -> Result<(), String> {
+    let dir = marker_dir();
+    shared_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let p = own_marker();
+    let tmp = p.with_extension("tmp");
+    std::fs::write(&tmp, format!("{}\n", txn.display())).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::File::open(&tmp).and_then(|f| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+    crate::firmware::txn::sync_dir(&dir)
+}
+
+/// This account's update has ended.
+pub fn clear_update() -> Result<(), String> {
+    match std::fs::remove_file(own_marker()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", own_marker().display())),
+    }
+}
+
+/// Another account's unfinished update, if one is marked: why to refuse.
+pub fn other_account_updating() -> Result<Option<String>, String> {
+    let dir = marker_dir();
+    let mine = own_marker();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    for e in entries {
+        let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with("firmware-") && name.ends_with(".active") && p != mine {
+            return Ok(Some(format!(
+                "another account on this Mac has an unfinished keyboard update ({name}): finish it in that account's AK820 Agent first"
+            )));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -153,7 +153,9 @@ final class FirmwareUpdater: ObservableObject {
                 guard data.count == build.length, digest == build.sha256.lowercased() else {
                     throw Failure("The downloaded firmware doesn't match the release. Nothing was changed.")
                 }
-                let staged = Self.stateDir.appendingPathComponent("staged")
+                // Outside the agent's transactions (firmware/<id>/): a folder
+                // there would read as one.
+                let staged = Self.stateDir.deletingLastPathComponent().appendingPathComponent("firmware-staged")
                 try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
                 let image = staged.appendingPathComponent("\(feed.tag)-\(flavor).bin")
                 try data.write(to: image, options: .atomic)
@@ -211,8 +213,15 @@ final class FirmwareUpdater: ObservableObject {
             }
         }
         if let i = Self.steps.firstIndex(where: { $0.phases.contains(phase) }) { reached = max(reached, i) }
+        // Refused before the agent claimed it: its answer beside the request.
+        let refusedURL = Self.stateDir.appendingPathComponent("requests/\(id).refused")
+        if let why = try? String(contentsOf: refusedURL, encoding: .utf8) {
+            phase = "refused"
+            progress = why.trimmingCharacters(in: .whitespacesAndNewlines)
+            try? FileManager.default.removeItem(at: refusedURL)
+        }
         let active = status["firmware_id"] == id && status["firmware_active"] == "true"
-        let ended = ["done", "failed", "held", "cancelled"].contains(phase)
+        let ended = ["done", "failed", "held", "cancelled", "refused"].contains(phase)
         // The request file stays until the agent's run ends.
         let pending = FileManager.default.fileExists(atPath: Self.stateDir.appendingPathComponent("requests/\(id).json").path)
         if ended && !active && !pending {
@@ -241,6 +250,19 @@ final class FirmwareUpdater: ObservableObject {
     /// An update runs: the app keeps its hands off the agent.
     static func active(_ status: AgentStatus) -> Bool {
         status["firmware_active"] == "true"
+    }
+
+    /// An update past its claim and not finished, by its journal on disk:
+    /// at or past the handoff, the agent must be left to settle it.
+    static func unfinishedOnDisk() -> Bool {
+        let fm = FileManager.default
+        guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return false }
+        for id in ids where id != "requests" && id != "staged" {
+            let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
+            guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
+            if case .word(let w) = j.phase, ["authorized", "flashing", "flashed", "restoring"].contains(w) { return true }
+        }
+        return false
     }
 
     func reset() {

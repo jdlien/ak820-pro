@@ -73,6 +73,21 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         return 0
     }
 
+    /// An installation chosen before a firmware update started waits for it
+    /// to end: replacing the app restarts the agent that runs it (F2's
+    /// review, 12).
+    nonisolated func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.active(AgentStatus.read()) || FirmwareUpdater.unfinishedOnDisk() }
+        guard busy else { return false }
+        Task { @MainActor in
+            while FirmwareUpdater.active(AgentStatus.read()) || FirmwareUpdater.unfinishedOnDisk() {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            installHandler()
+        }
+        return true
+    }
+
     nonisolated func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         Task { @MainActor in
             if self.background { NSApp.terminate(nil) }

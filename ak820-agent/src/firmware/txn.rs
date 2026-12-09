@@ -90,6 +90,17 @@ pub struct Journal {
     /// Notes for the window, in order.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The registry's entry for the update mode seen at the handoff: a retry
+    /// flashes only that same device instance (F2's review, 3).
+    #[serde(default)]
+    pub bootloader_id: Option<u64>,
+    /// Stopped before the erase with this transaction's own keyboard alone in
+    /// update mode: it may be sent back with `--reboot-only`.
+    #[serde(default)]
+    pub left_in_update_mode: bool,
+    /// The phase a hold was taken in, for the owner's retry from it.
+    #[serde(default)]
+    pub held_from: Option<String>,
 }
 
 #[derive(Debug)]
@@ -108,8 +119,9 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Names beside the transactions under the root, never a request's ID: the
-/// app's request inbox (`firmware/requests/`).
-pub const RESERVED: [&str; 1] = ["requests"];
+/// app's request inbox (`firmware/requests/`), and `staged`, where an app
+/// before 0.6.1's release candidates staged images (codex, F2's review, 9).
+pub const RESERVED: [&str; 2] = ["requests", "staged"];
 
 #[derive(Debug)]
 pub enum Claim {
@@ -242,6 +254,9 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         backup: None,
         attempts: 0,
         notes: Vec::new(),
+        bootloader_id: None,
+        left_in_update_mode: false,
+        held_from: None,
     };
     write_journal(&dir, &j)?;
     let mut t = Txn { dir, journal: j };
@@ -255,6 +270,33 @@ impl Txn {
     pub fn set(&mut self, phase: Phase) -> Result<(), String> {
         self.journal.phase = phase;
         write_journal(&self.dir, &self.journal)
+    }
+
+    /// Held: the agent touches nothing until the owner chooses. The phase it
+    /// was in is kept for the owner's retry ([`Txn::retry_held`]).
+    pub fn hold(&mut self, why: impl Into<String>) -> Result<(), String> {
+        if !matches!(self.journal.phase, Phase::Held { .. }) {
+            self.journal.held_from = Some(phase_name(&self.journal.phase).to_string());
+        }
+        self.set(Phase::Held { why: why.into() })
+    }
+
+    /// The owner's retry: a hold taken at or past `flashing` goes back to that
+    /// phase, and a failed restore to `restoring` (Restore Again), for
+    /// finishing from the evidence again; nothing reflashes on a resume.
+    /// Anything else stays as it is.
+    pub fn retry_by_owner(&mut self) -> Result<(), String> {
+        let back = match (&self.journal.phase, self.journal.held_from.as_deref()) {
+            (Phase::Held { .. }, Some("flashing")) => Phase::Flashing,
+            (Phase::Held { .. }, Some("flashed")) => Phase::Flashed,
+            (Phase::Held { .. }, Some("restoring")) => Phase::Restoring,
+            (Phase::Failed { at, .. }, _) if at == "restoring" => Phase::Restoring,
+            (p, from) => return Err(format!("{} (from {from:?}): nothing the owner can retry", phase_name(p))),
+        };
+        let was = format!("{:?}", self.journal.phase);
+        self.journal.notes.push(format!("{was}: the owner retried"));
+        self.journal.held_from = None;
+        self.set(back)
     }
 
     pub fn fail(&mut self, at: &str, why: impl Into<String>) -> Result<(), String> {
@@ -701,6 +743,22 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
         }
     }
     Ok(found)
+}
+
+/// Whether [`recover`] has anything to act on: what it settles or resumes,
+/// never a hold or a contradiction (those wait for the owner).
+pub fn needs_recovery(root: &Path) -> bool {
+    let Ok(dirs) = transaction_dirs(root) else { return false };
+    dirs.iter().any(|(_, d)| {
+        matches!(
+            classify(d),
+            Ok(State::StoppedUnrecorded(_)
+                | State::Unjournaled { marked: false }
+                | State::BeforeDecision(_)
+                | State::AuthorizedNotStarted(_)
+                | State::Open(_))
+        )
+    })
 }
 
 /// Every transaction under `root` that blocks a new update: anything but

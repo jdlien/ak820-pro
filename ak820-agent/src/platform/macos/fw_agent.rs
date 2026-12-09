@@ -6,22 +6,26 @@
 //! The app writes `firmware/requests/<id>.json` by write-then-rename: the
 //! request (`txn::Request`'s fields) plus the signed feed's exact text and
 //! its signature. The claim (`txn::claim`'s exclusive `mkdir`) makes a
-//! repeated request answer from its record; the request file is removed when
-//! its run ends, so a crash leaves it to be answered again, never rerun.
+//! repeated request answer from its record, before anything is opened. A
+//! request refused before its claim, or while another update runs, is
+//! answered in `requests/<id>.refused`. The request file is removed when its
+//! run ends.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::firmware::{finish, pipeline, txn};
+use crate::firmware::{feed, finish, pipeline, txn};
 use crate::logfile::Log;
 use crate::platform::FirmwareTick;
 use crate::status::{FirmwareStatus, Status};
 
-use super::fw_hw::MacHw;
+use super::fw_hw::{self, MacHw};
+use super::radio_lock;
 
 /// What the app writes.
 #[derive(Deserialize, Debug)]
@@ -45,38 +49,76 @@ pub fn inbox() -> PathBuf {
 struct Shared {
     status: Option<FirmwareStatus>,
     log: Vec<String>,
+    /// Recovery ran to its end under the lock.
+    recovered: bool,
 }
 
 struct Worker {
+    id: String,
     handle: JoinHandle<()>,
     shared: Arc<Mutex<Shared>>,
 }
 
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static NEXT_LOOK: Mutex<Option<Instant>> = Mutex::new(None);
-static RECOVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Recovery at the agent's start is done: set only once it ran to its end
+/// (or there was nothing to recover), so a lock that timed out tries again.
+static RECOVERED: AtomicBool = AtomicBool::new(false);
 
-/// The oldest request in the inbox, if any: a regular `<id>.json` whose name
-/// is a valid ID.
-fn next_request(dir: &Path) -> Option<PathBuf> {
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
-        .ok()?
+/// The requests in the inbox, oldest first: regular `<id>.json` files whose
+/// names are valid IDs.
+fn requests(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let p = e.path();
             let stem = p.file_name()?.to_str()?.strip_suffix(".json")?.to_string();
             let m = std::fs::symlink_metadata(&p).ok()?;
-            (txn::valid_id(&stem) && m.file_type().is_file()).then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), p))
+            (txn::valid_id(&stem) && m.file_type().is_file()).then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), stem, p))
         })
         .collect();
     found.sort();
-    found.into_iter().next().map(|(_, p)| p)
+    found.into_iter().map(|(_, id, p)| (id, p)).collect()
 }
 
-/// Any transaction that recovery must settle: at or past `flashing`, or
-/// anything else unfinished.
-fn needs_recovery(root: &Path) -> bool {
-    txn::blockers(root).map(|b| !b.is_empty()).unwrap_or(false)
+fn next_request(dir: &Path) -> Option<PathBuf> {
+    requests(dir).into_iter().next().map(|(_, p)| p)
+}
+
+/// A request answered without a transaction: `<id>.refused`, and the
+/// request removed.
+pub fn refuse_request(dir: &Path, id: &str, why: &str) {
+    let tmp = dir.join(format!(".{id}.refused.tmp"));
+    if std::fs::write(&tmp, format!("{why}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(format!("{id}.refused")));
+    }
+    let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+}
+
+/// After a run: a keyboard this update left alone and unerased in update
+/// mode is sent back to its firmware (`--reboot-only`), and the account's
+/// marker goes once the update has ended.
+pub fn settle(dir: &Path, flasher: &Path, say: &dyn Fn(&str)) {
+    let Ok(mut j) = txn::read_journal(dir) else { return };
+    if j.left_in_update_mode {
+        let here = fw_hw::bootloader_alone_at(&j.request.location).ok().flatten();
+        let note = if here.is_some() && here == j.bootloader_id {
+            match fw_hw::reboot_only(flasher, &j.request.location, dir) {
+                Ok(()) => "the keyboard was sent back to its firmware; nothing was erased".to_string(),
+                Err(e) => format!("the keyboard couldn't be sent back ({e}): move its slider to the cable and unplug it for 10 s"),
+            }
+        } else {
+            "the keyboard is no longer alone in update mode where it was: if it is, move its slider to the cable and unplug it for 10 s".to_string()
+        };
+        say(&note);
+        j.notes.push(note);
+        j.left_in_update_mode = false;
+        let _ = txn::write_journal(dir, &j);
+    }
+    if j.phase.finished() {
+        let _ = radio_lock::clear_update();
+    }
 }
 
 /// The agent's loop calls this every pass.
@@ -89,6 +131,13 @@ pub fn tick(st: &mut Status, log: &Log) -> FirmwareTick {
         }
         st.firmware = shared.status.clone();
         drop(shared);
+        // Another request while one runs is answered busy (F1's guarantee).
+        for (id, _) in requests(&inbox()) {
+            if id != worker.id {
+                log.line(&format!("firmware: {id}: busy, another update is running"));
+                refuse_request(&inbox(), &id, "busy: another keyboard update is running");
+            }
+        }
         if !worker.handle.is_finished() {
             return FirmwareTick::Busy;
         }
@@ -97,6 +146,12 @@ pub fn tick(st: &mut Status, log: &Log) -> FirmwareTick {
         let mut shared = worker.shared.lock().unwrap_or_else(|e| e.into_inner());
         for line in shared.log.drain(..) {
             log.line(&format!("firmware: {line}"));
+        }
+        if shared.recovered {
+            RECOVERED.store(true, Ordering::SeqCst);
+        } else {
+            // The lock wasn't had: try again in a while, not every second.
+            *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
         }
         if let Some(f) = shared.status.as_mut() {
             f.active = false;
@@ -112,71 +167,106 @@ pub fn tick(st: &mut Status, log: &Log) -> FirmwareTick {
         }
         *next = Some(Instant::now() + Duration::from_secs(1));
     }
-    let first = !RECOVERED.swap(true, std::sync::atomic::Ordering::SeqCst);
+    let recover = !RECOVERED.load(Ordering::SeqCst) && {
+        let needed = txn::needs_recovery(&root());
+        if !needed {
+            RECOVERED.store(true, Ordering::SeqCst);
+        }
+        needed
+    };
     let request = next_request(&inbox());
-    if request.is_none() && !(first && needs_recovery(&root())) {
+    if request.is_none() && !recover {
         return FirmwareTick::Idle;
     }
-    let shared = Arc::new(Mutex::new(Shared::default()));
+    let id = request
+        .as_deref()
+        .and_then(|p| p.file_name()?.to_str()?.strip_suffix(".json").map(String::from))
+        .unwrap_or_default();
+    // Active at once, before the worker's first word: the app's hands-off
+    // rule holds from this heartbeat on (F2's review, 12).
+    let status = FirmwareStatus {
+        id: if id.is_empty() { "recovery".into() } else { id.clone() },
+        phase: if request.is_some() { "claimed".into() } else { "recovering".into() },
+        progress: if request.is_some() { "starting".into() } else { "settling an unfinished update".into() },
+        active: true,
+    };
+    st.firmware = Some(status.clone());
+    let shared = Arc::new(Mutex::new(Shared { status: Some(status), ..Shared::default() }));
     let s2 = shared.clone();
-    let log_path = log.path().to_path_buf();
     let handle = std::thread::Builder::new()
         .name("firmware-update".into())
-        .spawn(move || work(request, first, s2, log_path))
+        .spawn(move || work(request, s2))
         .expect("spawn the firmware thread");
-    *w = Some(Worker { handle, shared });
+    *w = Some(Worker { id, handle, shared });
     FirmwareTick::Busy
 }
 
-fn work(request: Option<PathBuf>, first: bool, shared: Arc<Mutex<Shared>>, log_path: PathBuf) {
+fn work(request: Option<PathBuf>, shared: Arc<Mutex<Shared>>) {
     let note = |line: String| shared.lock().unwrap_or_else(|e| e.into_inner()).log.push(line);
     let set_status = |id: &str, phase: &str, progress: &str| {
         shared.lock().unwrap_or_else(|e| e.into_inner()).status =
             Some(FirmwareStatus { id: id.into(), phase: phase.into(), progress: progress.into(), active: true });
     };
+    let recovered = || shared.lock().unwrap_or_else(|e| e.into_inner()).recovered = true;
     let id = request
         .as_deref()
         .and_then(|p| p.file_name()?.to_str()?.strip_suffix(".json").map(String::from))
         .unwrap_or_default();
-    let result = run(request.as_deref(), first, &id, &note, &set_status);
+    let result = run(request.as_deref(), &id, &note, &set_status, &recovered);
     match &result {
         Ok(line) => note(line.clone()),
-        Err(e) => note(format!("[warn] {e}")),
+        Err(e) => note(format!("[warn] {}{e}", if id.is_empty() { String::new() } else { format!("{id}: ") })),
     }
-    // The run's own record stands; the request is answered.
-    if let Some(p) = &request {
-        let _ = std::fs::remove_file(p);
+    if id.is_empty() {
+        return;
     }
-    let phase = txn::read_journal(&root().join(&id)).map(|j| txn::phase_name(&j.phase).to_string()).unwrap_or_else(|_| "refused".into());
-    if !id.is_empty() {
-        let progress = match &result {
-            Ok(l) => l.clone(),
-            Err(e) => e.clone(),
-        };
-        set_status(&id, &phase, &progress);
+    let journal = txn::read_journal(&root().join(&id));
+    match (&result, &journal) {
+        // Refused before its claim: answered beside the request.
+        (Err(e), Err(_)) => {
+            refuse_request(&inbox(), &id, e);
+            set_status(&id, "refused", e);
+        }
+        _ => {
+            let _ = std::fs::remove_file(inbox().join(format!("{id}.json")));
+            let phase = journal.map(|j| txn::phase_name(&j.phase).to_string()).unwrap_or_else(|_| "refused".into());
+            let progress = match &result {
+                Ok(l) => l.clone(),
+                Err(e) => e.clone(),
+            };
+            set_status(&id, &phase, &progress);
+        }
     }
-    let _ = log_path;
 }
 
 fn run(
     request: Option<&Path>,
-    first: bool,
     id: &str,
     note: &dyn Fn(String),
     set_status: &dyn Fn(&str, &str, &str),
+    recovered: &dyn Fn(),
 ) -> Result<String, String> {
     let flasher = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("sonixflasher");
+    // Refused before the claim, nothing touched: without the flasher a
+    // handoff could only hold.
+    if request.is_some() {
+        if !flasher.is_file() {
+            return Err(format!("no flasher beside the agent ({}): firmware updates need AK820 Agent.app", flasher.display()));
+        }
+        fw_hw::flasher_runs(&flasher)?;
+    }
     // One exclusive guard from recovery to the restore's end, taken before
-    // the board's handle opens. The loop has stopped its own board traffic.
-    let guard = super::radio_lock::take_board_waiting(Duration::from_secs(10))?
+    // the board's handle opens, declared before every handle so it outlives
+    // them. The loop has stopped its own board traffic.
+    let guard = radio_lock::take_board_waiting(Duration::from_secs(10))?
         .ok_or("the keyboard stayed busy for 10 s (another program using it)")?;
     let lock = txn::BoardLock::held(guard);
     let root = root();
-    let recovered = txn::recover(&root, &lock)?;
-    for (dir, why) in &recovered.blocked {
+    let recovery = txn::recover(&root, &lock)?;
+    for (dir, why) in &recovery.blocked {
         note(format!("held: {} ({why})", dir.display()));
     }
-    for mut t in recovered.open {
+    for mut t in recovery.open {
         let tid = t.journal.request.id.clone();
         note(format!("{tid}: resuming at {}", txn::phase_name(&t.journal.phase)));
         let say = |m: &str| {
@@ -184,26 +274,27 @@ fn run(
             set_status(&tid, "resuming", m);
         };
         let hw = MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, left: std::cell::Cell::new(true) };
-        let p = finish::finish(&mut t, &hw, true, &finish::Timing::default(), &mut |m| say(m))?;
+        let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, true, &finish::Timing::default(), &mut |m| say(m))?;
+        settle(&t.dir, &flasher, &say);
         note(format!("{tid}: {}", txn::phase_name(&p)));
-        set_status(&tid, txn::phase_name(&p), &format!("{p:?}"));
     }
-    let Some(path) = request else {
-        return Ok(if first { "recovery at the agent's start done".into() } else { "nothing to do".into() });
-    };
-    // Refused before the claim, nothing touched: without the flasher a
-    // handoff could only hold.
-    if !flasher.is_file() {
-        return Err(format!("no flasher beside the agent ({}): firmware updates need AK820 Agent.app", flasher.display()));
-    }
-    super::fw_hw::flasher_runs(&flasher)?;
+    recovered();
+    let Some(path) = request else { return Ok("recovery done".into()) };
+
     let text = txn::read_regular(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let app: AppRequest = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if app.request.id != id {
         return Err(format!("{}: names the ID {}", path.display(), app.request.id));
     }
+    // A request that has run is answered from its record, before anything
+    // is opened (F2's review, 10).
+    if let Some(o) = pipeline::recorded(&root, id) {
+        return Ok(format!("{id}: already run: {o:?}"));
+    }
+    if let Some(why) = radio_lock::other_account_updating()? {
+        return Err(why);
+    }
     set_status(id, "claimed", "opening the keyboard");
-    // The keyboard, opened under the guard (this process's own share).
     let dev = super::device::open_board().map_err(|e| format!("the keyboard: {e}"))?;
     let say = |m: &str| {
         note(format!("{id}: {m}"));
@@ -227,17 +318,25 @@ fn run(
         now_unix: now,
         saved: &stamp,
     };
+    radio_lock::mark_update(&root.join(id))?;
     say(&format!("updating to {} ({})", app.request.tag, app.request.flavor));
-    let run = pipeline::run_locked(&dev, &hw, app.request, &inp, lock)?;
-    let _held = run.lock;
-    match run.outcome {
-        pipeline::Outcome::HandedOff { .. } => {
-            let mut t = txn::Txn { dir: root.join(id), journal: txn::read_journal(&root.join(id))? };
-            let p = finish::finish(&mut t, &hw, false, &finish::Timing::default(), &mut |m| say(m))?;
-            Ok(format!("{id}: {}", txn::phase_name(&p)))
+    let outcome = pipeline::run_locked(&dev, &hw, app.request, &inp, &lock);
+    let result = match outcome {
+        Ok(pipeline::Outcome::HandedOff { .. }) => {
+            let dir = root.join(id);
+            let mut t = txn::Txn { journal: txn::read_journal(&dir)?, dir };
+            finish::finish(&mut t, &hw, &feed::UPDATE_KEY, false, &finish::Timing::default(), &mut |m| say(m))
+                .map(|p| format!("{id}: {}", txn::phase_name(&p)))
         }
-        other => Ok(format!("{id}: not flashed: {other:?}")),
+        Ok(other) => Ok(format!("{id}: not flashed: {other:?}")),
+        Err(e) => Err(e),
+    };
+    if root.join(id).exists() {
+        settle(&root.join(id), &flasher, &say);
+    } else {
+        let _ = radio_lock::clear_update();
     }
+    result
 }
 
 #[cfg(test)]
@@ -272,6 +371,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(d.join("app-3.json"), "{}").unwrap();
         assert_eq!(next_request(&d), Some(d.join("app-2.json")));
+        refuse_request(&d, "app-2", "busy");
+        assert!(!d.join("app-2.json").exists());
+        assert_eq!(std::fs::read_to_string(d.join("app-2.refused")).unwrap(), "busy\n");
+        assert_eq!(next_request(&d), Some(d.join("app-3.json")), "a .refused answer isn't a request");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

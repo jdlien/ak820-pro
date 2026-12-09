@@ -382,6 +382,7 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
     let history_path = history::beside(&opts.log);
     let mut history_ok = true;
     let mut expedited: Option<Snapshot> = None;
+    let mut firmware_busy = false;
 
     loop {
         if P::stop_requested() {
@@ -395,6 +396,14 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
         // board is its alone; only the heartbeat goes on.
         match P::firmware_tick(&mut st, &log) {
             crate::platform::FirmwareTick::Busy => {
+                // The lock lights pause too: the board is the update's alone
+                // (F2's review, 11).
+                if !firmware_busy {
+                    firmware_busy = true;
+                    if let Some(lc) = &lockchan {
+                        lc.revoke();
+                    }
+                }
                 st.updated = logfile::stamp(&P::host());
                 if let Err(e) = status::write(&opts.status, &st) {
                     log.line(&format!("[warn] status file: {e}"));
@@ -403,6 +412,7 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
                 continue;
             }
             crate::platform::FirmwareTick::Ended => {
+                firmware_busy = false;
                 if let Some(line) = watch.observe(Err(&hid::Error::Absent), now) {
                     log.line(&format!("{line} (the firmware update)"));
                 }

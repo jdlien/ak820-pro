@@ -283,8 +283,11 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
         // has any, are cleared (a backup from before P5a carries no buffer,
         // and leaves them). After a flash they're already empty, and nothing
         // is written.
+        // Macros on the board, or its validity byte left set by a clear
+        // that was cut short (F2's review): cleared.
         let size = macro_size(wire)?;
-        if size > 0 && !macros_used(&read_buffer(wire, GET_MACRO_BUFFER, size)?).is_empty() {
+        let board = if size > 0 { read_buffer(wire, GET_MACRO_BUFFER, size)? } else { Vec::new() };
+        if size > 0 && (!macros_used(&board).is_empty() || board[size - 1] != 0) {
             write_macros(wire, &[], size)?;
             let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
             if !macros_used(&back).is_empty() || back[size - 1] != 0 {

@@ -75,6 +75,7 @@ pub fn main() -> ExitCode {
         ["firmware", "status"] => firmware_status(),
         ["firmware", "cancel", id] => firmware_cancel(id),
         ["firmware", "resume", flags @ ..] => firmware_resume(flags),
+        ["firmware", "retry", flags @ ..] => firmware_retry(flags),
         ["firmware", "check-feed", feed, sig] => firmware_check_feed(feed, sig, &crate::firmware::feed::UPDATE_KEY),
         #[cfg(debug_assertions)]
         ["firmware", "check-feed", feed, sig, "--test-key"] => firmware_check_feed(feed, sig, &crate::firmware::feed::test_key::public()),
@@ -98,7 +99,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware check-feed FEED SIG");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -833,6 +834,10 @@ fn firmware_flags(flags: &[&str], restore: bool) -> Result<(bool, bool), String>
 /// The board lock, held for the command's life: an update in progress, or
 /// another backup or restore, refuses this one.
 fn board_lock() -> Result<super::radio_lock::BoardLock, String> {
+    // Another account's update may be between its flash and its restore.
+    if let Some(why) = super::radio_lock::other_account_updating()? {
+        return Err(why);
+    }
     let lock = super::radio_lock::take_board_waiting(std::time::Duration::from_secs(3))?
         .ok_or_else(|| {
             "the keyboard stayed busy for 3 s (an update, a backup or a restore, or another ak820 command using it): try again when it's done"
@@ -1008,76 +1013,149 @@ fn firmware_status() -> Result<(), String> {
     Ok(())
 }
 
-/// Recovery under the held lock: what's unfinished is resumed from its
-/// evidence (never reflashed), what's held is named.
-fn recover_cli(root: &std::path::Path, lock: &crate::firmware::txn::BoardLock, flasher: &std::path::Path) -> Result<usize, String> {
-    use crate::firmware::{finish, txn};
-    let say = |m: &str| println!("  {m}");
-    let recovered = txn::recover(root, lock)?;
-    for (dir, why) in &recovered.blocked {
-        println!("held: {} ({why})", dir.display());
-    }
-    let n = recovered.open.len();
-    for mut t in recovered.open {
-        println!("an update not finished: {} at {}", t.dir.display(), txn::phase_name(&t.journal.phase));
-        let hw = super::fw_hw::MacHw { board: None, flasher: flasher.to_path_buf(), txn_dir: None, say: &say, left: std::cell::Cell::new(true) };
-        let p = finish::finish(&mut t, &hw, true, &finish::Timing::default(), &mut |m| say(m))?;
-        for note in &t.journal.notes {
-            println!("  note: {note}");
+/// The update key, or in a debug build with `--test-key` the tests' own.
+fn update_key(test_key: bool) -> Result<[u8; 32], String> {
+    if test_key {
+        #[cfg(debug_assertions)]
+        {
+            println!("  (a debug build's test key: not the release's)");
+            return Ok(crate::firmware::feed::test_key::public());
         }
-        println!("  -> {p:?}");
+        #[cfg(not(debug_assertions))]
+        return Err("--test-key is a debug build's only".into());
     }
-    Ok(n)
+    Ok(crate::firmware::feed::UPDATE_KEY)
 }
 
-/// Recovery alone, as the agent runs it at its start.
-fn firmware_resume(flags: &[&str]) -> Result<(), String> {
-    use std::path::PathBuf;
-    let (mut flasher, mut anyway) = (None, false);
+/// Common flags: `--flasher PATH`, `--anyway`, `--test-key`; the rest back.
+struct FwFlags {
+    flasher: std::path::PathBuf,
+    anyway: bool,
+    key: [u8; 32],
+    rest: Vec<String>,
+}
+
+fn fw_flags(flags: &[&str], takes_value: &[&str]) -> Result<FwFlags, String> {
+    let (mut flasher, mut anyway, mut test_key, mut rest) = (None, false, false, Vec::new());
     let mut it = flags.iter();
     while let Some(f) = it.next() {
         match *f {
             "--flasher" => flasher = Some(it.next().ok_or("--flasher needs a path")?.to_string()),
             "--anyway" => anyway = true,
-            other => return Err(format!("firmware resume: unknown flag {other}")),
+            "--test-key" => test_key = true,
+            other => {
+                rest.push(other.to_string());
+                if takes_value.contains(&other) {
+                    rest.push(it.next().ok_or(format!("{other} needs a value"))?.to_string());
+                }
+            }
         }
     }
     let flasher = match flasher {
-        Some(f) => PathBuf::from(f),
+        Some(f) => std::path::PathBuf::from(f),
         None => std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("sonixflasher"),
     };
+    Ok(FwFlags { flasher, anyway, key: update_key(test_key)?, rest })
+}
+
+/// Recovery under the held lock: what's unfinished is resumed from its
+/// evidence (never reflashed), what's held is named.
+fn recover_cli(root: &std::path::Path, lock: &crate::firmware::txn::BoardLock, flasher: &std::path::Path, key: &[u8; 32]) -> Result<usize, String> {
+    use crate::firmware::{finish, txn};
+    let say = |m: &str| println!("  {m}");
+    let recovered = txn::recover(root, lock)?;
+    for (dir, why) in &recovered.blocked {
+        println!("held: {} ({why}); `ak820 firmware retry ID` once it can go on", dir.display());
+    }
+    let n = recovered.open.len();
+    for mut t in recovered.open {
+        println!("an update not finished: {} at {}", t.dir.display(), txn::phase_name(&t.journal.phase));
+        let hw = super::fw_hw::MacHw { board: None, flasher: flasher.to_path_buf(), txn_dir: None, say: &say, left: std::cell::Cell::new(true) };
+        let p = finish::finish(&mut t, &hw, key, true, &finish::Timing::default(), &mut |m| say(m))?;
+        super::fw_agent::settle(&t.dir, flasher, &say);
+        print_notes(&t.dir);
+        println!("  -> {p:?}");
+    }
+    Ok(n)
+}
+
+fn print_notes(dir: &std::path::Path) {
+    if let Ok(j) = crate::firmware::txn::read_journal(dir) {
+        for n in &j.notes {
+            println!("  note: {n}");
+        }
+    }
+}
+
+/// The exclusive guard for an update's commands, and the checks before it:
+/// no agent running (or `--anyway`), no other account's unfinished update.
+fn update_guard(anyway: bool) -> Result<crate::firmware::txn::BoardLock, String> {
     no_agent_running(anyway)?;
+    if let Some(why) = super::radio_lock::other_account_updating()? {
+        return Err(why);
+    }
     let guard = super::radio_lock::take_board_waiting(std::time::Duration::from_secs(3))?
-        .ok_or("the keyboard stayed busy for 3 s")?;
-    let lock = crate::firmware::txn::BoardLock::held(guard);
-    let n = recover_cli(&super::daemon::state_dir().join("firmware"), &lock, &flasher)?;
+        .ok_or("the keyboard stayed busy for 3 s (an update, a backup or a restore, or another ak820 command using it)")?;
+    Ok(crate::firmware::txn::BoardLock::held(guard))
+}
+
+/// Recovery alone, as the agent runs it at its start.
+fn firmware_resume(flags: &[&str]) -> Result<(), String> {
+    let f = fw_flags(flags, &[])?;
+    if let Some(x) = f.rest.first() {
+        return Err(format!("firmware resume: unknown flag {x}"));
+    }
+    let lock = update_guard(f.anyway)?;
+    let n = recover_cli(&super::daemon::state_dir().join("firmware"), &lock, &f.flasher, &f.key)?;
     if n == 0 {
         println!("nothing to resume");
     }
     Ok(())
 }
 
+/// The owner's retry of a held update (or Restore Again after a failed
+/// restore): finished again from its evidence, never reflashed.
+fn firmware_retry(flags: &[&str]) -> Result<(), String> {
+    use crate::firmware::{finish, txn};
+    let f = fw_flags(flags, &[])?;
+    let [id] = f.rest.as_slice() else { return Err("firmware retry ID".into()) };
+    if !txn::valid_id(id) {
+        return Err(format!("not an update ID: {id}"));
+    }
+    let lock = update_guard(f.anyway)?;
+    let root = super::daemon::state_dir().join("firmware");
+    recover_cli(&root, &lock, &f.flasher, &f.key)?;
+    let dir = root.join(id);
+    let mut t = txn::Txn { journal: txn::read_journal(&dir)?, dir: dir.clone() };
+    t.retry_by_owner()?;
+    let say = |m: &str| println!("  {m}");
+    let hw = super::fw_hw::MacHw { board: None, flasher: f.flasher.clone(), txn_dir: None, say: &say, left: std::cell::Cell::new(true) };
+    let p = finish::finish(&mut t, &hw, &f.key, true, &finish::Timing::default(), &mut |m| say(m))?;
+    super::fw_agent::settle(&dir, &f.flasher, &say);
+    print_notes(&dir);
+    println!("{id}: {p:?}");
+    drop(lock);
+    if matches!(p, txn::Phase::Done) {
+        Ok(())
+    } else {
+        Err(format!("the update stands at {p:?}"))
+    }
+}
+
 /// The update end to end, from the terminal: the same core the agent runs.
 fn firmware_update(flags: &[&str]) -> Result<(), String> {
     use crate::firmware::{finish, pipeline, txn};
-    use std::path::PathBuf;
-    let (mut feed, mut sig, mut image, mut flavor, mut confirm, mut flasher, mut anyway) =
-        (None, None, None, "daily".to_string(), false, None, false);
-    #[cfg(debug_assertions)]
-    let mut test_key = false;
-    let mut it = flags.iter();
-    while let Some(f) = it.next() {
-        let mut val = |what: &str| it.next().map(|s| s.to_string()).ok_or_else(|| format!("firmware update: {what} needs a value"));
-        match *f {
-            "--feed" => feed = Some(val("--feed")?),
-            "--sig" => sig = Some(val("--sig")?),
-            "--image" => image = Some(val("--image")?),
-            "--flavor" => flavor = val("--flavor")?,
-            "--flasher" => flasher = Some(val("--flasher")?),
+    let f = fw_flags(flags, &["--feed", "--sig", "--image", "--flavor"])?;
+    let (mut feed, mut sig, mut image, mut flavor, mut confirm) = (None, None, None, "daily".to_string(), false);
+    let mut it = f.rest.iter();
+    while let Some(x) = it.next() {
+        let mut val = || it.next().cloned().ok_or_else(|| format!("{x} needs a value"));
+        match x.as_str() {
+            "--feed" => feed = Some(val()?),
+            "--sig" => sig = Some(val()?),
+            "--image" => image = Some(val()?),
+            "--flavor" => flavor = val()?,
             "--confirm-unknown" => confirm = true,
-            "--anyway" => anyway = true,
-            #[cfg(debug_assertions)]
-            "--test-key" => test_key = true,
             other => return Err(format!("firmware update: unknown flag {other}")),
         }
     }
@@ -1090,24 +1168,17 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
         .ok()
         .and_then(|v| v.get("tag")?.as_str().map(String::from))
         .ok_or("the feed names no tag")?;
-    let flasher = match flasher {
-        Some(f) => PathBuf::from(f),
-        None => std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("sonixflasher"),
-    };
-    if !flasher.is_file() {
-        return Err(format!("no flasher at {} (--flasher PATH)", flasher.display()));
+    if !f.flasher.is_file() {
+        return Err(format!("no flasher at {} (--flasher PATH)", f.flasher.display()));
     }
-    super::fw_hw::flasher_runs(&flasher)?;
-    no_agent_running(anyway)?;
+    super::fw_hw::flasher_runs(&f.flasher)?;
 
     // One exclusive guard from recovery to the restore's end, taken before
-    // the board's handle is opened.
-    let guard = super::radio_lock::take_board_waiting(std::time::Duration::from_secs(3))?
-        .ok_or("the keyboard stayed busy for 3 s (an update, a backup or a restore, or another ak820 command using it)")?;
-    let lock = txn::BoardLock::held(guard);
+    // the board's handle is opened and declared before it, so it outlives it.
+    let lock = update_guard(f.anyway)?;
     let root = super::daemon::state_dir().join("firmware");
     let say = |m: &str| println!("  {m}");
-    recover_cli(&root, &lock, &flasher)?;
+    recover_cli(&root, &lock, &f.flasher, &f.key)?;
 
     let (location, dev, token) = the_keyboard()?;
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
@@ -1135,47 +1206,39 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     };
     let hw = super::fw_hw::MacHw {
         board: Some(&dev),
-        flasher: flasher.clone(),
+        flasher: f.flasher.clone(),
         txn_dir: Some(root.join(&id)),
         say: &say,
         left: std::cell::Cell::new(false),
     };
     println!("updating build 0x{token:08x} at USB location {location} to {tag} ({id})");
-    #[cfg(debug_assertions)]
-    let run = if test_key {
-        println!("  (a debug build's test key: this feed isn't the release's)");
-        pipeline::run_locked_with_key(&dev, &hw, req, &inp, lock, &crate::firmware::feed::test_key::public())?
-    } else {
-        pipeline::run_locked(&dev, &hw, req, &inp, lock)?
-    };
-    #[cfg(not(debug_assertions))]
-    let run = pipeline::run_locked(&dev, &hw, req, &inp, lock)?;
-    let _held = run.lock;
     let dir = root.join(&id);
-    match run.outcome {
-        pipeline::Outcome::HandedOff { attempt } => {
+    super::radio_lock::mark_update(&dir)?;
+    let outcome = pipeline::run_locked_keyed_pub(&dev, &hw, req, &inp, &lock, &f.key);
+    let result = match outcome {
+        Ok(pipeline::Outcome::HandedOff { attempt }) => {
             println!("  flashing ({})", attempt.display());
             let mut t = txn::Txn { dir: dir.clone(), journal: txn::read_journal(&dir)? };
-            let p = finish::finish(&mut t, &hw, false, &finish::Timing::default(), &mut |m| say(m))?;
-            for n in &t.journal.notes {
-                println!("  note: {n}");
-            }
-            println!("{id}: {p:?}");
-            println!("(the agent syncs the keyboard's clock when it next sees it)");
-            if matches!(p, txn::Phase::Done) {
-                Ok(())
-            } else {
-                Err(format!("the update ended {p:?}"))
-            }
+            finish::finish(&mut t, &hw, &f.key, false, &finish::Timing::default(), &mut |m| say(m))
         }
-        other => {
-            if let Ok(j) = txn::read_journal(&dir) {
-                for n in &j.notes {
-                    println!("  note: {n}");
-                }
-            }
-            Err(format!("not flashed: {other:?}"))
-        }
+        Ok(other) => Err(format!("not flashed: {other:?}")),
+        Err(e) => Err(e),
+    };
+    if dir.exists() {
+        super::fw_agent::settle(&dir, &f.flasher, &say);
+    } else {
+        let _ = super::radio_lock::clear_update();
+    }
+    print_notes(&dir);
+    drop(dev);
+    drop(lock);
+    let p = result?;
+    println!("{id}: {p:?}");
+    println!("(the agent syncs the keyboard's clock when it next sees it)");
+    if matches!(p, txn::Phase::Done) {
+        Ok(())
+    } else {
+        Err(format!("the update ended {p:?}"))
     }
 }
 

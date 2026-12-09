@@ -185,6 +185,12 @@ fn list_of(pid: i64) -> Result<Vec<(Candidate, Io)>, String> {
 /// needed (update mode can be in IOUSB with no IOHID service, Tahoe's reason
 /// for the flasher's libusb).
 pub fn usb_locations(vid: i64, pid: i64) -> Result<Vec<i64>, String> {
+    Ok(usb_devices(vid, pid)?.into_iter().map(|(l, _)| l).collect())
+}
+
+/// As [`usb_locations`], each with its registry entry's ID: a device that
+/// leaves and comes back, even at the same port, gets a new one.
+pub fn usb_devices(vid: i64, pid: i64) -> Result<Vec<(i64, u64)>, String> {
     unsafe {
         let matching = IOServiceMatching(c"IOUSBHostDevice".as_ptr());
         if matching.is_null() {
@@ -206,8 +212,10 @@ pub fn usb_locations(vid: i64, pid: i64) -> Result<Vec<i64>, String> {
                 break;
             }
             let service = Io(service);
+            let mut registry_id = 0u64;
+            IORegistryEntryGetRegistryEntryID(service.0, &mut registry_id);
             match property(service.0, "locationID").and_then(|v| v.to_i64()) {
-                Some(l) => out.push(l),
+                Some(l) => out.push((l, registry_id)),
                 None => return Err(format!("a {vid:04x}:{pid:04x} device with no locationID")),
             }
         }

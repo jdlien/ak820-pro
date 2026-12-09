@@ -122,6 +122,10 @@ final class Model: ObservableObject {
 
     private func repairIfStale() {
         guard !repaired, service == .enabled, !status.fresh, !firmwareBusy else { return }
+        // A transaction past its claim on disk, even with the agent silent:
+        // the agent settles it at its start, and an unregister mid-flash
+        // would be the teardown the plan rules out.
+        if FirmwareUpdater.unfinishedOnDisk() { return }
         repaired = true
         try? agent.unregister()
         try? agent.register()
@@ -178,6 +182,8 @@ final class Model: ObservableObject {
     }
 
     func restartAgent() {
+        // Never under a firmware update: the agent runs it.
+        if FirmwareUpdater.active(AgentStatus.read()) { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         p.arguments = ["kickstart", "-k", "gui/\(getuid())/\(Model.label)"]

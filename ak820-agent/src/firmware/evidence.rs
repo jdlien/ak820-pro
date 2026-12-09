@@ -35,6 +35,11 @@ pub struct Writer {
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WriterResult {
     pub pid: i32,
+    /// The same process's start time as its `writer.json`'s.
+    #[serde(default)]
+    pub start_sec: i64,
+    #[serde(default)]
+    pub start_usec: i64,
     #[serde(default)]
     pub mode: String,
     /// 0 done, 1 failed after the device was opened, 2 refused before it.
@@ -100,9 +105,9 @@ pub mod tests {
         )
     }
 
-    pub fn writer_json(pid: i32, sha: &str) -> String {
+    pub fn writer_json(pid: i32, sha: &str, length: u64) -> String {
         format!(
-            "{{\n  \"tool\": \"sonixflasher 2.0.8-ak820pro.1\",\n  \"mode\": \"flash\",\n  \"pid\": {pid},\n  \"start_sec\": 1796784142,\n  \"start_usec\": 108886,\n  \"sha256\": \"{sha}\",\n  \"length\": 262144,\n  \"location\": \"0x01120000\",\n  \"file\": \"/x/image.bin\"\n}}\n"
+            "{{\n  \"tool\": \"sonixflasher 2.0.8-ak820pro.1\",\n  \"mode\": \"flash\",\n  \"pid\": {pid},\n  \"start_sec\": 1796784142,\n  \"start_usec\": 108886,\n  \"sha256\": \"{sha}\",\n  \"length\": {length},\n  \"location\": \"0x01120000\",\n  \"file\": \"/x/image.bin\"\n}}\n"
         )
     }
 
@@ -111,7 +116,7 @@ pub mod tests {
         let d = crate::firmware::txn::tests::scratch("evidence");
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(result(&d).unwrap(), None);
-        std::fs::write(d.join(WRITER), writer_json(4242, "ab")).unwrap();
+        std::fs::write(d.join(WRITER), writer_json(4242, "ab", 262144)).unwrap();
         let w = writer(&d).unwrap().unwrap();
         assert_eq!((w.pid, w.start_sec, w.length), (4242, 1796784142, 262144));
         std::fs::write(d.join(RESULT), result_json(0, "done", true, true, "ok", "AB")).unwrap();
