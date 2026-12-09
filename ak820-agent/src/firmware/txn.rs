@@ -421,7 +421,7 @@ pub fn decision(dir: &Path) -> Result<Option<Decision>, String> {
     match fs::symlink_metadata(&p) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io(&p, e)),
-        Ok(m) if !m.file_type().is_file() => return Err(format!("{}: not a regular file", p.display())),
+        Ok(m) if !m.file_type().is_file() => return Err(format!("{CONTRADICTED}{}: not a regular file", p.display())),
         Ok(_) => {}
     }
     // Seen above, so gone now is no less evidence than unreadable.
@@ -430,7 +430,7 @@ pub fn decision(dir: &Path) -> Result<Option<Decision>, String> {
             "cancel" => Ok(Some(Decision::Cancel)),
             "authorize" => Ok(Some(Decision::Authorize)),
             "stopped" => Ok(Some(Decision::Stopped)),
-            other => Err(format!("{}: an unreadable decision {other:?}", p.display())),
+            other => Err(format!("{CONTRADICTED}{}: an unreadable decision {other:?}", p.display())),
         },
         Err(e) => Err(io(&p, e)),
     }
@@ -478,6 +478,9 @@ const EVIDENCE_BESIDE: &str = "no journal, and evidence beside it: ";
 /// A block that is a failed read, not a contradiction on disk: owed another
 /// look, never taken as settled (F2's eleventh verify, 5).
 pub const UNINSPECTABLE: &str = "couldn't be read: ";
+/// An error that is a contradiction on disk, not a failed read: it blocks,
+/// and looking again won't change it.
+const CONTRADICTED: &str = "contradicted on disk: ";
 
 /// The name [`decide`] gives its own unpublished file:
 /// `.decision-<word>-<pid>-ThreadId(<n>)`.
@@ -622,6 +625,7 @@ fn attempts_match(dir: &Path, entries: &[String], journaled: u32, extra_empty_al
 pub fn classify(dir: &Path) -> Result<State, String> {
     let once = || match judge(dir) {
         Ok(s) => s,
+        Err(why) if why.starts_with(CONTRADICTED) => State::Blocked(why),
         Err(why) => State::Blocked(format!("{UNINSPECTABLE}{why}")),
     };
     // The app may publish its Cancel while this lists the directory (its
@@ -950,12 +954,16 @@ pub fn ended_untouched(dir: &Path) -> Result<Journal, NotUntouched> {
     let j = read_journal(dir).map_err(Unknown)?;
     for k in 1..=j.attempts {
         let a = dir.join(format!("attempt-{k}"));
-        // A flasher that never started (its spawn failed): nothing ran.
+        // A flasher that never started (its spawn failed): nothing ran. A
+        // look that fails proves nothing either way (F2's twelfth verify, 5).
         let never = a.join(super::evidence::NOT_STARTED);
-        if fs::symlink_metadata(&never).is_ok_and(|m| m.file_type().is_file())
-            && matches!(super::evidence::writer(&a), Ok(None))
-            && matches!(super::evidence::result(&a), Ok(None))
-        {
+        let never_marked = match fs::symlink_metadata(&never) {
+            Ok(m) => m.file_type().is_file(),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(Unknown(io(&never, e))),
+        };
+        let writer = super::evidence::writer(&a).map_err(|e| Unknown(format!("attempt {k}'s writer: {e}")))?;
+        if never_marked && writer.is_none() && matches!(super::evidence::result(&a), Ok(None)) {
             continue;
         }
         match super::evidence::result(&a) {

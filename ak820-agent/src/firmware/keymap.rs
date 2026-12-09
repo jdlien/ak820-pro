@@ -280,8 +280,9 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
     let flag = km.macros.as_deref().and_then(|b| b.last().copied()).unwrap_or(0);
     let size = if used.is_empty() { 0 } else { macro_size(wire)? };
     let mut skipped = None;
-    if !used.is_empty() && used.len() > size.saturating_sub(1) {
-        skipped = Some(Restored::MacrosSkipped { used: used.len(), room: size.saturating_sub(1) });
+    // QMK's capacity: the last macro's NUL may be the validity byte itself.
+    if !used.is_empty() && used.len() > size {
+        skipped = Some(Restored::MacrosSkipped { used: used.len(), room: size });
         used = &[];
     }
 
@@ -299,7 +300,10 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
     if !used.is_empty() {
         write_macros(wire, used, size, flag)?;
         let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
-        if &back[..used.len()] != used || back[size - 1] != flag {
+        // The body below the validity byte, then the byte itself (the last
+        // macro's NUL when it fills the buffer).
+        let body = used.len().min(size - 1);
+        if back[..body] != used[..body] || back[size - 1] != flag {
             return Err(KeymapError::ReadBack("the macros read back differ".into()));
         }
     } else if skipped.is_none() && km.macros.is_some() {
@@ -499,7 +503,7 @@ mod tests {
         let km = dump(&src).unwrap();
         let dst = Board::new(4, 18);
         dst.keymap.borrow_mut().fill(0x01);
-        assert_eq!(restore(&dst, &km).unwrap(), Restored::MacrosSkipped { used: 30, room: 17 });
+        assert_eq!(restore(&dst, &km).unwrap(), Restored::MacrosSkipped { used: 30, room: 18 });
         assert_eq!(*dst.keymap.borrow(), km.keymap, "the keymap restored all the same");
         assert!(dst.macros.borrow().iter().all(|&b| b == 0), "the board's own macros left as they were");
     }
@@ -585,5 +589,19 @@ mod tests {
         let m = dst.macros.borrow();
         assert_eq!(m[m.len() - 1], 0xFF, "still disabled: nothing plays");
         assert_eq!(macros_used(&m), b"h\0");
+    }
+
+    #[test]
+    fn a_macro_filling_the_buffer_to_its_validity_byte_fits() {
+        // 17 bytes and their NUL, which is the buffer's last byte: QMK plays
+        // it (dynamic_keymap.h), so it restores.
+        let src = fake::Board::new(4, 18);
+        src.macros.borrow_mut()[..17].copy_from_slice(b"abcdefghijklmnopq");
+        let km = dump(&src).unwrap();
+        assert_eq!(macros_used(km.macros.as_ref().unwrap()).len(), 18);
+        let dst = fake::Board::new(4, 18);
+        assert!(matches!(restore(&dst, &km).unwrap(), Restored::All { macro_bytes: 18 }));
+        assert_eq!(&dst.macros.borrow()[..17], b"abcdefghijklmnopq");
+        assert_eq!(dst.macros.borrow()[17], 0);
     }
 }

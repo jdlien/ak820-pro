@@ -138,11 +138,15 @@ fn answer_busy(root: &Path, id: &str, why: &str) -> bool {
 /// removed now, never run (F2's second verify, 7).
 fn next_request(dir: &Path) -> Option<PathBuf> {
     for (id, p) in inbox_files(dir, ".json") {
-        if dir.join(format!("{id}.refused")).exists() {
-            let _ = std::fs::remove_file(&p);
-            continue;
+        // Run only on a definite absence of its answer: a look that fails
+        // leaves it waiting, never run (F2's twelfth verify, 3).
+        match std::fs::symlink_metadata(dir.join(format!("{id}.refused"))) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(p),
+            Ok(_) => {
+                let _ = std::fs::remove_file(&p);
+            }
+            Err(_) => {}
         }
-        return Some(p);
     }
     None
 }
@@ -401,7 +405,15 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
         // A run that ended with its own update still open (a journal write
         // that failed): recovery takes it up again, in a while, and the board
         // stays the update's meanwhile (F2's ninth and tenth verifies, 2 and 4).
-        if txn::needs_recovery(&root()) || txn::any_left_in_update_mode(&root()) {
+        // An account marker still naming an ended update (its removal
+        // failed) is cleanup owed too: it holds the app's Move and Sparkle,
+        // and another account (F2's twelfth verify).
+        let stale_marker = match radio_lock::marked_update() {
+            Ok(Some(m)) => txn::settled(&m) || matches!(std::fs::symlink_metadata(&m), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if txn::needs_recovery(&root()) || txn::any_left_in_update_mode(&root()) || stale_marker {
             RECOVERED.store(false, Ordering::SeqCst);
             OWED.store(true, Ordering::SeqCst);
             *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
@@ -450,9 +462,18 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
             let content = txn::read_regular(&p).map_err(|e| e.to_string());
             if std::fs::remove_file(&p).is_err() || txn::sync_dir(&inbox()).is_err() {
                 log.line(&format!("firmware: {id}: the Try Again couldn't be taken from the inbox"));
-                return FirmwareTick::Idle;
+                // Never a reason to drop an owed recovery, or the board's
+                // hands-off rule while it's owed (F2's twelfth verify, 6).
+                if recover {
+                    Some(Job::Recovery)
+                } else if OWED.load(Ordering::SeqCst) {
+                    return FirmwareTick::Busy;
+                } else {
+                    return FirmwareTick::Idle;
+                }
+            } else {
+                Some(Job::Retry(id, content))
             }
-            Some(Job::Retry(id, content))
         } else if recover {
             Some(Job::Recovery)
         } else {

@@ -1239,6 +1239,10 @@ fn firmware_retry(flags: &[&str]) -> Result<(), String> {
 /// The update end to end, from the terminal: the same core the agent runs.
 fn firmware_update(flags: &[&str]) -> Result<(), String> {
     use crate::firmware::{finish, pipeline, txn};
+    // This command's arrival, first of all: anything it does before the
+    // lock (the feed, the flasher's version) can span another update's end
+    // (F2's eleventh and twelfth verifies, 1).
+    let arrived = txn::wall_ns();
     let f = fw_flags(flags, &["--feed", "--sig", "--image", "--flavor"])?;
     let (mut feed, mut sig, mut image, mut flavor, mut confirm) = (None, None, None, "daily".to_string(), false);
     let mut drop_macros = false;
@@ -1269,10 +1273,8 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     }
     super::fw_hw::flasher_runs(&f.flasher)?;
 
-    // This command's arrival, before it waits for the board: an update that
-    // ran meanwhile, even one ended by the time the lock is had, makes it
-    // busy, as the agent's inbox does (F2's eleventh verify, 1).
-    let arrived = txn::wall_ns();
+    // An update that ran since this command's arrival, even one ended by
+    // the time the lock is had, makes it busy, as the agent's inbox does.
     // One exclusive guard from recovery to the restore's end, taken before
     // the board's handle is opened and declared before it, so it outlives it.
     let lock = update_guard(f.anyway)?;

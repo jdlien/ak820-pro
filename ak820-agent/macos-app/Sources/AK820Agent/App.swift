@@ -13,7 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// holds the quit only when Sparkle would replace the shared bundle.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let hold: () -> Bool = {
-            MainActor.assumeIsolated { FirmwareUpdater.busy() || (Updates.shared.pendingInstall && FirmwareUpdater.bundleBusy()) }
+            MainActor.assumeIsolated {
+                FirmwareUpdater.busy() || Model.restartsPending > 0 || (Updates.shared.pendingInstall && FirmwareUpdater.bundleBusy())
+            }
         }
         guard hold() else { return .terminateNow }
         Task { @MainActor in

@@ -180,18 +180,21 @@ def macros_used(buf):
     return buf[:n + 1] if n else b""
 
 
-def write_macros(h, used, size):
+def write_macros(h, used, size, flag=0):
     """QMK's rule (dynamic_keymap.h): the last byte non-zero first, so a cut
     transfer leaves the macros disabled, then the contents, then the last
-    byte zero. The rest of the buffer is written empty."""
+    byte: zero, or the backup's own non-zero flag (its macros disabled by a
+    VIA write cut short, and kept so). The rest of the buffer is written
+    empty. The last macro's NUL may be the last byte itself."""
     last = size - 1
     xfer(h, [SET_MACRO_BUFFER, (last >> 8) & 0xFF, last & 0xFF, 1, 0xFF])
+    used = used[:last]
     data, off = used + bytes(last - len(used)), 0
     while off < last:
         n = min(CHUNK, last - off)
         xfer(h, [SET_MACRO_BUFFER, (off >> 8) & 0xFF, off & 0xFF, n] + list(data[off:off + n]))
         off += n
-    xfer(h, [SET_MACRO_BUFFER, (last >> 8) & 0xFF, last & 0xFF, 1, 0x00])
+    xfer(h, [SET_MACRO_BUFFER, (last >> 8) & 0xFF, last & 0xFF, 1, flag])
 
 
 def cmd_dump(path):
@@ -252,10 +255,16 @@ def cmd_restore(path):
         # its owner to trim. Not refused whole: flash.sh runs this after the
         # flash erased the EEPROM, and a refusal left the keymap, the profiles
         # and the live settings all at their defaults (codex, 10-31).
-        used = macros_used(bytes.fromhex(doc["macros"])) if doc.get("macros") else b""
+        raw = bytes.fromhex(doc["macros"]) if doc.get("macros") else b""
+        used = macros_used(raw) if raw else b""
+        # The backup's validity byte: set, its macros were disabled (a VIA
+        # write cut short) and come back disabled, never playing what was
+        # never finished.
+        flag = raw[-1] if raw else 0
         msize = macro_size(h) if used else 0
         skipped = b""
-        if used and len(used) > msize - 1:
+        # QMK's capacity: the last macro's NUL may be the validity byte.
+        if used and len(used) > msize:
             skipped, used = used, b""
         write_keymap(h, km)
         if doc.get("encoders"):
@@ -269,9 +278,10 @@ def cmd_restore(path):
         if doc.get("encoders") and read_encoders(h, layers) != doc["encoders"]:
             raise SystemExit(f"encoder read-back differs from {path} -- the restore did not land")
         if used:
-            write_macros(h, used, msize)
+            write_macros(h, used, msize, flag)
             back = read_macros(h)
-            if back[:len(used)] != used or back[-1] != 0:
+            body = min(len(used), msize - 1)
+            if back[:body] != used[:body] or back[-1] != flag:
                 raise SystemExit(f"macro read-back differs from {path} -- the restore did not land")
         elif not skipped and doc.get("macros") is not None:
             # A backup with no macros restores as none: the board's own, if
@@ -292,12 +302,15 @@ def cmd_restore(path):
         h.close()
     print(f"restored {len(km)} bytes across {doc['layers']} layers"
           f"{f', and {len(used)} macro bytes' if used else ''} from {path}, read back and verified")
+    if used and flag:
+        print("the macros are disabled, as they were in the backup (a VIA macro write had been cut short): "
+              "none plays until VIA saves them again")
     if cleared:
         print("the backup has no macros: the board's were cleared")
     print("(VIA reads the keymap at connect -- reload the tab to see it)")
     if skipped:
         print(f"WARNING: the backup's macros use {len(skipped)} bytes and this firmware's macro buffer holds "
-              f"{msize - 1}: the macros were NOT restored (the board's own were left as they were). Trim them in {path} and run "
+              f"{msize}: the macros were NOT restored (the board's own were left as they were). Trim them in {path} and run "
               f"`ak820keymap.py restore` again, or set them in VIA.", file=sys.stderr)
         sys.exit(MACROS_SKIPPED)
 

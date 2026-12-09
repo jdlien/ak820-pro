@@ -43,9 +43,12 @@ gh release download "$FWTAG" -p firmware-manifest.json -p FIRMWARE.txt -p 'ak820
 crc=$(sed -n 's/.*flash_assets\.bin.*(crc32 \([0-9a-f]\{8\}\)).*/\1/p' "$stage/FIRMWARE.txt" | head -1)
 [[ -n $crc ]] || die "$FWTAG's FIRMWARE.txt names no assets CRC"
 head=$(python3 -c 'import json,sys;print({b["git_head"] for b in json.load(open(sys.argv[1]))["builds"]}.pop())' "$stage/firmware-manifest.json")
-[[ $(git -C "$FW" rev-parse HEAD) == "$head" ]] || die "the firmware clone isn't at $FWTAG's commit ${head:0:10} (its config.h gives the macro buffer)"
+# The macro buffer from the released commit's own config.h, never the
+# working tree's (an uncommitted edit there would sign a wrong size).
+git -C "$FW" show "$head:keyboards/a_jazz/ak820pro/config.h" > "$stage/config.h" \
+    || die "the firmware clone doesn't have $FWTAG's commit ${head:0:10} (git -C $FW fetch)"
 python3 "$ROOT/scripts/firmware_feed.py" "$stage" "$ROOT/ak820-agent/firmware-releases.json" "$crc" \
-    "$FW/keyboards/a_jazz/ak820pro/config.h" > "$stage/firmware-release.json" || die "the feed couldn't be written"
+    "$stage/config.h" > "$stage/firmware-release.json" || die "the feed couldn't be written"
 cat "$stage/firmware-release.json"
 if [[ $CHECK == 1 ]]; then
     echo "written and checked against $FWTAG's files (not signed, not uploaded)"

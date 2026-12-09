@@ -213,6 +213,10 @@ final class Model: ObservableObject {
         return dest
     }
 
+    /// Restarts whose launchctl hasn't answered yet: the app doesn't quit
+    /// under one.
+    static var restartsPending = 0
+
     func restartAgent() {
         // Never under a firmware update: the agent runs it.
         if FirmwareUpdater.busy() { return }
@@ -234,9 +238,13 @@ final class Model: ObservableObject {
             FirmwareUpdater.releaseBoardLock(fd)
             return
         }
+        // Quit waits for it too: its answer is what releases the lock
+        // (F2's twelfth verify).
+        Model.restartsPending += 1
         Thread.detachNewThread {
             p.waitUntilExit()
             FirmwareUpdater.releaseBoardLock(fd)
+            DispatchQueue.main.async { Model.restartsPending -= 1 }
         }
     }
 

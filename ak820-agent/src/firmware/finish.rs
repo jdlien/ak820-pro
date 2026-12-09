@@ -642,7 +642,18 @@ pub fn finish(
                     Ok(report) => {
                         t.journal.notes.extend(report.lines);
                         match report.partial {
-                            None | Some(restore::Partial::MacrosSkipped) => t.set(Phase::Done)?,
+                            None => t.set(Phase::Done)?,
+                            // The release said they'd fit and the keyboard
+                            // said otherwise, and the owner never agreed:
+                            // said plainly (F2's twelfth verify, 4).
+                            Some(restore::Partial::MacrosSkipped) => {
+                                if !t.journal.request.macros_dropped_ok {
+                                    t.journal.notes.push(format!(
+                                        "the macros weren't restored: the keyboard's macro space turned out smaller than the release said; they're in {kept}"
+                                    ));
+                                }
+                                t.set(Phase::Done)?
+                            }
                             Some(restore::Partial::Profiles(why)) => t.fail("restoring", why)?,
                         }
                     }

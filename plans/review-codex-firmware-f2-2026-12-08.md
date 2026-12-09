@@ -262,9 +262,10 @@ sheet re-reads the decision when its Cancel finishes; the notes (the
 macros' warning) show while the update runs. **Accepted, with reasons:**
 Sparkle's installer replaces the bundle after the app has quit, beyond any
 lock the app can hold; a claim crossing it finds its flasher gone (the spawn
-fails: never started, sent back), the same build (the flash completes with
-the checked bytes), or an incompatible one (refused by its version check, or
-a writer with no evidence: a hold). Never wrong bytes: the image's digest is
+fails: never started; the send-back runs the same path and fails too, so
+the window gives the cold exit), a protocol-compatible build (the version
+is checked before the spawn by its path, so the flash can complete, with the
+checked bytes), or an incompatible one (a writer with no evidence: a hold). Never wrong bytes: the image's digest is
 the flasher's own check. (Worded so after the eleventh verify; the tenth's
 record said every crossing ended untouched.) And another account's request whose update ran in
 this account: its agent refuses while this account's marker stands; once
@@ -295,4 +296,27 @@ log isn't kept and where the saved copy goes. The white procedure's two
 clarifications are in the plan (the kept image replaced, on a build without
 the jump; QMK back and the journal at `flashed` for the pre-restore
 teardown).
+
+**Twelfth (NOT READY at `10701d7`; S1 part two, the white gate's timing and
+its image cases ready):** seven must-fixes and five should-fixes, taken:
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | The CLI's arrival came after the feed and the flasher check (an erase) | Taken at the command's entry |
+| 2 | A sighting's lateness was judged before its look (an erase) | Judged after the look completes, on the clock that counts sleep |
+| 3 | A refused request could run after a failed look at its answer (an erase) | The agent runs a request only on a definite absence of its answer; the app drops an answer only on a definite absence of its request (ENOENT) |
+| 4 | The macro capacity was one byte short of QMK's; the feed read the working tree's `config.h`; a restore that skipped macros without consent passed silently | Capacity is the whole buffer (the last NUL may be the validity byte); the feed takes `config.h` from the released commit; a skip without consent is said in the notes |
+| 5 | A keyboard between modes seen in both lists; the device ID only in memory until the decision; a failed look at `not-started` or the writer | A mixed look is taken again for up to 3 s; the ID is journaled at once; those failed looks are `Unknown` |
+| 6 | An inbox error during owed recovery let traffic resume | Recovery runs instead; otherwise Busy while owed |
+| 7 | The pre-restore teardown could pass after the old coordinator began writing | The replacement's own "resumed at flashed" log line is required |
+
+Should-fixes: the Python restore keeps a disabled macro set disabled, at
+QMK's capacity; the sheet's macro offer is bound to the offer that stopped
+(build, target, flavour) and the refusal says the macros are still on the
+keyboard and names `--drop-macros`; Quit waits for a restart whose
+launchctl hasn't answered; a decision that is not a regular file, or not a
+word the agent writes, is a contradiction (blocks), not a failed read; an
+account marker naming an ended update is cleanup owed; the sheet says
+settings are captured when the update starts. The Sparkle limit's record
+corrected (above).
 

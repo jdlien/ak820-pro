@@ -446,7 +446,9 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     // owner starts (the plan's "What the owner keeps"): a note the window
     // shows while it waits for update mode, where Cancel still erases nothing.
     let used = set.keymap.macros.as_deref().map(keymap::macros_used).unwrap_or(&[]);
-    let room = build.macro_buffer.saturating_sub(1);
+    // QMK's capacity: the last macro's NUL may be the buffer's last byte,
+    // its validity byte (dynamic_keymap.h).
+    let room = build.macro_buffer;
     if used.len() > room && used.iter().any(|&b| b != 0) {
         // Never by default: the owner agrees first, before anything changes
         // (F2's eleventh verify; a dev build's jump needs no key press, so a
@@ -456,7 +458,7 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
                 &mut t,
                 "backed-up",
                 format!(
-                    "the macros use {} bytes and {} keeps {room}: nothing was changed. To update without them (they stay in the update's backup), start again with \"Update without the macros\"",
+                    "the macros use {} bytes and {} keeps {room}: nothing was changed, and they're still on the keyboard. To update without them, start again agreeing to it (the window's \"Update without the macros\", the CLI's --drop-macros): the update's backup then keeps them",
                     used.len(),
                     release.tag
                 ),
@@ -488,6 +490,9 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     // --reboot-only; one elsewhere, or one of two, gets the manual cold exit.
     let identified = seen.location == location && (seen.keyboards, seen.bootloaders) == (0, 1) && seen.id.is_some();
     t.journal.bootloader_id = if identified { seen.id } else { None };
+    // Kept at once: a stop before the decision leaves recovery the device
+    // to send back (F2's twelfth verify, 5).
+    txn::write_journal(&t.dir, &t.journal)?;
     let refuse = if seen.location != location {
         Some(format!("update mode appeared at USB location {}, not the keyboard's {location}", seen.location))
     } else if (seen.keyboards, seen.bootloaders) != (0, 1) {

@@ -66,9 +66,13 @@ final class FirmwareUpdater: ObservableObject {
     @Published var progress = ""
     @Published var notes: [String] = []
     @Published var cancelling = false
-    /// The last update stopped because the macros won't fit the target: the
-    /// sheet offers to go on without them (kept through a reset).
-    @Published var macrosWontFit = false
+    /// The offer (keyboard build, target, flavour) whose last update stopped
+    /// because the macros won't fit: the sheet offers to go on without them
+    /// for that offer only (kept through a reset).
+    @Published var macrosWontFitFor: String?
+    private var startedFor: String?
+
+    static func offerKey(token: String, tag: String, flavor: String) -> String { "\(token)|\(tag)|\(flavor)" }
     /// The furthest step reached: a failure or a hold is shown at it.
     @Published var reached = 0
 
@@ -148,6 +152,7 @@ final class FirmwareUpdater: ObservableObject {
             step = .failed("Connect exactly one AK820 Pro by USB, then try again.")
             return
         }
+        startedFor = Self.offerKey(token: token, tag: feed.tag, flavor: flavor)
         step = .downloading
         notes = []
         phase = ""
@@ -228,7 +233,9 @@ final class FirmwareUpdater: ObservableObject {
         // its claim): the answer beside the request. Removed only once the
         // request is gone, so the agent never runs an answered one.
         let inbox = Self.stateDir.appendingPathComponent("requests")
-        let requestGone = !FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).json").path)
+        // Gone only on a definite absence: an answer is never dropped on a
+        // look that failed (F2's twelfth verify, 3).
+        let requestGone = Self.definitelyAbsent(inbox.appendingPathComponent("\(id).json").path)
         let refusedURL = inbox.appendingPathComponent("\(id).refused")
         if let why = try? String(contentsOf: refusedURL, encoding: .utf8) {
             var text = why.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -261,11 +268,18 @@ final class FirmwareUpdater: ObservableObject {
                 phase = "cancelled"
                 progress = "cancelled before it started: nothing was opened"
             }
-            if phase == "failed" && progress.contains("the macros use") { macrosWontFit = true }
-            if phase == "done" { macrosWontFit = false }
+            if phase == "failed" && progress.contains("the macros use") { macrosWontFitFor = startedFor }
+            if phase == "done" { macrosWontFitFor = nil }
             timer?.invalidate()
             step = .finished(id: id, ok: phase == "done")
         }
+    }
+
+    /// Not there, by the file system's own answer (ENOENT), not by a look
+    /// that failed.
+    static func definitelyAbsent(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) != 0 && errno == ENOENT
     }
 
     /// The owner's Cancel took this request's claim: its decision is Cancel,

@@ -334,8 +334,12 @@ impl Hardware for MacHw<'_> {
         // wait is told to end: its device recorded, the keyboard sent back
         // (F2's ninth to eleventh verifies).
         const GRACE: Duration = Duration::from_secs(15);
+        // The deadline on the clock that counts sleep.
+        let ends_at = awake_or_asleep() + deadline.saturating_duration_since(Instant::now());
+        // Since when a look has shown update mode beside the source keyboard
+        // still listed (one keyboard between modes, seen in both).
+        let mut mixed_since: Option<Instant> = None;
         loop {
-            let past = Instant::now() >= deadline;
             // One snapshot: the count and the IDs from the same look. A look
             // that fails is tried again for a few seconds; nothing is
             // decided on it (F2's eleventh verify, 4).
@@ -356,6 +360,9 @@ impl Hardware for MacHw<'_> {
                     continue;
                 }
             };
+            // Past the deadline, judged once the look is complete (F2's
+            // twelfth verify, 2).
+            let past = awake_or_asleep() >= ends_at;
             let keyboards = &snap.keyboards;
             let source_here = keyboards.iter().any(|(l, id)| l == location && *id == source);
             // Another keyboard at its location: not this one, whatever comes
@@ -378,6 +385,19 @@ impl Hardware for MacHw<'_> {
                     if snap.bootloaders.is_empty() { "" } else { "it isn't known to be this keyboard; " },
                     if snap.bootloaders.is_empty() { "; start the update again" } else { "; leave update mode by hand: the slider to the cable, unplug for 10 s" },
                 ));
+            }
+            // Update mode beside the source keyboard still listed: one board
+            // between modes, its two lists read a moment apart. Looked at
+            // again for up to 3 s before it's taken as two devices (F2's
+            // twelfth verify, 5).
+            if !snap.bootloaders.is_empty() && source_here {
+                let since = *mixed_since.get_or_insert_with(Instant::now);
+                if since.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            } else {
+                mixed_since = None;
             }
             if !snap.bootloaders.is_empty() {
                 self.left.set(true);
