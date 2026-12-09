@@ -278,6 +278,19 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
         if &back[..used.len()] != used || back[size - 1] != 0 {
             return Err(KeymapError::ReadBack("the macros read back differ".into()));
         }
+    } else if skipped.is_none() && km.macros.is_some() {
+        // A backup with no macros restores as none: the board's own, if it
+        // has any, are cleared (a backup from before P5a carries no buffer,
+        // and leaves them). After a flash they're already empty, and nothing
+        // is written.
+        let size = macro_size(wire)?;
+        if size > 0 && !macros_used(&read_buffer(wire, GET_MACRO_BUFFER, size)?).is_empty() {
+            write_macros(wire, &[], size)?;
+            let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
+            if !macros_used(&back).is_empty() || back[size - 1] != 0 {
+                return Err(KeymapError::ReadBack("the board's macros, cleared, read back differ".into()));
+            }
+        }
     }
     Ok(skipped.unwrap_or(Restored::All { macro_bytes: used.len() }))
 }
@@ -458,6 +471,35 @@ mod tests {
         assert_eq!(restore(&dst, &km).unwrap(), Restored::MacrosSkipped { used: 30, room: 17 });
         assert_eq!(*dst.keymap.borrow(), km.keymap, "the keymap restored all the same");
         assert!(dst.macros.borrow().iter().all(|&b| b == 0), "the board's own macros left as they were");
+    }
+
+    #[test]
+    fn a_backup_with_no_macros_clears_the_boards() {
+        let km = dump(&Board::new(4, 18)).unwrap();
+        assert_eq!(macros_used(km.macros.as_ref().unwrap()), b"");
+        let dst = Board::new(4, 18);
+        *dst.macros.borrow_mut() = macro_text(&["a"], 18);
+        assert_eq!(restore(&dst, &km).unwrap(), Restored::All { macro_bytes: 0 });
+        assert!(dst.macros.borrow().iter().all(|&b| b == 0), "cleared, the validity byte last");
+        let macro_writes: Vec<Vec<u8>> =
+            dst.writes.borrow().iter().filter(|w| w[0] == SET_MACRO_BUFFER).cloned().collect();
+        assert_eq!(&macro_writes[0][..5], &[SET_MACRO_BUFFER, 0, 17, 1, 0xFF], "in QMK's order");
+        // Already empty (as after a flash): nothing written.
+        let dst = Board::new(4, 18);
+        restore(&dst, &km).unwrap();
+        assert!(!dst.writes.borrow().iter().any(|w| w[0] == SET_MACRO_BUFFER));
+        // A backup from before P5a has no buffer: the board's own are left.
+        let mut old = km.clone();
+        old.macros = None;
+        let dst = Board::new(4, 18);
+        *dst.macros.borrow_mut() = macro_text(&["a"], 18);
+        restore(&dst, &old).unwrap();
+        assert_eq!(macros_used(&dst.macros.borrow()), b"a\0");
+        // A clear that doesn't land fails the read-back.
+        let dst = Board::new(4, 18);
+        *dst.macros.borrow_mut() = macro_text(&["a"], 18);
+        dst.drop_writes_of.set(Some(SET_MACRO_BUFFER));
+        assert!(matches!(restore(&dst, &km), Err(KeymapError::ReadBack(_))));
     }
 
     #[test]

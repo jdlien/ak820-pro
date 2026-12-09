@@ -240,6 +240,7 @@ def cmd_restore(path):
     if (doc["rows"], doc["cols"]) != (ROWS, COLS):
         raise SystemExit(f"file is for a {doc['rows']}x{doc['cols']} matrix, "
                          f"this board is {ROWS}x{COLS} -- refusing")
+    cleared = False
     h = open_device()
     try:
         layers = xfer(h, [GET_LAYER_COUNT])[1]
@@ -272,10 +273,24 @@ def cmd_restore(path):
             back = read_macros(h)
             if back[:len(used)] != used or back[-1] != 0:
                 raise SystemExit(f"macro read-back differs from {path} -- the restore did not land")
+        elif not skipped and doc.get("macros") is not None:
+            # A backup with no macros restores as none: the board's own, if
+            # it has any, are cleared (a backup from before P5a carries no
+            # buffer, and leaves them). After a flash they're already empty,
+            # and nothing is written.
+            msize = macro_size(h)
+            if msize and macros_used(read_macros(h)):
+                write_macros(h, b"", msize)
+                back = read_macros(h)
+                if macros_used(back) or back[-1] != 0:
+                    raise SystemExit("the board's macros, cleared, read back differ -- the restore did not land")
+                cleared = True
     finally:
         h.close()
     print(f"restored {len(km)} bytes across {doc['layers']} layers"
           f"{f', and {len(used)} macro bytes' if used else ''} from {path}, read back and verified")
+    if cleared:
+        print("the backup has no macros: the board's were cleared")
     print("(VIA reads the keymap at connect -- reload the tab to see it)")
     if skipped:
         print(f"WARNING: the backup's macros use {len(skipped)} bytes and this firmware's macro buffer holds "

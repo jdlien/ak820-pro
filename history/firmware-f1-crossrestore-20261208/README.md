@@ -54,9 +54,12 @@ macros. After a flash it can't matter, because the flash erases the EEPROM.
 It matters for a plain restore of an older backup. The test macro was cleared
 with one `SET_MACRO_BUFFER` of two zero bytes, and read back empty.
 
-The fix is small, but it changes both tools: when the backup carries a macro
-buffer (not a backup from before P5a, which has none) and the board's has
-macros, clear them. It is not made yet.
+**Fixed the same evening in both tools:** when the backup carries a macro
+buffer with no macros (a backup from before P5a has no buffer, and leaves the
+board's alone) and the board's buffer has macros, the restore clears them, in
+QMK's order, and reads the buffer back. On white at 20:37, a test macro set
+by hand was cleared by `ak820 firmware restore` and by `ak820keymap.py
+restore`.
 
 ## Not covered: the Windows side's profile
 

@@ -8,7 +8,8 @@ backup|restore|show|import` on the Mac): its fake-flasher gate passes, and
 **the cross-restore with the Python tools on white passed 12-08**
 ([`history/firmware-f1-crossrestore-20261208/`](../history/firmware-f1-crossrestore-20261208/README.md)).
 Not covered: a Windows-side profile (white had none). One finding, the same in
-both tools: a restore keeps the board's macros when the backup has none.
+both tools and fixed in both: a restore kept the board's macros when the
+backup had none.
 **Status: a plan, revision 3 (after codex's review and its verify,
 [`review-codex-firmware-update-plan-2026-12-08.md`](review-codex-firmware-update-plan-2026-12-08.md)); not built.**
 The goal: the owner of a keyboard on an older release updates its firmware
