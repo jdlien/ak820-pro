@@ -1,0 +1,11 @@
+2026-12-09 07:47:08 firmware: writer test s1w2-control: started PID 39780 (60 s, opening nothing) by agent PID 16628
+2026-12-09 07:48:10 firmware: writer test s1w2-control: launched by agent PID 16628, reconciled by agent PID 16628; writer.json PID 39780 started 1796824028.596034; result exit 0 at done (the same process), complete; reaped by its launcher (exit 0)
+2026-12-09 07:48:14 firmware: writer test s1w2-stop: started PID 27880 (60 s, opening nothing) by agent PID 16628
+2026-12-09 07:48:23 firmware: writer test s1w2-stop: its launcher (agent PID 16628) is gone and the writer (PID 27880, started 1796824094.658415) runs on, seen by agent PID 23628
+2026-12-09 07:49:15 firmware: writer test s1w2-stop: launched by agent PID 16628, reconciled by agent PID 23628; writer.json PID 27880 started 1796824094.658415; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 16628) was gone: it outlived it
+2026-12-09 07:49:23 firmware: writer test s1w2-kill: started PID 34164 (60 s, opening nothing) by agent PID 23628
+2026-12-09 07:49:30 firmware: writer test s1w2-kill: its launcher (agent PID 23628) is gone and the writer (PID 34164, started 1796824163.306446) runs on, seen by agent PID 17560
+2026-12-09 07:50:24 firmware: writer test s1w2-kill: launched by agent PID 23628, reconciled by agent PID 17560; writer.json PID 34164 started 1796824163.306446; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 23628) was gone: it outlived it
+2026-12-09 07:50:43 firmware: writer test s1w2-switch: started PID 17972 (60 s, opening nothing) by agent PID 17560
+2026-12-09 07:51:34 stop requested: exiting (the lock lights restored first, if owed)
+2026-12-09 07:51:55 firmware: writer test s1w2-switch: launched by agent PID 17560, reconciled by agent PID 9952; writer.json PID 17972 started 1796824243.601620; result exit 0 at done (the same process), complete; no exit record, and it was never seen running after its launcher was gone: survival not shown

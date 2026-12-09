@@ -1,0 +1,1 @@
+writer test s1w2-stop: launched by agent PID 16628, reconciled by agent PID 23628; writer.json PID 27880 started 1796824094.658415; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 16628) was gone: it outlived it

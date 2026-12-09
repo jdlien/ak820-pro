@@ -1,0 +1,1 @@
+writer test s1w2-switch: launched by agent PID 17560, reconciled by agent PID 9952; writer.json PID 17972 started 1796824243.601620; result exit 0 at done (the same process), complete; no exit record, and it was never seen running after its launcher was gone: survival not shown

@@ -1,0 +1,17 @@
+{
+  "pid": 34164,
+  "start_sec": 1796824163,
+  "start_usec": 306446,
+  "mode": "test",
+  "exit": 0,
+  "stage": "done",
+  "cause": "none",
+  "erase_started": false,
+  "programmed": false,
+  "checksum": "none",
+  "rebooted": false,
+  "sha256": "",
+  "detail": "a test writer: nothing opened",
+  "parent": 23628,
+  "ended_sec": 1796824223
+}

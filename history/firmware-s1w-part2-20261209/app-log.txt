@@ -1,0 +1,12 @@
+2026-12-09 07:46:49 update: 0.6.1-dev.12 authenticated; handing it to Update.exe
+2026-12-09 07:46:50 this version's agent differs from the running copy: refreshing it
+2026-12-09 07:46:50 the new agent copied and checked
+2026-12-09 07:46:50 the agent stopped
+2026-12-09 07:46:50 registered the agent's task
+2026-12-09 07:46:51 the agent is running
+2026-12-09 07:46:51 the flasher copied beside the agent
+2026-12-09 07:51:34 the agent stopped
+2026-12-09 07:51:34 the agent is off
+2026-12-09 07:51:55 the new agent copied and checked
+2026-12-09 07:51:55 registered the agent's task
+2026-12-09 07:51:57 the agent is running
