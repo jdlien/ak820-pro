@@ -168,13 +168,36 @@ final class Model: ObservableObject {
     func moveToApplications() {
         // It trashes and replaces the installed bundle, whose agent (this
         // account's or another's) may be running an update.
-        if FirmwareUpdater.bundleBusy() {
+        let wait = {
             let a = NSAlert()
             a.messageText = "Wait for the keyboard's update to finish"
             a.informativeText = "AK820 Agent is updating the keyboard's firmware. Move it to Applications once the update is done."
             a.runModal()
-            return
         }
+        if FirmwareUpdater.bundleBusy() { wait(); return }
+        // The replacement under the board lock: no update can be claimed
+        // while the bundle it would run is swapped (F2's tenth verify, 5).
+        var moved: Result<URL, Error>?
+        let ran = FirmwareUpdater.underBoardLock {
+            moved = Result { try self.replaceInApplications() }
+        }
+        guard ran, let moved else { wait(); return }
+        switch moved {
+        case .success(let dest):
+            NSWorkspace.shared.openApplication(at: dest, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            }
+        case .failure(let error):
+            let a = NSAlert()
+            a.messageText = "AK820 Agent couldn't be moved"
+            a.informativeText = "\(error.localizedDescription)\n\nDrag it to the Applications folder yourself, then open it from there."
+            a.runModal()
+        }
+    }
+
+    /// The copy into /Applications (or ~/Applications), an older one to the
+    /// Trash first: the new copy's URL.
+    private func replaceInApplications() throws -> URL {
         let fm = FileManager.default
         let src = URL(fileURLWithPath: Bundle.main.bundlePath)
         var dir = URL(fileURLWithPath: "/Applications")
@@ -183,19 +206,9 @@ final class Model: ObservableObject {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         let dest = dir.appendingPathComponent("AK820 Agent.app")
-        do {
-            if fm.fileExists(atPath: dest.path) { try fm.trashItem(at: dest, resultingItemURL: nil) }
-            try fm.copyItem(at: src, to: dest)
-        } catch {
-            let a = NSAlert()
-            a.messageText = "AK820 Agent couldn't be moved"
-            a.informativeText = "\(error.localizedDescription)\n\nDrag it to the Applications folder yourself, then open it from there."
-            a.runModal()
-            return
-        }
-        NSWorkspace.shared.openApplication(at: dest, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
+        if fm.fileExists(atPath: dest.path) { try fm.trashItem(at: dest, resultingItemURL: nil) }
+        try fm.copyItem(at: src, to: dest)
+        return dest
     }
 
     func restartAgent() {
@@ -207,7 +220,11 @@ final class Model: ObservableObject {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             p.arguments = ["kickstart", "-k", "gui/\(getuid())/\(Model.label)"]
-            if (try? p.run()) != nil { p.waitUntilExit() }
+            guard (try? p.run()) != nil else { return }
+            // Bounded: the lock and this thread aren't held past 5 s.
+            let until = Date().addingTimeInterval(5)
+            while p.isRunning && Date() < until { usleep(50_000) }
+            if p.isRunning { p.terminate() }
         }
     }
 

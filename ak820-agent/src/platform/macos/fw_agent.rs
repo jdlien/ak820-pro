@@ -82,6 +82,10 @@ const QUIET_WAIT: Duration = Duration::from_secs(5);
 /// Recovery at the agent's start is done: set only once it ran to its end
 /// (or there was nothing to recover), so a lock that timed out tries again.
 static RECOVERED: AtomicBool = AtomicBool::new(false);
+/// An update's recovery is owed (a run ended with it still open, or its
+/// send-back pending): the board stays the update's, the agent's own traffic
+/// paused, through the wait before it's tried again (F2's tenth verify, 4).
+static OWED: AtomicBool = AtomicBool::new(false);
 
 /// The inbox's files with this suffix, oldest first: regular files whose
 /// names are a valid ID and the suffix.
@@ -394,12 +398,19 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
             *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
         }
         // A run that ended with its own update still open (a journal write
-        // that failed): recovery takes it up again, in a while (F2's ninth
-        // verify, 2).
+        // that failed): recovery takes it up again, in a while, and the board
+        // stays the update's meanwhile (F2's ninth and tenth verifies, 2 and 4).
         if txn::needs_recovery(&root()) || txn::any_left_in_update_mode(&root()) {
             RECOVERED.store(false, Ordering::SeqCst);
+            OWED.store(true, Ordering::SeqCst);
             *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
+            if let Some(f) = shared.status.as_mut() {
+                f.progress = "an update's recovery is owed: tried again in 30 s".into();
+            }
+            st.firmware = shared.status.clone();
+            return FirmwareTick::Busy;
         }
+        OWED.store(false, Ordering::SeqCst);
         if let Some(f) = shared.status.as_mut() {
             f.active = false;
         }
@@ -411,7 +422,8 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
         // Looked at once a second: a listing, nothing opened.
         let mut next = NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner());
         if next.is_some_and(|n| Instant::now() < n) {
-            return FirmwareTick::Idle;
+            // Waiting to try an owed recovery again: still the update's.
+            return if OWED.load(Ordering::SeqCst) { FirmwareTick::Busy } else { FirmwareTick::Idle };
         }
         *next = Some(Instant::now() + Duration::from_secs(1));
         drop(next);
@@ -668,12 +680,7 @@ fn run_request(
     // have answered it, whatever restarts came between.
     // Its arrival: the later of its file's modification and status change
     // (a rename into the inbox moves the second, not the first).
-    let arrived = {
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let at = |s: i64, n: i64| (s.max(0) as u64).saturating_mul(1_000_000_000).saturating_add(n.max(0) as u64);
-        at(m.mtime(), m.mtime_nsec()).max(at(m.ctime(), m.ctime_nsec()))
-    };
+    let arrived = txn::changed_ns(path).ok_or_else(|| format!("{}: its time can't be read", path.display()))?;
     if let Some(other) = txn::arrived_during(&root, id, arrived)? {
         return Err(format!("busy: another keyboard update ({other}) was running when this one was asked for"));
     }

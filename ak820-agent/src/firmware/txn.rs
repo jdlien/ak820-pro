@@ -120,6 +120,22 @@ pub struct Journal {
     pub earlier_runs: Vec<(u64, u64)>,
 }
 
+/// When `p` last changed, in wall-clock nanoseconds: its status-change time
+/// on Unix (a rename into place moves it), its modification time elsewhere.
+pub fn changed_ns(p: &Path) -> Option<u64> {
+    let m = fs::symlink_metadata(p).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let at = |s: i64, n: i64| (s.max(0) as u64).saturating_mul(1_000_000_000).saturating_add(n.max(0) as u64);
+        Some(at(m.ctime(), m.ctime_nsec()).max(at(m.mtime(), m.mtime_nsec())))
+    }
+    #[cfg(not(unix))]
+    {
+        m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos() as u64)
+    }
+}
+
 /// Now on the wall clock, in nanoseconds since the epoch (a file's mtime is
 /// on the same clock).
 pub fn wall_ns() -> u64 {
@@ -301,19 +317,28 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
 
 impl Txn {
     pub fn set(&mut self, phase: Phase) -> Result<(), String> {
-        // Its end, once: when it first reaches done, cancelled or failed; a
-        // reopening (Restore Again) clears it.
-        if phase.finished() {
-            self.journal.ended_ns.get_or_insert_with(wall_ns);
-        } else if let Some(ended) = self.journal.ended_ns.take() {
-            // Reopened: the run that ended is kept; this one starts now.
-            if let Some(claimed) = self.journal.claimed_ns {
-                self.journal.earlier_runs.push((claimed, ended));
+        let ending = phase.finished() && self.journal.ended_ns.is_none();
+        if !phase.finished() {
+            if let Some(ended) = self.journal.ended_ns.take() {
+                // Reopened (Restore Again): the run that ended is kept; this
+                // one starts now.
+                if let Some(claimed) = self.journal.claimed_ns {
+                    self.journal.earlier_runs.push((claimed, ended));
+                }
+                self.journal.claimed_ns = Some(wall_ns());
             }
-            self.journal.claimed_ns = Some(wall_ns());
         }
         self.journal.phase = phase;
-        write_journal(&self.dir, &self.journal)
+        write_journal(&self.dir, &self.journal)?;
+        // Its end, taken after the end is published: a request that arrived
+        // while the journal still said it ran is inside its run (F2's tenth
+        // verify, 1). Between the two writes, the journal's own status-change
+        // time stands for it ([`arrived_during`]).
+        if ending {
+            self.journal.ended_ns = Some(wall_ns());
+            write_journal(&self.dir, &self.journal)?;
+        }
+        Ok(())
     }
 
     /// Held: the agent touches nothing until the owner chooses. The phase it
@@ -815,8 +840,11 @@ pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<S
         let runs: Vec<(u64, Option<u64>)> = match journal_state(&dir)? {
             JournalState::Read(j) => {
                 let mut runs: Vec<(u64, Option<u64>)> = j.earlier_runs.iter().map(|&(c, e)| (c, Some(e))).collect();
+                // Finished, its end not yet stamped (a stop between the two
+                // writes): the journal's publication stands for it.
+                let ended = j.ended_ns.or_else(|| j.phase.finished().then(|| changed_ns(&dir.join("journal.json")).unwrap_or(u64::MAX)));
                 if let Some(c) = j.claimed_ns {
-                    runs.push((c, j.ended_ns));
+                    runs.push((c, ended));
                 }
                 runs
             }
@@ -923,14 +951,17 @@ pub fn settled(dir: &Path) -> bool {
 /// Whether an ended transaction still says it left its keyboard in update
 /// mode: cleanup a crash cut short, for the caller's settle.
 pub fn any_left_in_update_mode(root: &Path) -> bool {
-    let Ok(dirs) = transaction_dirs(root) else { return false };
+    // A listing that fails can't say there's nothing: looked at again.
+    let Ok(dirs) = transaction_dirs(root) else { return true };
     dirs.iter().any(|(_, d)| read_journal(d).is_ok_and(|j| j.left_in_update_mode && j.phase.finished()))
 }
 
 /// Whether [`recover`] has anything to act on: what it settles or resumes,
 /// never a hold or a contradiction (those wait for the owner).
 pub fn needs_recovery(root: &Path) -> bool {
-    let Ok(dirs) = transaction_dirs(root) else { return false };
+    // A listing that fails can't say there's nothing: looked at again (F2's
+    // tenth verify, 4).
+    let Ok(dirs) = transaction_dirs(root) else { return true };
     dirs.iter().any(|(_, d)| {
         matches!(
             classify(d),
@@ -939,6 +970,7 @@ pub fn needs_recovery(root: &Path) -> bool {
                 | State::BeforeDecision(_)
                 | State::AuthorizedNotStarted(_)
                 | State::Open(_))
+                | Err(_)
         )
     })
 }

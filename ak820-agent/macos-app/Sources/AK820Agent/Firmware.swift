@@ -280,6 +280,15 @@ final class FirmwareUpdater: ObservableObject {
                 fw.cancelling = false
                 if !ok {
                     fw.progress = "Couldn't cancel: " + text.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if case .finished(let fid, _) = fw.step, fid == id, fw.phase == "refused" {
+                    // The sheet ended on a busy answer before the Cancel
+                    // landed: the durable decision is the answer.
+                    let decision = (try? String(contentsOf: Self.stateDir.appendingPathComponent("\(id)/decision"), encoding: .utf8))?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if decision == "cancel" {
+                        fw.phase = "cancelled"
+                        fw.progress = "cancelled before it started: nothing was opened"
+                    }
                 }
             }
         }
@@ -390,10 +399,20 @@ final class FirmwareUpdater: ObservableObject {
     /// flight under it.
     @discardableResult
     static func underBoardLock(_ body: () -> Void) -> Bool {
-        let fd = openBoardLock()
+        // As the agent's writer takes it (radio_lock.rs take_board_waiting):
+        // the reservation first, so new shares stop coming, then the lock.
+        let wait = openShared("board.wait")
+        guard wait >= 0 else { return false }
+        defer { close(wait) }
+        let until = Date().addingTimeInterval(2)
+        while flock(wait, LOCK_EX | LOCK_NB) != 0 {
+            if Date() >= until { return false }
+            usleep(50_000)
+        }
+        defer { flock(wait, LOCK_UN) }
+        let fd = openShared("board.lock")
         guard fd >= 0 else { return false }
         defer { close(fd) }
-        let until = Date().addingTimeInterval(2)
         while flock(fd, LOCK_EX | LOCK_NB) != 0 {
             if Date() >= until { return false }
             usleep(50_000)
@@ -404,12 +423,15 @@ final class FirmwareUpdater: ObservableObject {
         return true
     }
 
-    /// The lock file opened as the agent opens it (radio_lock.rs's
+    /// A lock file opened as the agent opens it (radio_lock.rs's
     /// `open_or_create`): never through a link; made `0666` in a `1777`
     /// directory only if it isn't there; a regular file. -1 on any failure.
-    static func openBoardLock() -> Int32 {
-        let dir = "/Users/Shared/ak820pro", path = dir + "/board.lock"
+    static func openShared(_ name: String) -> Int32 {
+        let dir = "/Users/Shared/ak820pro", path = dir + "/" + name
         if mkdir(dir, 0o1777) == 0 { chmod(dir, 0o1777) }
+        // The directory itself, not a link to one (as the agent checks).
+        var ds = stat()
+        guard lstat(dir, &ds) == 0, (ds.st_mode & S_IFMT) == S_IFDIR else { return -1 }
         var fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         if fd < 0 && errno == ENOENT {
             fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK, 0o666)

@@ -95,7 +95,9 @@ struct FirmwareSheet: View {
         if ["flashing", "flashed", "authorized"].contains(fw.phase) {
             Label("Don't unplug the keyboard.", systemImage: "bolt.fill").foregroundStyle(.orange)
         }
-        if ended && !fw.notes.isEmpty {
+        // The notes as they come: a warning written before the erase (the
+        // macros that won't fit) is read while Cancel still erases nothing.
+        if !fw.notes.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(fw.notes.enumerated()), id: \.offset) { _, n in Text(n).font(.caption) }

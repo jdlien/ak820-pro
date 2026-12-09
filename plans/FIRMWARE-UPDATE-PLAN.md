@@ -20,8 +20,8 @@ it waits for an app build with F2's code. **The flasher's fork** is
 `--reboot-only`, `--evidence`, `--not-after`, and the tests'
 `--test-writer` and `--test-flip-byte`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first nine verifies NOT READY, every finding taken,
-the tenth verify running; the fifth to ninth found S1 part two's
+at `7ceb734` and its first ten verifies NOT READY, every finding taken,
+the eleventh verify running; the fifth to tenth found S1 part two's
 procedure ready, and the ninth no accidental path to wrong bytes, a wrong
 device, a restore on an unverified result, a reflash in recovery or an
 overwritten backup**

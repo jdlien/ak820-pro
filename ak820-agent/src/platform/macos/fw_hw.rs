@@ -271,7 +271,11 @@ impl Hardware for MacHw<'_> {
                 keyboard_seen = Some(read_at);
             }
             if asked && awake_or_asleep() >= busy_until {
-                // Busy to the end of its minute: the owner's turn, no more jumps.
+                // Busy to the end of its minute: the owner's turn, no more
+                // jumps; never after a Cancel.
+                if let Some(why) = stop_now() {
+                    return Err(why);
+                }
                 self.manual_prompt();
                 prompted = true;
                 break;
@@ -312,6 +316,9 @@ impl Hardware for MacHw<'_> {
                     std::thread::sleep(Duration::from_secs(2).min(busy_until.saturating_sub(awake_or_asleep())));
                 }
                 Jump::Unhandled | Jump::Busy(_) | Jump::Failed(_) => {
+                    if let Some(why) = stop_now() {
+                        return Err(why);
+                    }
                     self.manual_prompt();
                     prompted = true;
                     break;
@@ -369,7 +376,10 @@ impl Hardware for MacHw<'_> {
             let cancelled = self.cancelled();
             if cancelled {
                 let since = *cancel_seen.get_or_insert_with(Instant::now);
-                let on_its_way = sent || !source_here;
+                // The owner was asked for Fn+Esc: the firmware shows its
+                // splash for 1.5 s, on USB still, before it resets into update
+                // mode (F2's tenth verify, 2).
+                let on_its_way = sent || prompted || !source_here;
                 if !on_its_way || since.elapsed() > Duration::from_secs(15) {
                     return Err("cancelled".into());
                 }

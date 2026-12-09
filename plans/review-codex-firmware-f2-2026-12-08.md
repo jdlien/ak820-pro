@@ -243,3 +243,29 @@ answer published beside it, and the CLI's rewrite uses its own temporary;
 `--debug` refused with `--sha256` and the README's `--not-after` narrowed to
 what it guards.
 
+**Tenth (NOT READY at `dd49db7`; S1 part two ready; the white gate's
+timing criterion ready; one accidental path to an unexpected erase, no
+wrong bytes or device, unverified restore, recovery reflash or overwritten
+backup):** five must-fixes and three should-fixes, taken:
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | An update's end was stamped before its journal said so: a request arriving between, after a crash, could run a fresh flash (the one erase path) | The end is stamped after the finished journal is published (a second write); a stop between the two writes takes the journal's own change time as the end (`txn::changed_ns`) |
+| 2 | A Cancel during the Fn+Esc splash (the keyboard still on USB 1.5 s) could strand it; prompts after a Cancel | Once Fn+Esc was asked for, a Cancel waits its 15 s for update mode too; every prompt site checks Cancel first |
+| 3 | A failed lookup at the continuity check dropped a send-back the agent could prove | Pending (`left_in_update_mode`), for the settling's own proof |
+| 4 | A failed listing forgot an owed recovery; the agent's traffic resumed during the wait | A listing (or a classification) that fails counts as work owed; while owed, the board stays the update's (`OWED`: Busy, the app's hands-off holding) |
+| 5 | Move to Applications could cross a claim | The move under the board lock |
+
+Should-fixes: the app takes the agent's waiting-writer reservation before
+the lock, refuses a linked directory, and bounds a kickstart to 5 s; the
+sheet re-reads the decision when its Cancel finishes; the notes (the
+macros' warning) show while the update runs. **Accepted, with reasons:**
+Sparkle's installer replaces the bundle after the app has quit, beyond any
+lock the app can hold; a claim crossing it finds its flasher gone or
+changed, which ends the attempt untouched (not started, or refused by the
+flasher's own checks), never wrong bytes (the image's digest is the
+flasher's own check). And another account's request whose update ran in
+this account: its agent refuses while this account's marker stands; once
+this update has ended the keyboard is free, verified again by B's own
+claim, with B's own backup.
+

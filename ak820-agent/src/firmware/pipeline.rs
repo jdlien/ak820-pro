@@ -521,6 +521,10 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
             return stop(&mut t, "awaiting-bootloader", "update mode changed before the flash".into());
         }
         Err(e) => {
+            // The device just seen was identified; a lookup that failed
+            // leaves its send-back pending for the settling, which proves it
+            // again before sending anything (F2's tenth verify, 3).
+            t.journal.left_in_update_mode = identified;
             t.journal.notes.push(cold_exit.into());
             return stop(&mut t, "awaiting-bootloader", format!("the USB devices: {e}"));
         }
@@ -1816,5 +1820,26 @@ mod tests {
         assert_eq!(txn::arrived_during(&root, "b1", first + 1).unwrap(), Some("u1".to_string()), "the first run");
         assert_eq!(txn::arrived_during(&root, "b1", gap).unwrap(), None, "the idle gap");
         assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), Some("u1".to_string()), "the second run");
+    }
+
+    #[test]
+    fn an_end_is_stamped_after_its_publication_and_a_stop_between_falls_back_to_the_journal() {
+        let rig = Rig::new("f2-end-stamp");
+        let (_hw, t, _) = handed_off(&rig, "u1", vec![OK]);
+        let root = rig.root.join("txn");
+        let mut t = Txn { dir: t.dir.clone(), journal: txn::read_journal(&t.dir).unwrap() };
+        let before_end = txn::wall_ns();
+        t.set(Phase::Cancelled).unwrap();
+        let ended = t.journal.ended_ns.expect("stamped");
+        assert!(ended >= before_end, "stamped after the publication, not before");
+        assert_eq!(txn::read_journal(&t.dir).unwrap().ended_ns, Some(ended), "and published");
+        // A stop between the two writes: finished, no stamp; the journal's
+        // own change time is the end.
+        let mut j = txn::read_journal(&t.dir).unwrap();
+        j.ended_ns = None;
+        txn::write_journal(&t.dir, &j).unwrap();
+        let published = txn::changed_ns(&t.dir.join("journal.json")).unwrap();
+        assert_eq!(txn::arrived_during(&root, "b1", published).unwrap(), Some("u1".to_string()));
+        assert_eq!(txn::arrived_during(&root, "b1", published + 1).unwrap(), None);
     }
 }
