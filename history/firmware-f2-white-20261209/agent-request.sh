@@ -3,12 +3,13 @@
 # (fw_agent.rs's AppRequest): the feed's exact text, its signature, and the
 # image. For the agent's own F2 cases, with a feed JD signed with the
 # release key (feed-dev-*.json and .sig in ~/Documents/ak820pro-f2-white-20261209/).
-#   agent-request.sh ID FEED.json IMAGE.bin
+#   agent-request.sh ID FEED.json IMAGE.bin [SOURCE_TOKEN]
+# (the status file's token by default: it can lag a flash by minutes)
 set -euo pipefail
-ID=$1 FEED=$2 IMAGE=$3
+ID=$1 FEED=$2 IMAGE=$3 TOKEN=${4:-}
 FW="$HOME/Library/Application Support/ak820pro/firmware"
 ST="$HOME/Library/Application Support/ak820pro/ak820-agent.status"
-token=$(sed -n 's/^health_build_token=//p' "$ST")
+token=${TOKEN:-$(sed -n 's/^health_build_token=//p' "$ST")}
 loc=$(ioreg -p IOUSB -l -w0 | awk '
   function emit() { if (v==3141 && p==32777) print loc; v=p=loc="" }
   /\+-o /{ emit() } /"idProduct" = /{ p=$NF } /"idVendor" = /{ v=$NF } /"locationID" = /{ loc=$NF }

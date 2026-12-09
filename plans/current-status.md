@@ -8,24 +8,26 @@ look there for the detail behind anything summarized here.
 
 ## Where things stand
 
-**Firmware updates from AK820 Agent (F2), as of 04:45 12-09.** First run
-on hardware that morning, hands-free with JD's go: every CLI case on white
-passed (a real flash through the dev jump in 18 s, a forced checksum
-failure reflashed from the verified image, a replaced and a short image
-refused before the erase, a Cancel in update mode, a killed restore resumed,
-each read back identical after a restart;
-[`../history/firmware-f2-white-20261209/`](../history/firmware-f2-white-20261209/README.md)),
-and S1 part two passed on the installed app
+**Firmware updates from AK820 Agent (F2), as of 05:40 12-09: passed on
+white.** First run on hardware that morning, with JD's go: every CLI case
+(a real flash through the dev jump in 18 s, a forced checksum failure
+reflashed from the verified image, a replaced and a short image refused
+before the erase, a Cancel in update mode, a killed restore resumed) and the
+agent's own cases (its job torn down mid-programming by `kickstart -k` and by
+the app's unregister and register, and restarted before the restore), each
+read back identical after a restart
+([`../history/firmware-f2-white-20261209/`](../history/firmware-f2-white-20261209/README.md));
+S1 part two passed on the installed app
 ([`../history/firmware-s1-part2-20261209/`](../history/firmware-s1-part2-20261209/README.md)).
-**White runs `b4e2960b4f` dev (`0xf14ac342`, v0.6.0's source with the jump),
-and Buzz runs AK820 Agent built from `0c4fff9`** (v0.6.0's copy is in
-`~/Documents/ak820pro-app-v0.6.0/`). Next: JD signs the two test feeds in
-`~/Documents/ak820pro-f2-white-20261209/` with the release key (one command
-in his Terminal), then the agent's own teardowns mid-flash run hands-free;
-then a release build through `Fn`+`Esc` with JD at the board, and F3 through
-the window. Codex's review loop is stopped (seventeen verifies, every finding
-taken). JD wants v0.6.1 held until the update works from the app. The plan:
-[`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md).
+**White is back on `db2499171c` dev (`0x6536cbc3`), and Buzz runs AK820
+Agent built from `0c4fff9`** (v0.6.0's copy is in
+`~/Documents/ak820pro-app-v0.6.0/`). Next, each with JD: v0.6.0's own
+signed feed onto the v0.6.0 release (`scripts/release-firmware-feed.sh
+v0.6.0 --to v0.6.0` in his Terminal; v0.6.0's app has no updater, so no one
+sees it), then F3 through the window with the gate on, then a release build
+through `Fn`+`Esc`. JD holds v0.6.1 until the update works from the app.
+Codex's review loop is stopped (seventeen verifies, every finding taken). The
+plan: [`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md).
 
 **The firmware is feature-complete for JD's board, and released.**
 [v0.5.0](https://github.com/jdlien/ak820-pro/releases/tag/v0.5.0) went out

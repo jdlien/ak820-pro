@@ -1,0 +1,51 @@
+05:35:17.163 agent PID before: 32115
+05:35:17 request f2prerestore1: 0xf14ac342 at 51589632 to v0.6.100 (via-dev-db2499171c-20261207-231348.bin)
+05:35:32.132 journal at flashed; waiting for QMK at the port
+05:35:33.327 QMK back at location 51589632; journal at flashed
+05:35:33.338 launchctl kickstart -k gui/501/com.jdlien.ak820pro.app.agent
+05:35:33.384 after the kill: journal at flashed; agent PID 34504
+05:35:36.598 ended: done
+  attempts 1 exits {'1': '0'} phase done
+  note: restoring by process PID 34504
+  note: keymap restored and read back (0 macro bytes)
+  note: profiles and live settings restored and read back
+  flasher.log:
+    Flashing device, please wait...
+    programming 0 of 262144 bytes at 1796816128.153
+    programming 16384 of 262144 bytes at 1796816128.255
+    programming 32768 of 262144 bytes at 1796816128.358
+    programming 49152 of 262144 bytes at 1796816128.460
+    programming 65536 of 262144 bytes at 1796816128.563
+    programming 81920 of 262144 bytes at 1796816128.666
+    programming 98304 of 262144 bytes at 1796816128.768
+    programming 114688 of 262144 bytes at 1796816128.871
+    programming 131072 of 262144 bytes at 1796816128.974
+    programming 147456 of 262144 bytes at 1796816129.077
+    programming 163840 of 262144 bytes at 1796816129.180
+    programming 180224 of 262144 bytes at 1796816129.282
+    programming 196608 of 262144 bytes at 1796816129.386
+    programming 212992 of 262144 bytes at 1796816129.488
+    programming 229376 of 262144 bytes at 1796816129.591
+    programming 245760 of 262144 bytes at 1796816129.694
+    Flashed File Checksum: 0x1057
+    Flash Verification Checksum: OK!
+  agent log:
+    2026-12-09 05:35:18 firmware: f2prerestore1: updating to v0.6.100 (daily)
+    2026-12-09 05:35:20 firmware: f2prerestore1: asked the keyboard to enter update mode
+    2026-12-09 05:35:20 firmware: f2prerestore1: the flasher started (PID 33332)
+    2026-12-09 05:35:20 firmware: f2prerestore1: flashing (attempt 1): waiting for the flasher
+    2026-12-09 05:35:32 firmware: f2prerestore1: the flasher's checksum is OK
+    2026-12-09 05:35:32 firmware: f2prerestore1: waiting for the keyboard to come back
+    2026-12-09 05:35:34 firmware: f2prerestore1: resuming at flashed
+    2026-12-09 05:35:34 firmware: f2prerestore1: waiting for the keyboard to come back
+    2026-12-09 05:35:35 firmware: f2prerestore1: restoring the keymap, the profiles and the lighting
+  status: pid=34504
+attempt-1 backup decision firmware-release.json firmware-release.json.sig image.bin journal.json 
+attempt-1 writer:  "pid":33332,"start_sec":1796816120,"start_usec":397628
+attempt-1 result:  "pid":33332,"start_sec":1796816120,"start_usec":397628,"mode":"flash","exit":0,"stage":"done"
+05:35:49 QMK back: 51589632 0x10cef1ea1
+after a restart: keymap.json identical
+after a restart: lighting.json identical
+after a restart: profiles.json identical
+build_token              0x6536cbc3
+agent resumed

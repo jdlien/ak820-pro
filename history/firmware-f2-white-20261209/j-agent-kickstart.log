@@ -1,0 +1,54 @@
+05:33:44.205 agent PID before: 55482
+05:33:44 request f2kick1: 0xf14ac342 at 51589632 to v0.6.100 (via-dev-db2499171c-20261207-231348.bin)
+./agent-teardown.sh: line 35: /Users/jdlien/Library/Application Support/ak820pro/firmware/f2kick1/attempt-1/writer.json: No such file or directory
+05:33:46.990 attempt-1 started: 
+05:33:54.823 flasher.log before the teardown: 1 'Flashing device' line(s); last: programming 16384 of 262144 bytes at 1796816034.799
+05:33:54.856 launchctl kickstart -k gui/501/com.jdlien.ak820pro.app.agent (phase flashing)
+05:33:55.174 writer PID 29282 after the teardown: 29282 Wed  9 Dec 05:33:46 2026    
+05:33:55.189 agent PID after: 30002
+05:34:03.180 ended: done
+  attempts 1 exits None phase done
+  note: attempt 1: the writer (PID 29282, started 1796816026.964655) runs on, its result not yet written, after its coordinator (PID 55482) is gone; seen by PID 30002 at 1796816035341190000 ns
+  note: restoring by process PID 30002
+  note: keymap restored and read back (0 macro bytes)
+  note: profiles and live settings restored and read back
+  flasher.log:
+    Flashing device, please wait...
+    programming 0 of 262144 bytes at 1796816034.696
+    programming 16384 of 262144 bytes at 1796816034.799
+    programming 32768 of 262144 bytes at 1796816034.901
+    programming 49152 of 262144 bytes at 1796816035.003
+    programming 65536 of 262144 bytes at 1796816035.106
+    programming 81920 of 262144 bytes at 1796816035.212
+    programming 98304 of 262144 bytes at 1796816035.314
+    programming 114688 of 262144 bytes at 1796816035.416
+    programming 131072 of 262144 bytes at 1796816035.536
+    programming 147456 of 262144 bytes at 1796816035.638
+    programming 163840 of 262144 bytes at 1796816035.743
+    programming 180224 of 262144 bytes at 1796816035.846
+    programming 196608 of 262144 bytes at 1796816035.949
+    programming 212992 of 262144 bytes at 1796816036.051
+    programming 229376 of 262144 bytes at 1796816036.153
+    programming 245760 of 262144 bytes at 1796816036.257
+    Flashed File Checksum: 0x1057
+    Flash Verification Checksum: OK!
+  agent log:
+    2026-12-09 05:33:44 firmware: f2kick1: updating to v0.6.100 (daily)
+    2026-12-09 05:33:47 firmware: f2kick1: asked the keyboard to enter update mode
+    2026-12-09 05:33:47 firmware: f2kick1: the flasher started (PID 29282)
+    2026-12-09 05:33:47 firmware: f2kick1: flashing (attempt 1): waiting for the flasher
+    2026-12-09 05:33:55 firmware: f2kick1: resuming at flashing
+    2026-12-09 05:33:55 firmware: f2kick1: flashing (attempt 1): waiting for the flasher
+    2026-12-09 05:33:58 firmware: f2kick1: the flasher's checksum is OK
+    2026-12-09 05:33:58 firmware: f2kick1: waiting for the keyboard to come back
+    2026-12-09 05:34:02 firmware: f2kick1: restoring the keymap, the profiles and the lighting
+  status: pid=30002
+attempt-1 backup decision firmware-release.json firmware-release.json.sig image.bin journal.json 
+attempt-1 writer:  "pid":29282,"start_sec":1796816026,"start_usec":964655
+attempt-1 result:  "pid":29282,"start_sec":1796816026,"start_usec":964655,"mode":"flash","exit":0,"stage":"done"
+05:34:24 QMK back: 51589632 0x10cef0495
+after a restart: keymap.json identical
+after a restart: lighting.json identical
+after a restart: profiles.json identical
+build_token              0x6536cbc3
+agent resumed

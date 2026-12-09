@@ -1,4 +1,4 @@
-# F2 on white, from the CLI (2026-12-09, 04:29-04:42)
+# F2 on white, from the CLI and the agent (2026-12-09, 04:29-05:36)
 
 The first real flashes by the firmware updater
 ([`plans/FIRMWARE-UPDATE-PLAN.md`](../../plans/FIRMWARE-UPDATE-PLAN.md), "F2"),
@@ -49,8 +49,7 @@ finding, in the CLI's wording, was fixed and run again.
 | I | G again, with the fix | `Done (finished by the recovery above; nothing left to retry)`, exit 0. Identical after a restart. |
 
 After the last restart, white's keymap, lighting and profiles were identical
-to the 04:29 backup taken before run A. **White ends on `b4e2960b4f` dev
-(`0xf14ac342`): v0.6.0's own source, with the jump.**
+to the 04:29 backup taken before run A.
 
 D and H ran with the jump, not on a build without it as the plan proposes:
 the swap landed in the second between the jump and the flasher's start. The
@@ -64,17 +63,35 @@ None): nothing the owner can retry` and exited 1, so a success read as a
 failure. It now notices that recovery finished the update it was asked to
 retry, says so, and exits 0 (run I).
 
+## The agent's own path (05:33-05:36)
+
+These cases go through the installed AK820 Agent, built from `0c4fff9`
+(`../firmware-s1-part2-20261209/`). The app writes its request into the
+agent's inbox; here `agent-request.sh` writes it by hand. The feeds are
+`feed-dev-*.json`, the same JSON as `feed-a` and `feed-b`, signed by JD
+with the release key at 05:32. The signatures were checked with the
+installed `ak820 firmware check-feed` and deleted after the runs.
+`agent-teardown.sh` runs a case. `agent-readback.sh` restarts the MCU and
+reads back, with the agent paused only for that. The times below are epoch
+seconds, from `flasher.log`'s lines and the journal's note.
+
+| | Case | Before the teardown | The replacement's observation | After it | Result |
+|---|---|---|---|---|---|
+| J | `kickstart -k` mid-programming (`f2kick1`, to `0x6536cbc3`) | writer PID 29282 (start 1796816026.964655); `Flashing device`, then `programming 16384 of 262144` at 34.799; teardown at 34.856 | "the writer (PID 29282, ...) runs on, its result not yet written, after its coordinator (PID 55482) is gone; seen by PID 30002 at 1796816035341190000 ns" | `programming 114688` at 35.416 through `245760` at 36.257 | One attempt. The writer's result matches its record (PID, start time), exit 0 at `done`. `restoring by process PID 30002`, and the status file's PID is 30002. Identical after a restart. |
+| K | The app's unregister and register mid-programming (`f2rereg1`, to `0xf14ac342`) | writer PID 31400 (start 1796816079.224787); `programming 16384` at 87.085; teardown at 87.138 ("before: 1; unregistered; registered; after: 1") | the same note: coordinator PID 30002 gone, seen by PID 32115 at 1796816087567515000 ns | `programming 98304` at 87.609 through `245760` at 88.531 | One attempt, the result matching, exit 0. `restoring by process PID 32115`, which the status file agrees with. Identical after a restart. |
+| L | `kickstart -k` with QMK back, before the restore (`f2prerestore1`, to `0x6536cbc3`) | QMK at location 51589632 at 05:35:33.327, the journal at `flashed`; teardown at 05:35:33.338 | the new agent's log: `resuming at flashed` | `restoring by process PID 34504` (the status file's PID) | Done. Identical after a restart. |
+
+Programming takes about 1.6 s (16 KiB every 0.1 s). So the teardown
+fires at the first progress line past 0, and the replacement saw the writer
+within about 0.5 s of it.
+
+**White ends on `db2499171c` dev (`0x6536cbc3`), where it started**, its
+keymap, lighting and profiles identical to the 04:29 backup.
+
 ## Not covered here
 
-- **The agent's own path:**
-  - its job torn down mid-flash (`kickstart -k`, and unregister and register);
-  - the agent killed after QMK returns and before the restore.
-
-  The installed agent takes only feeds signed with the release key, which
-  stays in JD's keychain. The two feeds for it are ready in
-  `~/Documents/ak820pro-f2-white-20261209/`. S1 part two, the same teardowns
-  with a harmless writer, passed the same morning
-  (`../firmware-s1-part2-20261209/`).
 - **A release build through `Fn`+`Esc`:** needs JD's hand.
 - **QMK late to return, and a second keyboard in update mode:** can't be
   arranged with no hands or a second board.
+- **F3, the window:** the app reads its feed only from the latest GitHub
+  release, which has none yet.

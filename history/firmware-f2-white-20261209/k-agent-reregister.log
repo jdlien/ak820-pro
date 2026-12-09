@@ -1,0 +1,54 @@
+05:34:36.305 agent PID before: 30002
+05:34:36 request f2rereg1: 0x6536cbc3 at 51589632 to v0.6.99 (via-dev-b4e2960b4f-20261208-121033.bin)
+05:34:39.282 attempt-1 started: "pid":31400,"start_sec":1796816079,"start_usec":224787
+05:34:47.104 flasher.log before the teardown: 1 'Flashing device' line(s); last: programming 16384 of 262144 bytes at 1796816087.085
+05:34:47.138 the app's own unregister and register (phase flashing):
+    before: 1; unregistered; registered; after: 1
+05:34:47.394 writer PID 31400 after the teardown: 31400 Wed  9 Dec 05:34:39 2026    
+05:34:47.409 agent PID after: 32115
+05:34:55.413 ended: done
+  attempts 1 exits None phase done
+  note: attempt 1: the writer (PID 31400, started 1796816079.224787) runs on, its result not yet written, after its coordinator (PID 30002) is gone; seen by PID 32115 at 1796816087567515000 ns
+  note: restoring by process PID 32115
+  note: keymap restored and read back (0 macro bytes)
+  note: profiles and live settings restored and read back
+  flasher.log:
+    Flashing device, please wait...
+    programming 0 of 262144 bytes at 1796816086.983
+    programming 16384 of 262144 bytes at 1796816087.085
+    programming 32768 of 262144 bytes at 1796816087.188
+    programming 49152 of 262144 bytes at 1796816087.290
+    programming 65536 of 262144 bytes at 1796816087.404
+    programming 81920 of 262144 bytes at 1796816087.507
+    programming 98304 of 262144 bytes at 1796816087.609
+    programming 114688 of 262144 bytes at 1796816087.711
+    programming 131072 of 262144 bytes at 1796816087.815
+    programming 147456 of 262144 bytes at 1796816087.918
+    programming 163840 of 262144 bytes at 1796816088.021
+    programming 180224 of 262144 bytes at 1796816088.123
+    programming 196608 of 262144 bytes at 1796816088.225
+    programming 212992 of 262144 bytes at 1796816088.328
+    programming 229376 of 262144 bytes at 1796816088.429
+    programming 245760 of 262144 bytes at 1796816088.531
+    Flashed File Checksum: 0x63ce
+    Flash Verification Checksum: OK!
+  agent log:
+    2026-12-09 05:34:37 firmware: f2rereg1: updating to v0.6.99 (daily)
+    2026-12-09 05:34:39 firmware: f2rereg1: asked the keyboard to enter update mode
+    2026-12-09 05:34:39 firmware: f2rereg1: the flasher started (PID 31400)
+    2026-12-09 05:34:39 firmware: f2rereg1: flashing (attempt 1): waiting for the flasher
+    2026-12-09 05:34:48 firmware: f2rereg1: resuming at flashing
+    2026-12-09 05:34:48 firmware: f2rereg1: flashing (attempt 1): waiting for the flasher
+    2026-12-09 05:34:51 firmware: f2rereg1: the flasher's checksum is OK
+    2026-12-09 05:34:51 firmware: f2rereg1: waiting for the keyboard to come back
+    2026-12-09 05:34:54 firmware: f2rereg1: restoring the keymap, the profiles and the lighting
+  status: pid=32115
+attempt-1 backup decision firmware-release.json firmware-release.json.sig image.bin journal.json 
+attempt-1 writer:  "pid":31400,"start_sec":1796816079,"start_usec":224787
+attempt-1 result:  "pid":31400,"start_sec":1796816079,"start_usec":224787,"mode":"flash","exit":0,"stage":"done"
+05:35:05 QMK back: 51589632 0x10cef10ed
+after a restart: keymap.json identical
+after a restart: lighting.json identical
+after a restart: profiles.json identical
+build_token              0xf14ac342
+agent resumed

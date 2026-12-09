@@ -19,24 +19,26 @@ it waits for an app build with F2's code. **The flasher's fork** is
 `ak820pro.10`), with `--location`, `--registry-id`, `--sha256`/`--length`,
 `--reboot-only`, `--evidence`, `--not-after`, and the tests'
 `--test-writer` and `--test-flip-byte`.
-**F2 BUILT 12-08; FIRST FLASHED ON WHITE 12-09, every CLI case passed**
+**F2 BUILT 12-08; PASSED ON WHITE 12-09, from the CLI and the agent**
 ([`history/firmware-f2-white-20261209/`](../history/firmware-f2-white-20261209/README.md)):
 a dev build through its jump (18 s end to end), a forced checksum failure
 flashed again from the verified image, a replaced image and a short one
 refused before the erase, a Cancel in update mode sent back unerased, a
-killed restore resumed by `retry`, each read back identical after a restart.
-One finding (`retry`'s wording after recovery finished the update) fixed.
-**S1 part two passed 12-09 on the installed app**
+killed restore resumed by `retry`; and through the installed agent, its job
+torn down mid-programming by `kickstart -k` and by the app's unregister and
+register (the replacement saw the writer run on, programming went on after
+it, one attempt, the replacement restored), and restarted with QMK back
+before the restore (resumed at `flashed`). Each read back identical after a
+restart. One finding (`retry`'s wording after recovery finished the update)
+fixed. **S1 part two passed 12-09 on the installed app**
 ([`history/firmware-s1-part2-20261209/`](../history/firmware-s1-part2-20261209/README.md)).
-Owed: the agent's own path (its teardowns mid-flash, and the kill before the
-restore), which needs a feed signed with the release key (two are ready in
-JD's `~/Documents/ak820pro-f2-white-20261209/` to sign); a release build
-through `Fn`+`Esc`; F3 through the window. Codex's review stopped after
-seventeen verifies, every finding taken; none since the ninth found a path
-to wrong bytes, a wrong device, a restore on an unverified result, a reflash
-in recovery or an overwritten backup. The app offers an update only with
-`defaults write com.jdlien.ak820pro.app FirmwareUpdatesEnabled -bool YES`
-(off by default) until the agent's path passes too.
+Owed: a release build through `Fn`+`Esc` (JD at the board); QMK late to
+return and a second keyboard in update mode (not arranged); F3 through the
+window, which needs a signed feed on the latest release (v0.6.0's own feed
+on v0.6.0 would serve: v0.6.0's app has no updater). Codex's review stopped
+after seventeen verifies, every finding taken. The app offers an update only
+with `defaults write com.jdlien.ak820pro.app FirmwareUpdatesEnabled -bool
+YES` (off by default) until F3 passes.
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and
