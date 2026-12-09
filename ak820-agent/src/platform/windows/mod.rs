@@ -7,6 +7,7 @@
 
 pub mod caps;
 pub mod clock_lock;
+pub mod fw_hw;
 pub mod cli;
 pub mod daemon;
 pub mod device;
@@ -20,6 +21,7 @@ pub mod process;
 pub mod radio_lock;
 pub mod smtc;
 pub mod task;
+pub mod usb_tree;
 
 /// The daemon's stop event, created by `daemon::main` before the loop.
 pub static STOP: std::sync::OnceLock<instance::StopEvent> = std::sync::OnceLock::new();

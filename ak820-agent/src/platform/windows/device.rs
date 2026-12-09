@@ -46,7 +46,7 @@ use super::path;
 pub use crate::hid::exchange::{Outstanding, Queue, Reply, REQUEST_TIMEOUT};
 use crate::hid::exchange::{Sent, Wire};
 
-use crate::hid::{Error, HidTransport};
+use crate::hid::{Error, HidTransport, OsError};
 
 /// How long a refused-to-land cancellation is given before the device is
 /// declared stuck and its buffer abandoned to the kernel.
@@ -190,6 +190,10 @@ pub struct Device {
     event: HANDLE,
     identity: Identity,
     text: String,
+    /// The board's handle holds a share of the board lock for its life (the
+    /// firmware update's rule): `None` for the dongle's, and where this
+    /// process holds the lock itself.
+    _share: Option<super::radio_lock::BoardShare>,
 }
 
 // Safe because the handles are owned exclusively by this Device and Win32
@@ -263,6 +267,7 @@ impl Interface {
             event,
             identity,
             text: self.text.clone(),
+            _share: None,
         })
     }
 
@@ -332,7 +337,34 @@ fn identify(handle: HANDLE) -> Option<Identity> {
 ///
 /// Refuses rather than chooses when two of these keyboards are attached; see
 /// [`path::duplicate_interfaces`].
+///
+/// The handle holds a share of the board lock for its life, so a firmware
+/// update, a backup or a restore can't begin under it, and it can't begin
+/// under one of them (the Mac's rule, F4).
 pub fn open_board() -> Result<Device, Error> {
+    use super::radio_lock::{share_board, Share};
+    let share = match share_board() {
+        Share::Held(s) => Some(s),
+        Share::Own => None,
+        Share::Excluded => {
+            return Err(Error::Open {
+                path: "the keyboard".into(),
+                source: OsError::new(0, "an update, backup or restore holds the keyboard (the board lock)"),
+            })
+        }
+        // Off the board either way, saying what the device list (which
+        // opens nothing) establishes: nothing listed, absent, so the radio
+        // and the lock lights carry on with the cable out; anything listed,
+        // USB evidence, kept off as busy; a listing that failed, neither.
+        Share::Untried(why) => {
+            let why = format!("the board lock can't be tried, so staying off the keyboard: {why}");
+            return Err(match interfaces(path::VID, path::PID) {
+                Ok(listed) if listed.is_empty() => Error::Absent,
+                Ok(_) | Err(Error::Ambiguous(_)) => Error::Open { path: "the keyboard".into(), source: OsError::new(0, why) },
+                Err(_) => Error::Discovery(why),
+            });
+        }
+    };
     let candidates = interfaces(path::VID, path::PID)?;
     if candidates.is_empty() {
         return Err(Error::Absent);
@@ -344,11 +376,23 @@ pub fn open_board() -> Result<Device, Error> {
     let mut failures = Vec::new();
     for iface in candidates {
         match iface.open() {
-            Ok(dev) => return Ok(dev),
+            Ok(mut dev) => {
+                dev._share = share;
+                return Ok(dev);
+            }
             Err(e) => failures.push(e),
         }
     }
     Err(most_telling(failures))
+}
+
+/// The board's USB location, for a firmware update (the core's `Board`):
+/// the device tree's location path of the USB device behind this handle's
+/// interface, as [`super::usb_tree`] lists the keyboard and its update mode.
+impl crate::firmware::pipeline::Board for Device {
+    fn location(&self) -> Result<String, String> {
+        super::usb_tree::location_of_interface(&self.text, path::VID, path::PID)
+    }
 }
 
 /// Find the 2.4G dongle's radio interface (`MI_03`) and open it.
