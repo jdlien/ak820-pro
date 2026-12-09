@@ -80,6 +80,7 @@ pub fn main() -> ExitCode {
             [profiles] => fw::firmware_import(dir, keymap, lighting, Some(profiles)),
             _ => Err("firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json]".into()),
         },
+        ["usb"] => usb(),
         ["status"] => status(),
         ["--version"] | ["version"] => {
             println!("{}", crate::version_line("ak820"));
@@ -126,6 +127,7 @@ fn usage() {
          \n\
          \x20 ak820 list           interfaces this board owns; opens nothing\n\
          \x20 ak820 list --caps    ... and what each one says once opened\n\
+         \x20 ak820 usb            the keyboard and its update mode by USB location and arrival; opens nothing\n\
          \x20 ak820 info           flash id + writable base\n\
          \x20 ak820 selftest       exercise the cancellation path and recover\n\
          \x20 ak820 watch [secs]   narrate presence; unplug the cable to see it\n\
@@ -157,6 +159,19 @@ fn usage() {
          Provisioning stays in ak820ctl: it is the only thing that erases flash.\n\
          Setting the clock stays in the daemon: one owner, or the learner is wrong."
     );
+}
+
+/// The keyboard (`0C45:8009`) and its update mode (`0C45:7140`) on USB, from
+/// the device tree: each one's location path and arrival time, the flasher
+/// fork's `--location` and `--registry-id` (exact: PowerShell's dates drop the
+/// last digit). Opens nothing.
+fn usb() -> Result<(), String> {
+    for (name, pid) in [("keyboard", path::PID), ("update-mode", 0x7140)] {
+        for (loc, at) in super::usb_tree::usb_devices(path::VID, pid)? {
+            println!("{name}\t{loc}\t{at}");
+        }
+    }
+    Ok(())
 }
 
 /// What discovery found.

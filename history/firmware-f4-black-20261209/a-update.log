@@ -1,0 +1,15 @@
+07:59:30.730   (a debug build's test key: not the release's)
+07:59:30.776 updating build 0x20834edd at USB location PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to v0.6.102 (cli-1796824770-747858600)
+07:59:33.268   asked the keyboard to enter update mode
+07:59:33.765   the flasher started (PID 27512)
+07:59:33.780   flashing (C:\Users\jdlien\AppData\Local\ak820pro\firmware\cli-1796824770-747858600\attempt-1)
+07:59:33.795   flashing (attempt 1): waiting for the flasher
+08:00:08.103   the flasher's checksum is OK
+08:00:08.120   waiting for the keyboard to come back
+08:00:11.404   restoring the keymap, the profiles and the lighting
+08:00:12.925   note: restoring by process PID 15064
+08:00:12.940   note: keymap restored and read back (0 macro bytes)
+08:00:12.955   note: profiles and live settings restored and read back
+08:00:12.969 cli-1796824770-747858600: Done
+08:00:12.984 (the agent syncs the keyboard's clock when it next sees it)
+08:00:12.998 EXIT 0

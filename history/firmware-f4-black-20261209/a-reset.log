@@ -1,0 +1,7 @@
+jump sent: no reply, so the board is resetting into its bootloader
+08:01:18.092 bootloader at PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4), arrival 134412984773748890
+ERROR: the device at the location isn't the one the agent authorized
+Returning the device 0x0c45/0x7140 at PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to user mode; nothing is erased.
+
+
+Opening device...
