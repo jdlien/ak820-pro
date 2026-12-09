@@ -212,11 +212,18 @@ pub enum Jump {
     /// delivered (2): ask again.
     Busy(u8),
     Failed(String),
+    /// Not sent: its permission lapsed before the write.
+    Withheld,
 }
 
-pub fn request_bootloader(wire: &impl Wire) -> Jump {
+/// The jump, asked for only if `may_send` still allows it at the instant
+/// before the write (after the queue's drain): a Cancel or a deadline that
+/// lapsed meanwhile sends nothing (F2's fourth verify, 6).
+pub fn request_bootloader(wire: &impl Wire, may_send: impl FnOnce() -> bool) -> Jump {
     use crate::hid::Error;
-    match exchange::exchange(wire, &Outstanding::new(), Channel::Health, HC_BOOTLOADER, b"BOOT", Duration::from_millis(2500), |_| {}) {
+    let ask = |_| may_send().then(|| b"BOOT".to_vec());
+    match exchange::exchange_withholding(wire, &Outstanding::new(), Channel::Health, HC_BOOTLOADER, Duration::from_millis(2500), None, ask) {
+        Err(Error::Withheld) => Jump::Withheld,
         Ok(reply) if &reply.report[3..7] == b"BUSY" => Jump::Busy(reply.report[7]),
         Ok(reply) => Jump::Failed(format!("an answer that isn't the jump's: {:02x?}", &reply.report[..8])),
         Err(Error::Unhandled { .. }) => Jump::Unhandled,
@@ -1535,5 +1542,52 @@ mod tests {
         let j = txn::read_journal(&rig.txn("b1")).unwrap();
         assert!(j.left_in_update_mode, "its own update mode, sent back");
         assert!(txn::ended_untouched(&rig.txn("b1")).is_ok());
+    }
+
+    #[test]
+    fn a_contradictory_exit_one_coordinator_saw_binds_the_next() {
+        use crate::firmware::evidence;
+        use crate::firmware::finish::Reaped;
+        // The live agent reaped a signal it couldn't record beside the
+        // evidence; it holds, and the journal keeps what it saw.
+        let rig = Rig::new("f2-exit-binds");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
+        let a1 = t.dir.join("attempt-1");
+        std::fs::remove_file(a1.join(evidence::EXIT)).unwrap();
+        hw.reaped.borrow_mut().insert(a1.clone(), Reaped::Exited("signal".into()));
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { .. }), "{phase:?}");
+        assert_eq!(txn::read_journal(&t.dir).unwrap().exits.get(&1).map(String::as_str), Some("signal"));
+        // Another coordinator (a restart, or the CLI) has no memory of it:
+        // the owner's retry still holds on the journal's record.
+        hw.reaped.borrow_mut().clear();
+        let mut t = Txn { dir: t.dir.clone(), journal: txn::read_journal(&t.dir).unwrap() };
+        t.retry_by_owner().unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { why } if why.contains("process exited signal")), "{phase:?}");
+    }
+
+    #[test]
+    fn a_reply_to_another_command_is_never_the_boards_failure() {
+        use crate::firmware::evidence;
+        let rig = Rig::new("f2-unrelated");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![Some((1, "erase", true, false, "none")), OK]);
+        let r = t.dir.join("attempt-1").join(evidence::RESULT);
+        std::fs::write(&r, std::fs::read_to_string(&r).unwrap().replace("\"cause\": \"board\"", "\"cause\": \"unrelated\"")).unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Held { .. }), "{phase:?}");
+        assert_eq!(hw.flashes.get(), 1);
+    }
+
+    #[test]
+    fn recovery_names_the_updates_a_stop_interrupted() {
+        // Handed off and never finished: the agent stopped mid-flash.
+        let rig = Rig::new("f2-interrupted");
+        let (_hw, _t, _) = handed_off(&rig, "u1", vec![OK]);
+        // And an earlier one, finished.
+        let lock = txn::try_lock_board(&rig.root.join("own.lock")).unwrap().unwrap();
+        let rec = txn::recover(&rig.root.join("txn"), &lock).unwrap();
+        assert_eq!(rec.interrupted, vec!["u1".to_string()]);
+        assert_eq!(rec.open.len(), 1);
     }
 }

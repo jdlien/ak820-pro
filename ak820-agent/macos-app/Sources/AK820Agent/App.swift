@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -8,12 +9,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Never quit under a firmware update: Sparkle installs a pending update
     /// at termination, and that restarts the agent running the flash. The
-    /// app waits for the update to end, then quits.
+    /// app waits for the update to end, then quits. Another account's update
+    /// holds the quit only when Sparkle would replace the shared bundle.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.busy() }
-        guard busy else { return .terminateNow }
+        let hold: () -> Bool = {
+            MainActor.assumeIsolated { FirmwareUpdater.busy() || (Updates.shared.pendingInstall && FirmwareUpdater.bundleBusy()) }
+        }
+        guard hold() else { return .terminateNow }
         Task { @MainActor in
-            while FirmwareUpdater.busy() {
+            while hold() {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -23,6 +27,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
+        // The F2 gate's teardown (plans/FIRMWARE-UPDATE-PLAN.md): the agent's
+        // job unregistered and registered again by SMAppService, as the
+        // switch does, deliberately past the hands-off rule the switch keeps.
+        // A test route, run from Terminal; it prints the outcome and quits.
+        if args.contains("--test-reregister") {
+            let agent = SMAppService.agent(plistName: "\(Model.label).plist")
+            var out = "before: \(agent.status.rawValue)"
+            do { try agent.unregister(); out += "; unregistered" } catch { out += "; unregister failed: \(error)" }
+            do { try agent.register(); out += "; registered" } catch { out += "; register failed: \(error)" }
+            out += "; after: \(agent.status.rawValue)"
+            FileHandle.standardError.write((out + "\n").data(using: .utf8)!)
+            exit(0)
+        }
         if Updates.shared.background {
             // The agent's weekly nudge: no window, a background check, and
             // Sparkle's own window only if there's an update.

@@ -236,6 +236,9 @@ pub enum Error {
     /// has an operation the kernel still owns. Its buffer, event and handle are
     /// leaked deliberately and it can never be used again.
     Stuck,
+    /// The caller withdrew the request immediately before its write
+    /// ([`exchange::exchange_withholding`]): nothing was sent.
+    Withheld,
 }
 
 impl std::fmt::Display for Error {
@@ -283,6 +286,7 @@ impl std::fmt::Display for Error {
                 f,
                 "command {command:#04X} on channel {channel:#04X} was sent earlier and never                  answered; its reply would be indistinguishable from this one's, so the handle                  must be resynchronised first"
             ),
+            Error::Withheld => write!(f, "withdrawn before it was sent; nothing was sent"),
             Error::Stuck => write!(
                 f,
                 "a cancelled HID operation never completed; this handle is abandoned"

@@ -99,3 +99,24 @@ the five seconds; the S1 switch inside the reserved `writer-tests/`. The note's
 hardening taken too: an untouched attempt must have ended at a pre-erase
 stage.
 
+**Fourth (NOT READY at `97b3bc5`):** nine must-fixes and four should-fixes,
+all taken (the fork's `c42d935`, `ak820pro.5`):
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | The continuity window on `Instant`, which stops while the Mac sleeps, and restarted after the jump; a replacement keyboard at the port refreshed it | The window and the power reading's age on `CLOCK_MONOTONIC` (it counts sleep); it runs from the last time the board itself answered or its own registry entry was seen at its location |
+| 2 | A reply to another command counted as the board's failure | The fork calls it `unrelated`: held, never flashed again |
+| 3 | A contradictory exit one coordinator saw was lost to the next | Every exit this process reaps is written to the journal (`exits`) before it's judged, and an exit there binds every later coordinator |
+| 4 | An unreadable or empty Try Again retried unconditionally; the worker's end could remove a newer one | Unreadable or unbound: refused, choose again; removed once, before anything reopens, and nowhere else |
+| 5 | A held CLI update, or an unreadable shared directory, still got "unplug" | Every update of the account's (held, failed in its restore, unreadable beside an attempt), and an unreadable marker directory, counts as claimed |
+| 6 | A Cancel that won the claim on an early return; a Cancel or the BUSY minute's end during the jump's drain | The request's own record settled on every way out (`run_request`, then `settle_own`); the jump's permission checked at the write itself (`exchange_withholding`, `Error::Withheld`) |
+| 7 | A request waiting while an agent crash interrupted an update ran after the restart | Recovery names what it found interrupted, and every request waiting then is answered busy |
+| 8 | Another account's update didn't hold what replaces the shared bundle | `bundleBusy` (this account's update or another's) holds Sparkle's install, the move, and a quit while Sparkle has an install pending |
+| 9 | S1's reconciler took an unknown launcher for a dead one, and inferred survival; the white gate's re-registration was conditional | Survival only by observation (the launcher dead, the same writer by PID and start time alive, seen by the next agent), then matched to the result; `mkdir -p` in the procedure; the gate's teardown is `--test-reregister` (SMAppService's unregister and register, by a deliberate test route), accepted only with the new agent's PID and its restore |
+
+Should-fixes: the sheet follows a Try Again until the journal moves (or a
+minute, or a refusal); the CLI's retry advice only where a retry would take
+it; the flasher's backend checked (`--version` names it; the agent and the
+app's build require `(libusb)`); a restore that fails at the lighting
+keeps what landed before it in its answer.
+

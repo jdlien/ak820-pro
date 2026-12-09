@@ -1114,8 +1114,19 @@ fn recover_cli(
     super::fw_agent::settle_all(root, flasher, &say);
     let mut standing = txn::blockers(root)?;
     for (id, why) in &standing {
-        let phase = txn::read_journal(&root.join(id)).map(|j| txn::phase_name(&j.phase).to_string()).unwrap_or_else(|_| "unreadable".into());
-        println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on");
+        // Retry advice only where the owner's retry would take it.
+        match txn::read_journal(&root.join(id)) {
+            Ok(j) => {
+                let t = txn::Txn { dir: root.join(id), journal: j };
+                let phase = txn::phase_name(&t.journal.phase);
+                if t.retry_phase().is_ok() {
+                    println!("standing: {id} at {phase} ({why}); `ak820 firmware retry {id}` once it can go on");
+                } else {
+                    println!("standing: {id} at {phase} ({why})");
+                }
+            }
+            Err(e) => println!("standing: {id}, its journal unreadable ({e}): {why}"),
+        }
     }
     for (id, at, why) in &ended_badly {
         if at == "restoring" {

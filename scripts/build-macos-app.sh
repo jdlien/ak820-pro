@@ -41,7 +41,7 @@ SFVER="$("$SFBUILD/sonixflasher" --version 2>&1 || true)"
 # Exactly the version the agent requires (fw_hw.rs's FLASHER_VERSION), or it
 # would refuse every update.
 WANT="$(sed -n 's/^pub const FLASHER_VERSION: &str = "\(.*\)";$/\1/p' "$AGENT/src/platform/macos/fw_hw.rs")"
-[[ -n $WANT && $SFVER == *" $WANT"* ]] || { echo "the built flasher is \"$SFVER\", the agent requires $WANT" >&2; exit 1; }
+[[ -n $WANT && $SFVER == *" $WANT (libusb)"* ]] || { echo "the built flasher is \"$SFVER\", the agent requires $WANT (libusb)" >&2; exit 1; }
 LIBUSB_VERSION="$(pkg-config --modversion libusb-1.0)"
 
 echo "==> the app (swift)"

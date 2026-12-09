@@ -343,6 +343,23 @@ pub fn exchange_matched(
     echo: Option<&[u8]>,
     prepare: impl FnOnce(Instant) -> Vec<u8>,
 ) -> Result<Reply, Error> {
+    exchange_withholding(wire, outstanding, channel, command, budget, echo, |at| Some(prepare(at)))
+}
+
+/// As [`exchange_matched`], and `prepare` may **withhold** the request at the
+/// last moment, after the drain and immediately before the write, by
+/// returning `None`: nothing is sent and the answer is [`Error::Withheld`].
+/// For a request whose permission can lapse while the drain runs (the
+/// firmware update's jump: a Cancel, a deadline).
+pub fn exchange_withholding(
+    wire: &impl Wire,
+    outstanding: &Outstanding,
+    channel: Channel,
+    command: u8,
+    budget: Duration,
+    echo: Option<&[u8]>,
+    prepare: impl FnOnce(Instant) -> Option<Vec<u8>>,
+) -> Result<Reply, Error> {
     // ⚠️ Before anything else: has this exact question already been asked and
     // left unanswered? If so its reply is still coming, and it would satisfy
     // this request's matcher perfectly. See `Outstanding`.
@@ -381,7 +398,9 @@ pub fn exchange_matched(
     // to the oracle by half the write, straight into the lead learner. A
     // deliberate improvement to the measurement is a separate change from
     // reproducing it.
-    let body = prepare(Instant::now());
+    let Some(body) = prepare(Instant::now()) else {
+        return Err(Error::Withheld);
+    };
     // ⚠️ Re-check the deadline: `prepare` ran user code. The allowance for
     // the write is what is left *now*, not what was left before it.
     let left = deadline.saturating_duration_since(Instant::now());

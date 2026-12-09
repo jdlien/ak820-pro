@@ -71,6 +71,11 @@ final class FirmwareUpdater: ObservableObject {
 
     private var lastCheck: Date?
     private var timer: Timer?
+    /// A Try Again sent: the journal as it stood, and when. Followed until
+    /// the journal moves, the agent refuses it, or a minute passes, since
+    /// the agent takes the request before it reopens the journal (F2's
+    /// fourth verify, should-fix 1).
+    private var retrySent: (phase: String, notes: Int, at: Date)?
 
     /// The latest release's feed, at most every 6 hours (or now when asked).
     func checkFeed(force: Bool = false) {
@@ -226,6 +231,10 @@ final class FirmwareUpdater: ObservableObject {
             if requestGone { try? FileManager.default.removeItem(at: refusedURL) }
         }
         let active = status["firmware_id"] == id && status["firmware_active"] == "true"
+        if let r = retrySent, phase != "refused", phase == r.phase, notes.count == r.notes, Date().timeIntervalSince(r.at) < 60 {
+            return
+        }
+        retrySent = nil
         let ended = ["done", "failed", "held", "cancelled", "refused"].contains(phase)
         // The request (or the owner's retry) stays until the agent answers it.
         let retrying = FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).retry").path)
@@ -329,28 +338,49 @@ final class FirmwareUpdater: ObservableObject {
     }
 
     /// Another account's update, by the machine-wide marker its agent keeps
-    /// beside the board lock from its claim to its end (radio_lock.rs).
+    /// beside the board lock from its claim to its end (radio_lock.rs). A
+    /// directory that can't be listed (other than absent) counts as one: it
+    /// can't be told (F2's fourth verify, 5).
     static func otherAccountUpdating() -> Bool {
         let shared = URL(fileURLWithPath: "/Users/Shared/ak820pro")
         let mine = "firmware-\(getuid()).active"
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: shared.path)) ?? []
-        return names.contains { $0.hasPrefix("firmware-") && $0.hasSuffix(".active") && $0 != mine }
+        do {
+            let names = try FileManager.default.contentsOfDirectory(atPath: shared.path)
+            return names.contains { $0.hasPrefix("firmware-") && $0.hasSuffix(".active") && $0 != mine }
+        } catch let e as NSError where e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError {
+            return false
+        } catch {
+            return true
+        }
+    }
+
+    /// The bundle is in use by an update: this account's (`busy`), or
+    /// another's. What replaces the bundle (Sparkle, the move) waits.
+    static func bundleBusy() -> Bool {
+        busy() || otherAccountUpdating()
     }
 
     /// A keyboard some update still claims: in flight, held (it may be
     /// erased), failed in its restore, an unreadable journal beside an
-    /// attempt, or another account's. The unclaimed board's cold exit is
-    /// never said for one of these (F2's third verify, 4).
+    /// attempt, or another account's; any update of this account's, the
+    /// app's or the CLI's. The unclaimed board's cold exit is never said for
+    /// one of these (F2's verifies, 4 and 5).
     static func claimed() -> Bool {
-        if inFlightOnDisk() || recoverable() != nil || otherAccountUpdating() { return true }
+        if inFlightOnDisk() || otherAccountUpdating() { return true }
         let fm = FileManager.default
         for id in (try? fm.contentsOfDirectory(atPath: stateDir.path)) ?? [] where !["requests", "staged", "writer-tests"].contains(id) {
             let dir = stateDir.appendingPathComponent(id)
-            let entries = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-            guard entries.contains(where: { $0.hasPrefix("attempt-") }) else { continue }
             if let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
-               (try? JSONDecoder().decode(FirmwareJournal.self, from: data)) != nil { continue }
-            return true
+               let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
+                switch j.phase {
+                case .held: return true
+                case .failed(let at, _) where at == "restoring": return true
+                default: continue
+                }
+            }
+            // Unreadable, beside an attempt: it can't be told.
+            let entries = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            if entries.contains(where: { $0.hasPrefix("attempt-") }) { return true }
         }
         return false
     }
@@ -428,7 +458,7 @@ final class FirmwareUpdater: ObservableObject {
         guard let record = try? JSONSerialization.data(withJSONObject: seen),
               (try? record.write(to: tmp)) != nil,
               (try? FileManager.default.moveItem(at: tmp, to: inbox.appendingPathComponent("\(id).retry"))) != nil else { return }
-        phase = "retrying"
+        retrySent = (phase, notes.count, Date())
         progress = "Trying again…"
         step = .waiting(id: id)
         follow(id)

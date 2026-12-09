@@ -249,9 +249,9 @@ fn writer_tests(log: &Log) {
         if dir.join("reconciled").exists() {
             continue;
         }
-        let (Ok(Some(w)), Ok(Some(r))) = (evidence::writer(&dir), evidence::result(&dir)) else { continue };
-        let same = w.pid == r.pid && (w.start_sec, w.start_usec) == (r.start_sec, r.start_usec) && w.mode == "test" && r.mode == "test";
-        // The launcher, and whether it's this agent or still alive.
+        use crate::firmware::finish::Liveness;
+        let Ok(Some(w)) = evidence::writer(&dir) else { continue };
+        // The launcher, and whether it's this agent.
         let launch: Vec<i64> = txn::read_regular(&dir.join("launcher"))
             .unwrap_or_default()
             .split_whitespace()
@@ -260,13 +260,36 @@ fn writer_tests(log: &Log) {
         let [lpid, ls, lu] = launch[..] else { continue };
         let me = std::process::id() as i64;
         let ours = lpid == me && fw_hw::start_time(me as i32) == Some((ls, lu));
-        let launcher_alive = fw_hw::liveness(lpid as i32, (ls, lu)) == crate::firmware::finish::Liveness::Alive;
+        let launcher = fw_hw::liveness(lpid as i32, (ls, lu));
+        let r = match evidence::result(&dir) {
+            Ok(Some(r)) => r,
+            _ => {
+                // Still running: survival is observed, not inferred. Another
+                // agent sees the launcher gone (dead, not unknown) and the
+                // same writer (its PID and start time) alive, once.
+                let writer = fw_hw::liveness(w.pid, (w.start_sec, w.start_usec));
+                if !ours && launcher == Liveness::Dead && writer == Liveness::Alive && !dir.join("survived").exists() {
+                    let line = format!(
+                        "writer test {id}: its launcher (agent PID {lpid}) is gone and the writer (PID {}, started {}.{:06}) runs on, seen by agent PID {me}",
+                        w.pid, w.start_sec, w.start_usec
+                    );
+                    log.line(&format!("firmware: {line}"));
+                    let _ = std::fs::write(dir.join("survived"), format!("{line}\n"));
+                }
+                continue;
+            }
+        };
+        let same = w.pid == r.pid && (w.start_sec, w.start_usec) == (r.start_sec, r.start_usec) && w.mode == "test" && r.mode == "test";
+        let survived = dir.join("survived").exists();
         let reaped = match txn::read_regular(&dir.join(evidence::EXIT)) {
             Ok(code) => format!("reaped by its launcher (exit {})", code.trim()),
             // The launcher's reaper writes in a moment: wait for it.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && (ours || launcher_alive) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && (ours || launcher == Liveness::Alive) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && survived => {
+                format!("no exit record; it was seen running after its launcher (agent PID {lpid}) was gone: it outlived it")
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                format!("no exit record, and its launcher (agent PID {lpid}) is gone: the writer outlived it")
+                "no exit record, and it was never seen running after its launcher was gone: survival not shown".into()
             }
             Err(e) => format!("its exit record is unreadable ({e}): survival not shown"),
         };
@@ -414,9 +437,6 @@ fn work(job: Job, shared: Arc<Mutex<Shared>>) {
     if id.is_empty() {
         return;
     }
-    if let Job::Retry(_) = job {
-        let _ = std::fs::remove_file(inbox().join(format!("{id}.retry")));
-    }
     let journal = txn::read_journal(&root().join(&id));
     let progress = match &result {
         Ok(l) => l.clone(),
@@ -471,6 +491,7 @@ fn run(
     let root = root();
     let say_rec = |m: &str| note(m.to_string());
     let recovery = txn::recover(&root, &lock)?;
+    let interrupted: Vec<String> = recovery.interrupted.iter().filter(|x| x.as_str() != id).cloned().collect();
     for (dir, why) in &recovery.blocked {
         note(format!("held: {} ({why})", dir.display()));
     }
@@ -497,16 +518,18 @@ fn run(
         // only for the journal the owner saw (its phase and its notes'
         // count), never for a later end (F2's third verify, 9).
         let file = inbox().join(format!("{rid}.retry"));
-        let seen = txn::read_regular(&file).unwrap_or_default();
+        let seen = txn::read_regular(&file);
         std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         txn::sync_dir(&inbox())?;
-        if !seen.trim().is_empty() {
-            let j = txn::read_journal(&root.join(rid))?;
-            let now = serde_json::json!({ "phase": txn::phase_name(&j.phase), "notes": j.notes.len() });
-            let want: serde_json::Value = serde_json::from_str(seen.trim()).map_err(|e| format!("the retry's record: {e}"))?;
-            if want != now {
-                return Err("the update changed since Try Again was pressed: look again, then choose".into());
-            }
+        // Unreadable, or bound to no journal: not the owner's choice of this
+        // one (F2's fourth verify, 4).
+        let seen = seen.map_err(|e| format!("the Try Again couldn't be read ({e}): choose again"))?;
+        let want: serde_json::Value =
+            serde_json::from_str(seen.trim()).map_err(|_| "the Try Again names no state of the update: choose again".to_string())?;
+        let j = txn::read_journal(&root.join(rid))?;
+        let now = serde_json::json!({ "phase": txn::phase_name(&j.phase), "notes": j.notes.len() });
+        if want != now {
+            return Err("the update changed since Try Again was pressed: look again, then choose".into());
         }
         // The owner's Try Again: checked as recovery judges it, then finished
         // from the evidence, never reflashed.
@@ -525,7 +548,41 @@ fn run(
         return p.map(|p| format!("{rid}: {}", txn::phase_name(&p)));
     }
     let Some(path) = request else { return Ok("recovery done".into()) };
+    // A request waiting while an update was interrupted (the agent stopped)
+    // arrived while that one ran: busy, it and every other waiting, as the
+    // running agent would have answered them.
+    if !interrupted.is_empty() {
+        let why = format!("busy: another keyboard update ({}) was running when the agent stopped", interrupted.join(", "));
+        for (other, _) in inbox_files(&inbox(), ".json") {
+            if other != id && !root.join(&other).exists() && !inbox().join(format!("{other}.refused")).exists() {
+                refuse_request(&inbox(), &other, &why);
+            }
+        }
+        return Err(why);
+    }
+    let dir = root.join(id);
+    let result = run_request(path, id, &root, &lock, &flasher, note, set_status);
+    // Whatever the path out: its own record settled, and a Cancel that won
+    // its claim answered (F2's fourth verify, 6).
+    if let Some(cancelled) = settle_own(&root, &dir, &lock, &flasher, &|m: &str| note(format!("{id}: {m}"))) {
+        return Err(cancelled);
+    }
+    result
+}
 
+/// A request from the inbox, under the lock: answered from its record, or
+/// refused, or run.
+fn run_request(
+    path: &Path,
+    id: &str,
+    root: &Path,
+    lock: &txn::BoardLock,
+    flasher: &Path,
+    note: &dyn Fn(String),
+    set_status: &dyn Fn(&str, &str, &str),
+) -> Result<String, String> {
+    let root = root.to_path_buf();
+    let flasher = flasher.to_path_buf();
     let text = txn::read_regular(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let app: AppRequest = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if app.request.id != id {
@@ -578,7 +635,7 @@ fn run(
     let dir = root.join(id);
     radio_lock::mark_update(&dir)?;
     say(&format!("updating to {} ({})", app.request.tag, app.request.flavor));
-    let outcome = pipeline::run_locked(&dev, &hw, app.request, &inp, &lock);
+    let outcome = pipeline::run_locked(&dev, &hw, app.request, &inp, lock);
     let result = match outcome {
         Ok(pipeline::Outcome::HandedOff { authorized, .. }) => {
             let mut t = txn::Txn { journal: txn::read_journal(&dir)?, dir: dir.clone() };
@@ -589,9 +646,6 @@ fn run(
         Ok(other) => Ok(format!("{id}: not flashed: {other:?}")),
         Err(e) => Err(e),
     };
-    if let Some(cancelled) = settle_own(&root, &dir, &lock, &flasher, &say) {
-        return Err(cancelled);
-    }
     result
 }
 

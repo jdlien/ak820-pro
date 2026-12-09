@@ -24,7 +24,7 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.4";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.5";
 
 pub const SONIX_VID: i64 = 0x0C45;
 /// How long update mode may take to appear after the keyboard leaves USB.
@@ -34,12 +34,23 @@ const KEYBOARD_VID: i64 = crate::hid::VID as i64;
 const KEYBOARD_PID: i64 = crate::hid::PID as i64;
 
 extern "C" {
+    fn clock_gettime_nsec_np(clock_id: u32) -> u64;
     fn setsid() -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
 }
 
 const PROC_PIDTBSDINFO: i32 = 3;
+/// `<time.h>`'s `_CLOCK_MONOTONIC` on Darwin: it keeps counting while the Mac
+/// sleeps (Rust's `Instant` here is `CLOCK_UPTIME_RAW`, which stops).
+const CLOCK_MONOTONIC: u32 = 6;
+
+/// Now, on a clock that counts through sleep: the continuity window and the
+/// power reading's age can't be stretched by a sleeping Mac (F2's fourth
+/// verify, 1).
+pub fn awake_or_asleep() -> Duration {
+    Duration::from_nanos(unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC) })
+}
 
 /// `<sys/proc_info.h>`'s `struct proc_bsdinfo`.
 #[repr(C)]
@@ -123,14 +134,15 @@ pub fn usb_now() -> Result<(Vec<String>, Vec<String>), String> {
 /// One look at the registry: the keyboards' locations, and every update
 /// mode with its registry ID.
 pub struct UsbSnapshot {
-    pub keyboards: Vec<String>,
+    /// Each keyboard's location and registry entry ID.
+    pub keyboards: Vec<(String, u64)>,
     pub bootloaders: Vec<(String, u64)>,
 }
 
 impl UsbSnapshot {
     pub fn now() -> Result<UsbSnapshot, String> {
         Ok(UsbSnapshot {
-            keyboards: usb_locations(KEYBOARD_VID, KEYBOARD_PID)?.into_iter().map(|l| l.to_string()).collect(),
+            keyboards: usb_devices(KEYBOARD_VID, KEYBOARD_PID)?.into_iter().map(|(l, id)| (l.to_string(), id)).collect(),
             bootloaders: usb_devices(SONIX_VID, BOOTLOADER_PID)?.into_iter().map(|(l, id)| (l.to_string(), id)).collect(),
         })
     }
@@ -211,11 +223,21 @@ impl Hardware for MacHw<'_> {
 
     fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String> {
         let Some(board) = self.board else { return Err("no keyboard handle to ask for update mode".into()) };
+        // The source keyboard by its registry entry: only it, seen at its
+        // location, keeps the continuity window open (F2's fourth verify, 1).
+        let source = match UsbSnapshot::now()?.keyboards.as_slice() {
+            [(l, id)] if l == location => *id,
+            other => return Err(format!("the keyboard isn't alone at its location: {other:?}")),
+        };
         let busy_until = (Instant::now() + Duration::from_secs(60)).min(deadline);
         let mut prompted = false;
         let mut asked = false;
         let mut sent = false;
+        // The power reading and its time, on the clock that counts sleep.
         let (mut power, mut read_at);
+        // The last time the board itself answered, or its registry entry was
+        // seen at its location: the continuity window runs from there.
+        let mut keyboard_seen;
         // A jump needs room after it to be seen: one sent at the deadline
         // would leave an intact keyboard in update mode, timed out.
         let room = Duration::from_secs(30);
@@ -232,35 +254,37 @@ impl Hardware for MacHw<'_> {
             if let Some(why) = stop_now() {
                 return Err(why);
             }
+            // The power, read and admitted immediately before every jump:
+            // nothing leaves QMK on a reserve or an unknown supply.
+            power = self.power();
+            read_at = awake_or_asleep();
+            keyboard_seen = read_at;
             if asked && Instant::now() >= busy_until {
                 // Busy to the end of its minute: the owner's turn, no more jumps.
                 self.manual_prompt();
                 prompted = true;
-                power = self.power();
-                read_at = Instant::now();
                 break;
             }
-            // The power, read and admitted immediately before every jump:
-            // nothing leaves QMK on a reserve or an unknown supply.
-            power = self.power();
-            read_at = Instant::now();
             power.admitted()?;
-            // Checked again after the exchange: a Cancel, the deadline, or the
-            // BUSY minute's end that came while the power was read sends
-            // nothing (F2's verifies, 8).
-            if let Some(why) = stop_now() {
-                return Err(why);
-            }
-            if asked && Instant::now() >= busy_until {
-                self.manual_prompt();
-                prompted = true;
-                break;
-            }
+            let retry = asked;
             asked = true;
-            match pipeline::request_bootloader(board) {
+            // Permission checked again at the write itself, after the queue's
+            // drain: a Cancel, the deadline, or the BUSY minute's end that
+            // came meanwhile sends nothing (F2's verifies, 8 and 6).
+            let may_send = || stop_now().is_none() && !(retry && Instant::now() >= busy_until);
+            match pipeline::request_bootloader(board, may_send) {
                 Jump::Jumped => {
                     sent = true;
+                    keyboard_seen = awake_or_asleep();
                     (self.say)("asked the keyboard to enter update mode");
+                    break;
+                }
+                Jump::Withheld => {
+                    if let Some(why) = stop_now() {
+                        return Err(why);
+                    }
+                    self.manual_prompt();
+                    prompted = true;
                     break;
                 }
                 Jump::Busy(why) if Instant::now() < busy_until => {
@@ -276,22 +300,25 @@ impl Hardware for MacHw<'_> {
             }
         }
         let jumped_at = Instant::now();
-        // When the keyboard was last listed at its location (it was just
-        // talked to): update mode must follow its leaving within LEFT_GAP, or
-        // the device that appears isn't known to be this keyboard (F2's
-        // verifies, 1).
-        let mut keyboard_seen = Instant::now();
         while Instant::now() < deadline {
-            // One snapshot: the count and the ID from the same look.
+            // One snapshot: the count and the IDs from the same look.
             let snap = UsbSnapshot::now()?;
             let keyboards = &snap.keyboards;
-            // Checked on the poll that finds update mode too: a wait that
-            // stalled (a sleeping Mac) past the gap can't accept what it
-            // finds on waking.
-            if !snap.bootloaders.is_empty() && !keyboards.iter().any(|k| k == location) && keyboard_seen.elapsed() > LEFT_GAP {
+            let source_here = keyboards.iter().any(|(l, id)| l == location && *id == source);
+            if source_here {
+                keyboard_seen = awake_or_asleep();
+            }
+            let gap = awake_or_asleep().saturating_sub(keyboard_seen);
+            // Checked on the poll that finds update mode too, on the clock
+            // that counts sleep: a wait that stalled or slept past the gap
+            // can't accept what it finds (F2's verifies, 1).
+            if !source_here && gap > LEFT_GAP {
                 return Err(format!(
-                    "update mode appeared more than {} s after the keyboard was last seen: it isn't known to be this keyboard; nothing was written; leave update mode by hand: the slider to the cable, unplug for 10 s",
-                    LEFT_GAP.as_secs()
+                    "{} more than {} s after the keyboard was last seen: {}nothing was written{}",
+                    if snap.bootloaders.is_empty() { "update mode didn't appear" } else { "update mode appeared" },
+                    LEFT_GAP.as_secs(),
+                    if snap.bootloaders.is_empty() { "" } else { "it isn't known to be this keyboard; " },
+                    if snap.bootloaders.is_empty() { "; start the update again" } else { "; leave update mode by hand: the slider to the cable, unplug for 10 s" },
                 ));
             }
             if !snap.bootloaders.is_empty() {
@@ -302,17 +329,9 @@ impl Hardware for MacHw<'_> {
                     keyboards: keyboards.len(),
                     bootloaders: snap.bootloaders.len(),
                     power,
-                    power_age: read_at.elapsed(),
+                    power_age: awake_or_asleep().saturating_sub(read_at),
                     id: snap.alone_at(location),
                 });
-            }
-            if keyboards.iter().any(|k| k == location) {
-                keyboard_seen = Instant::now();
-            } else if keyboard_seen.elapsed() > LEFT_GAP {
-                return Err(format!(
-                    "the keyboard left USB and update mode didn't follow within {} s: nothing was written; start the update again",
-                    LEFT_GAP.as_secs()
-                ));
             }
             // A Cancel after a jump was sent waits for update mode a little
             // (it's on its way), so its device is recorded and the keyboard
@@ -327,9 +346,9 @@ impl Hardware for MacHw<'_> {
             }
             // While it waits in QMK, the power once more each minute: the
             // newest reading stands, an unreadable one too (F2's review, 6).
-            if keyboards.iter().any(|k| k == location) && read_at.elapsed() >= POWER_FRESH - Duration::from_secs(10) {
+            if source_here && awake_or_asleep().saturating_sub(read_at) >= POWER_FRESH - Duration::from_secs(10) {
                 power = pipeline::read_power(board);
-                read_at = Instant::now();
+                read_at = awake_or_asleep();
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -479,10 +498,12 @@ pub fn flasher_runs(flasher: &Path) -> Result<(), String> {
         .output()
         .map_err(|e| format!("the flasher {}: {e}", flasher.display()))?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if text.split_whitespace().any(|w| w == FLASHER_VERSION) {
+    // Its libusb build: only it opens by --location, so the hidapi build
+    // would refuse after the keyboard had already left for update mode.
+    if text.split_whitespace().any(|w| w == FLASHER_VERSION) && text.contains("(libusb)") {
         Ok(())
     } else {
-        Err(format!("the flasher {} isn't our fork's {FLASHER_VERSION} (it says {:?})", flasher.display(), text.trim()))
+        Err(format!("the flasher {} isn't our fork's {FLASHER_VERSION} libusb build (it says {:?})", flasher.display(), text.trim()))
     }
 }
 

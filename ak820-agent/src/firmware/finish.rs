@@ -254,12 +254,13 @@ fn wait_writer(
     location: &str,
     device: Option<u64>,
     hw: &impl Finish,
+    reaped: &mut dyn FnMut() -> Result<Reaped, String>,
     timing: &Timing,
 ) -> Result<Ended, String> {
     let started = Instant::now();
     let mut dead_at: Option<Instant> = None;
     loop {
-        if let Some(e) = judge(attempt, sha256, length, location, device, &hw.reaped(attempt)) {
+        if let Some(e) = judge(attempt, sha256, length, location, device, &reaped()?) {
             return Ok(e);
         }
         let w = match evidence::writer(attempt) {
@@ -274,7 +275,7 @@ fn wait_writer(
                     // land a moment after it's gone.
                     let since = *dead_at.get_or_insert_with(Instant::now);
                     if since.elapsed() >= timing.reaper_grace {
-                        if let Some(e) = judge(attempt, sha256, length, location, device, &hw.reaped(attempt)) {
+                        if let Some(e) = judge(attempt, sha256, length, location, device, &reaped()?) {
                             return Ok(e);
                         }
                         let what = if evidence::result(attempt).ok().flatten().is_some() { "its exit unrecorded" } else { "without its result" };
@@ -316,6 +317,24 @@ fn returned<H: Finish>(t: &Txn, hw: &H, timing: &Timing) -> Result<H::Opened, St
         return Err(format!("the keyboard came back as build 0x{token:08x}, not the update's {want}"));
     }
     Ok(board)
+}
+
+/// Attempt `k`'s exit as this process reaped it, else as an earlier
+/// coordinator recorded it in the journal: one this process has is written
+/// to the journal first, so it binds every later coordinator.
+fn known_exit(t: &mut Txn, hw: &impl Finish, k: u32) -> Result<Reaped, String> {
+    let r = hw.reaped(&t.dir.join(format!("attempt-{k}")));
+    match &r {
+        Reaped::Exited(code) => {
+            if t.journal.exits.get(&k) != Some(code) {
+                t.journal.exits.insert(k, code.clone());
+                super::txn::write_journal(&t.dir, &t.journal)?;
+            }
+            Ok(r)
+        }
+        Reaped::Running => Ok(r),
+        Reaped::NotOurs => Ok(t.journal.exits.get(&k).map_or(Reaped::NotOurs, |c| Reaped::Exited(c.clone()))),
+    }
 }
 
 /// The target build's layer count, from the kept signed feed (0, which no
@@ -399,7 +418,8 @@ pub fn finish(
     // failed in the one retryable way.
     for k in 1..n {
         let a = t.dir.join(format!("attempt-{k}"));
-        match judge(&a, &sha256, length, &location, Some(device), &hw.reaped(&a)) {
+        let seen = known_exit(t, hw, k)?;
+        match judge(&a, &sha256, length, &location, Some(device), &seen) {
             Some(Ended::Retryable(_)) => {}
             other => return hold(t, format!("attempt {k} before the last isn't a retryable failure: {other:?}")),
         }
@@ -419,13 +439,15 @@ pub fn finish(
                 // but only a retryable failure before it could have made it.
                 let next = t.dir.join(format!("attempt-{}", n + 1));
                 if next.is_dir() {
-                    match judge(&attempt, &sha256, length, &location, Some(device), &hw.reaped(&attempt)) {
+                    let seen = known_exit(t, hw, n)?;
+                    match judge(&attempt, &sha256, length, &location, Some(device), &seen) {
                         Some(Ended::Retryable(_)) => std::fs::remove_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?,
                         other => return hold(t, format!("attempt-{} beside attempt {n}'s {other:?}", n + 1)),
                     }
                 }
                 say(&format!("flashing (attempt {n}): waiting for the flasher"));
-                match wait_writer(&attempt, &sha256, length, &location, Some(device), hw, timing)? {
+                let ended = wait_writer(&attempt, &sha256, length, &location, Some(device), hw, &mut || known_exit(t, hw, n), timing)?;
+                match ended {
                     Ended::Verified => {
                         say("the flasher's checksum is OK");
                         t.set(Phase::Flashed)?;
@@ -474,7 +496,8 @@ pub fn finish(
             Phase::Flashed | Phase::Restoring if board.is_none() => {
                 // On a resume, the evidence again before anything is restored.
                 let attempt = t.dir.join(format!("attempt-{}", t.journal.attempts));
-                match judge(&attempt, &sha256, length, &location, Some(device), &hw.reaped(&attempt)) {
+                let seen = known_exit(t, hw, t.journal.attempts)?;
+                match judge(&attempt, &sha256, length, &location, Some(device), &seen) {
                     Some(Ended::Verified) => {}
                     Some(Ended::Lost(why)) => return hold(t, why),
                     other => return hold(t, format!("past the flash without a verified result: {other:?}")),

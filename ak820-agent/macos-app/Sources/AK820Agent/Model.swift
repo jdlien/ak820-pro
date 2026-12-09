@@ -160,9 +160,9 @@ final class Model: ObservableObject {
     /// isn't writable), an older copy there to the Trash first, open the copy
     /// and quit. The copy's first launch then switches the agent on.
     func moveToApplications() {
-        // It trashes and replaces the installed bundle, whose agent may be
-        // running an update.
-        if FirmwareUpdater.busy() {
+        // It trashes and replaces the installed bundle, whose agent (this
+        // account's or another's) may be running an update.
+        if FirmwareUpdater.bundleBusy() {
             let a = NSAlert()
             a.messageText = "Wait for the keyboard's update to finish"
             a.informativeText = "AK820 Agent is updating the keyboard's firmware. Move it to Applications once the update is done."

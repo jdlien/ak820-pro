@@ -101,6 +101,12 @@ pub struct Journal {
     /// The phase a hold was taken in, for the owner's retry from it.
     #[serde(default)]
     pub held_from: Option<String>,
+    /// Each attempt's flasher exit as the process that started it reaped it
+    /// (its code, or "signal"), kept here as well as beside the evidence: a
+    /// contradiction one coordinator saw binds every later one (F2's fourth
+    /// verify, 3).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub exits: std::collections::BTreeMap<u32, String>,
 }
 
 #[derive(Debug)]
@@ -257,6 +263,7 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         bootloader_id: None,
         left_in_update_mode: false,
         held_from: None,
+        exits: Default::default(),
     };
     write_journal(&dir, &j)?;
     let mut t = Txn { dir, journal: j };
@@ -713,6 +720,10 @@ pub struct Recovery {
     /// Held, unreadable or contradicted: each blocks every new update until
     /// the owner settles it.
     pub blocked: Vec<(PathBuf, String)>,
+    /// The updates a stop interrupted (unfinished when this ran): a request
+    /// waiting in the inbox arrived while one of them ran, and is answered
+    /// busy (F2's fourth verify, 7).
+    pub interrupted: Vec<String>,
 }
 
 /// At the agent's start, under the board lock (its guard the witness: no live
@@ -724,8 +735,12 @@ pub struct Recovery {
 /// directory made); the rest returned, open or blocked.
 pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
     let mut found = Recovery::default();
-    for (_, dir) in transaction_dirs(root)? {
-        match classify(&dir)? {
+    for (id, dir) in transaction_dirs(root)? {
+        let state = classify(&dir)?;
+        if matches!(state, State::StoppedUnrecorded(_) | State::BeforeDecision(_) | State::AuthorizedNotStarted(_) | State::Open(_)) {
+            found.interrupted.push(id);
+        }
+        match state {
             State::Finished(_) | State::Unjournaled { marked: true } => {}
             State::StoppedUnrecorded(mut t) => {
                 let at = phase_name(&t.journal.phase);

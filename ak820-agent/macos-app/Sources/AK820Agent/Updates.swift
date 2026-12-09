@@ -16,6 +16,9 @@ final class Updates: NSObject, SPUUpdaterDelegate {
 
     var updater: SPUUpdater { controller.updater }
 
+    /// Sparkle holds an update it will install when the app quits.
+    var pendingInstall = false
+
     func check() { controller.checkForUpdates(nil) }
 
     func checkInBackground() { updater.checkForUpdatesInBackground() }
@@ -34,9 +37,10 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     /// (`<ak820:minimumFirmware>`). Over an older or unidentified keyboard it
     /// asks; it never decides on its own. Declining skips the item this time.
     nonisolated func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
-        // Never under a firmware update: replacing the app would restart the
-        // agent that runs it.
-        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.busy() }
+        // Never under a firmware update, this account's or another's: the
+        // bundle is shared, and replacing it would restart the agent that
+        // runs it, or pull the flasher from under it.
+        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.bundleBusy() }
         if busy {
             throw NSError(domain: "com.jdlien.ak820pro.app", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "Not now: the keyboard's firmware is being updated."])
@@ -77,15 +81,22 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     /// to end: replacing the app restarts the agent that runs it (F2's
     /// review, 12).
     nonisolated func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
-        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.busy() }
+        let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.bundleBusy() }
         guard busy else { return false }
         Task { @MainActor in
-            while FirmwareUpdater.busy() {
+            while FirmwareUpdater.bundleBusy() {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
             installHandler()
         }
         return true
+    }
+
+    /// Sparkle installs this when the app quits: the quit waits for any
+    /// firmware update, so the bundle isn't replaced under one.
+    nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        Task { @MainActor in self.pendingInstall = true }
+        return false
     }
 
     nonisolated func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {

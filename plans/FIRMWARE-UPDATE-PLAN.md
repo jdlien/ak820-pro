@@ -12,21 +12,23 @@ both tools and fixed in both: a restore kept the board's macros when the
 backup had none. **S1 part one passed 12-08** (launchd: a `setsid` writer
 outlives `kickstart -k` and `bootout`, one in the job's process group dies;
 [`history/firmware-s1-launchd-20261208/`](../history/firmware-s1-launchd-20261208/README.md));
-part two, on the installed app, waits for an app build with F2's code. **The
-flasher's fork** is `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in
-`deps.lock`), with `--location`, `--sha256`/`--length`, `--reboot-only`
-and `--evidence`.
+part two, on the installed app, runs the fork's harmless `--test-writer`
+(it opens nothing) through two teardowns, before any real flash's teardown;
+it waits for an app build with F2's code. **The flasher's fork** is
+`jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in `deps.lock`,
+`ak820pro.5`), with `--location`, `--registry-id`, `--sha256`/`--length`,
+`--reboot-only`, `--evidence` and `--test-writer`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first three verifies NOT READY, every finding taken,
-the fourth verify running**
+at `7ceb734` and its first four verifies NOT READY, every finding taken,
+the fifth verify running**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and
 start time) and `fw_agent` (the request inbox, the worker thread, recovery
 at the agent's start); `ak820 firmware update|status|cancel|check-feed`. On
 white, a feed signed with another key and an image that isn't the feed's
-each refused at `verified`. Owed: the F2 gate's flashes (each with JD's go),
-which carry S1 part two (the agent torn down mid-flash).
+each refused at `verified`. Owed: S1 part two (harmless), then the F2 gate's
+flashes (each with JD's go), whose teardowns are the real-flash ones.
 **F3 begun 12-08:** the app's Firmware row and sheet, the bundled flasher
 (built for macOS 15 with Homebrew's static libusb; libusb's own source
 release beside the DMG is owed), the hands-off rules, and the signed feed in
@@ -434,10 +436,13 @@ Bluetooth.
     unregister and register: exactly one writer through each, the flash
     completes, and the restarted agent restores from the journal's set. The
     app's switch refuses mid-update (its hands-off rule, rightly), so the
-    test's unregister is launchd's own: `launchctl bootout
-    gui/$UID/com.jdlien.ak820pro.app.agent`, what SMAppService's unregister
-    does (S1 part one), then the app opened, which registers the agent
-    again. The production rule is left as it is.
+    test's unregister and register are the app's own SMAppService calls by a
+    deliberate test route, `"/Applications/AK820 Agent.app/Contents/MacOS/AK820
+    Agent" --test-reregister` from Terminal (it prints the job's status
+    before and after, and quits); the production rule is left as it is.
+    Accepted only with the replacement agent's PID read from the status file
+    and seen to differ from the one that started the flasher, and the
+    restore's notes written by it.
   - The agent killed after the board returns to QMK and before the restore:
     the restart restores.
   - A replaced image (same length) and a short one: refused before the

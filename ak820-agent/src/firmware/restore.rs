@@ -124,10 +124,14 @@ pub fn restore_set<B: Wire>(
                 report.lines.push(l);
             }
             Err(e) => {
-                return Err(match profiles_left {
+                // What landed before it is kept in the answer: the owner
+                // learns the keymap (and what else) is back (F2's fourth
+                // verify, should-fix 4).
+                let failed = match profiles_left {
                     Some(why) => format!("the lighting: {e}; and {why}"),
                     None => format!("the lighting: {e}"),
-                })
+                };
+                return Err(format!("{failed} (done before it: {})", report.lines.join("; ")));
             }
         }
     }
