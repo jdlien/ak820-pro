@@ -75,7 +75,9 @@ pub fn main() -> ExitCode {
         ["firmware", "status"] => firmware_status(),
         ["firmware", "cancel", id] => firmware_cancel(id),
         ["firmware", "resume", flags @ ..] => firmware_resume(flags),
-        ["firmware", "check-feed", feed, sig] => firmware_check_feed(feed, sig),
+        ["firmware", "check-feed", feed, sig] => firmware_check_feed(feed, sig, &crate::firmware::feed::UPDATE_KEY),
+        #[cfg(debug_assertions)]
+        ["firmware", "check-feed", feed, sig, "--test-key"] => firmware_check_feed(feed, sig, &crate::firmware::feed::test_key::public()),
         #[cfg(debug_assertions)]
         ["firmware", "test-sign", file] => {
             match std::fs::read(file) {
@@ -941,11 +943,11 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String
 /// A signed firmware feed, checked as the agent checks it (the pinned update
 /// key, the feed's consistency and the bundled table): the release script's
 /// gate before it uploads one.
-fn firmware_check_feed(feed: &str, sig: &str) -> Result<(), String> {
+fn firmware_check_feed(feed: &str, sig: &str, key: &[u8; 32]) -> Result<(), String> {
     let bytes = std::fs::read(feed).map_err(|e| format!("{feed}: {e}"))?;
     let sig = std::fs::read_to_string(sig).map_err(|e| format!("{sig}: {e}"))?;
-    let r = crate::firmware::feed::open(&bytes, sig.trim(), &crate::firmware::feed::UPDATE_KEY)?;
-    println!("{}: signed with the update key, consistent; {} build(s), {} history row(s)", r.tag, r.builds.len(), r.history.len());
+    let r = crate::firmware::feed::open(&bytes, sig.trim(), key)?;
+    println!("{}: its signature verifies and it is consistent; {} build(s), {} history row(s)", r.tag, r.builds.len(), r.history.len());
     for b in &r.builds {
         println!("  {} {} {} bytes sha256 {}", b.flavor, b.token, b.length, b.sha256);
     }

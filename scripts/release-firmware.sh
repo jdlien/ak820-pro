@@ -194,32 +194,8 @@ fi
 # buffer) and the committed table as the history, every row with its assets
 # CRC. Signed over its final bytes with Sparkle's key, and checked with the
 # agent's own pinned key before anything is uploaded.
-cfg=$FW/keyboards/a_jazz/ak820pro/config.h
-python3 - "$stage" "$ROOT/ak820-agent/firmware-releases.json" "$(crc32 "$assets")" "$cfg" > "$stage/firmware-release.json" <<'PY'
-import json, os, re, sys
-stage, table_path, crc, cfg = sys.argv[1:5]
-m = json.load(open(f"{stage}/firmware-manifest.json"))
-text = open(cfg).read()
-macro = re.search(r"^#define\s+DYNAMIC_KEYMAP_MACRO_EEPROM_SIZE\s+(\d+)", text, re.M)
-layers = re.search(r"^#define\s+DYNAMIC_KEYMAP_LAYER_COUNT\s+(\d+)", text, re.M)
-if not macro:
-    sys.exit(f"{cfg}: no DYNAMIC_KEYMAP_MACRO_EEPROM_SIZE")
-table = json.load(open(table_path))["builds"]
-missing = [r for r in table if not re.fullmatch(r"[0-9a-f]{8}", r.get("assets_crc", ""))]
-if missing:
-    sys.exit(f"firmware-releases.json rows without an assets_crc: {missing}")
-feed = {
-    "schema": 1,
-    "tag": m["tag"],
-    "assets_crc": crc,
-    "builds": [{"flavor": b["flavor"], "file": b["bin"], "token": b["token"],
-                "length": os.path.getsize(f"{stage}/{b['bin']}"), "sha256": b["sha256"],
-                "layers": int(layers.group(1)) if layers else 4, "macro_buffer": int(macro.group(1))}
-               for b in m["builds"]],
-    "history": [{"tag": r["tag"], "flavor": r["flavor"], "token": r["token"], "assets_crc": r["assets_crc"]} for r in table],
-}
-print(json.dumps(feed, indent=1))
-PY
+python3 "$ROOT/scripts/firmware_feed.py" "$stage" "$ROOT/ak820-agent/firmware-releases.json" "$(crc32 "$assets")" \
+    "$FW/keyboards/a_jazz/ak820pro/config.h" > "$stage/firmware-release.json" || die "the feed couldn't be written"
 SIGN_UPDATE="$(find "$ROOT/ak820-agent/macos-app/.build/artifacts" -name sign_update -type f 2>/dev/null | head -1)"
 [[ -x $SIGN_UPDATE ]] || die "Sparkle's sign_update not found (cd ak820-agent/macos-app && swift package resolve)"
 "$SIGN_UPDATE" -p --account ak820-agent "$stage/firmware-release.json" > "$stage/firmware-release.json.sig" \
