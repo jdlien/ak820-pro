@@ -36,7 +36,7 @@ time-util-ak820pro  https://github.com/jdlien/time-util-ak820pro.git  ak820pro-l
 # in memory by --sha256 and --length, --reboot-only, --evidence; its README).
 # flash.sh uses none of them. Must be built USE_LIBUSB=1 -- a plain build also
 # looks identical and also fails. See docs/hardware.md.
-SonixFlasherC  https://github.com/jdlien/SonixFlasherC.git  ak820pro  e8de0d9bb30ead420c77fcabfa84bd9d05931484
+SonixFlasherC  https://github.com/jdlien/SonixFlasherC.git  ak820pro  fa5e9a4f6c0d8de6c8ece4f1a5d9833ac984c33f
 
 # NOT CLONED HERE, recorded for reference: lib/chibios-contrib is a submodule of
 # the firmware repo, pinned by its gitlink and carrying the ChibiOS patches as
