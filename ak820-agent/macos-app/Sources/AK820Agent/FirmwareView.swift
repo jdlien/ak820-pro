@@ -3,7 +3,7 @@ import SwiftUI
 /// The firmware update's window: what it does, then its steps. Its own
 /// window (`Window` id "firmware"), so it moves like any other. The details
 /// (what resets, where the backup is) are in the README's "Updating the
-/// firmware from the app" and under Details here, not in the dialog.
+/// firmware from the app" and in the Details popover, not in the dialog.
 struct FirmwareSheet: View {
     @ObservedObject var model: Model
     @ObservedObject var fw = FirmwareUpdater.shared
@@ -118,23 +118,15 @@ struct FirmwareSheet: View {
             Wrapped(statusLine)
                 .foregroundStyle(ended && !ok ? .orange : .secondary)
         }
-        if ended, let id = updateID {
-            DisclosureGroup("Details", isExpanded: $showDetails) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Update \(id)")
-                    ForEach(Array(fw.notes.enumerated()), id: \.offset) { _, n in Text(n) }
-                    Text("Backup: ~/Library/Application Support/ak820pro/firmware/\(id)/backup")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 4)
-            }
-            .font(.callout)
-        }
         HStack {
+            if ended, let id = updateID {
+                // A popover, not a disclosure: the window keeps its size
+                // (an expanded disclosure overflowed it, its first step and
+                // its buttons cut off), and the word itself is the button.
+                Button("Details") { showDetails.toggle() }
+                    .buttonStyle(.link)
+                    .popover(isPresented: $showDetails, arrowEdge: .bottom) { details(id) }
+            }
             Spacer()
             if ended {
                 if fw.canRetry {
@@ -146,6 +138,20 @@ struct FirmwareSheet: View {
                     .disabled(!fw.canCancel || fw.cancelling)
             }
         }
+    }
+
+    /// The update's ID, the agent's notes and the backup's folder.
+    private func details(_ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Update \(id)")
+            ForEach(Array(fw.notes.enumerated()), id: \.offset) { _, n in Text(n) }
+            Text("Backup: ~/Library/Application Support/ak820pro/firmware/\(id)/backup")
+        }
+        .font(.caption)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 360, alignment: .leading)
+        .padding(12)
     }
 
     /// The one line under the steps: the window's own words for each phase,
