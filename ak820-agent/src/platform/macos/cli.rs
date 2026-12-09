@@ -984,6 +984,10 @@ fn firmware_cancel(id: &str) -> Result<(), String> {
         }
         match std::fs::create_dir(&dir) {
             Ok(()) => {
+                // Said by the one who made the directory: the owner's Cancel,
+                // not an agent's claim that died before its journal.
+                std::fs::write(dir.join(txn::OWNER_CANCEL), "ak820 firmware cancel\n").map_err(|e| format!("{}: {e}", dir.display()))?;
+                txn::sync_dir(&dir)?;
                 txn::sync_dir(&root)?;
                 println!("cancelled before it started: nothing was opened");
             }
@@ -997,7 +1001,7 @@ fn firmware_cancel(id: &str) -> Result<(), String> {
             // the request's claim, so its answer is the one that stands.
             let refused = root.join("requests").join(format!("{id}.refused"));
             if txn::read_journal(&dir).is_err() && refused.exists() {
-                let tmp = root.join("requests").join(format!(".{id}.refused.tmp"));
+                let tmp = root.join("requests").join(format!(".{id}.refused.cancel.tmp"));
                 std::fs::write(&tmp, "cancelled before it started: nothing was opened\n")
                     .and_then(|_| std::fs::rename(&tmp, &refused))
                     .map_err(|e| format!("{}: {e}", refused.display()))?;

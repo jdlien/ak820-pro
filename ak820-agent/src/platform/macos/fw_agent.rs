@@ -175,12 +175,25 @@ pub fn refuse_request(dir: &Path, id: &str, why: &str) -> bool {
 /// never blocked), every attempt untouched, its update-mode instance
 /// identified, and that same instance alone at its location now (F2's
 /// verifies, 6 and 4).
-fn may_send_back(dir: &Path) -> Result<u64, String> {
-    let j = txn::ended_untouched(dir)?;
-    let id = j.bootloader_id.ok_or("its update-mode device wasn't identified")?;
-    match fw_hw::bootloader_alone_at(&j.request.location)? {
-        Some(now) if now == id => Ok(id),
-        _ => Err("that update-mode device isn't alone at its location now".into()),
+enum SendBack {
+    /// The recorded device, alone at its location now.
+    Send(u64),
+    /// Proved not to be sent (touched, unidentified, or not that device).
+    No(String),
+    /// The registry couldn't be read: still pending, for a later look.
+    Unknown(String),
+}
+
+fn may_send_back(dir: &Path) -> SendBack {
+    let j = match txn::ended_untouched(dir) {
+        Ok(j) => j,
+        Err(e) => return SendBack::No(e),
+    };
+    let Some(id) = j.bootloader_id else { return SendBack::No("its update-mode device wasn't identified".into()) };
+    match fw_hw::bootloader_alone_at(&j.request.location) {
+        Ok(Some(now)) if now == id => SendBack::Send(id),
+        Ok(_) => SendBack::No("that update-mode device isn't alone at its location now".into()),
+        Err(e) => SendBack::Unknown(e),
     }
 }
 
@@ -202,11 +215,17 @@ pub fn settle(dir: &Path, flasher: &Path, say: &dyn Fn(&str)) {
     let Ok(mut j) = txn::read_journal(dir) else { return };
     if j.left_in_update_mode {
         let note = match may_send_back(dir) {
-            Ok(id) => match fw_hw::reboot_only(flasher, &j.request.location, id, dir) {
+            SendBack::Send(id) => match fw_hw::reboot_only(flasher, &j.request.location, id, dir) {
                 Ok(()) => "the keyboard was sent back to its firmware; nothing was erased".to_string(),
                 Err(e) => format!("the keyboard couldn't be sent back ({e}): move its slider to the cable and unplug it for 10 s"),
             },
-            Err(why) => format!("not sent back ({why}): if the keyboard still looks off, it's in update mode: move its slider to the cable and unplug it for 10 s"),
+            // Pending: the next settling looks again (the agent's start,
+            // the next run).
+            SendBack::Unknown(why) => {
+                say(&format!("the update-mode device couldn't be looked up ({why}): tried again later"));
+                return;
+            }
+            SendBack::No(why) => format!("not sent back ({why}): if the keyboard still looks off, it's in update mode: move its slider to the cable and unplug it for 10 s"),
         };
         say(&note);
         j.notes.push(note);
@@ -372,6 +391,13 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
             RECOVERED.store(true, Ordering::SeqCst);
         } else {
             // The lock wasn't had: try again in a while, not every second.
+            *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
+        }
+        // A run that ended with its own update still open (a journal write
+        // that failed): recovery takes it up again, in a while (F2's ninth
+        // verify, 2).
+        if txn::needs_recovery(&root()) || txn::any_left_in_update_mode(&root()) {
+            RECOVERED.store(false, Ordering::SeqCst);
             *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
         }
         if let Some(f) = shared.status.as_mut() {

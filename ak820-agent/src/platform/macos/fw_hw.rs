@@ -24,7 +24,7 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.9";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.10";
 
 pub const SONIX_VID: i64 = 0x0C45;
 /// How long update mode may take to appear after the keyboard leaves USB.
@@ -319,6 +319,8 @@ impl Hardware for MacHw<'_> {
             }
         }
         let jumped_at = Instant::now();
+        // When a Cancel was first seen during this wait.
+        let mut cancel_seen: Option<Instant> = None;
         while Instant::now() < deadline {
             // One snapshot: the count and the IDs from the same look.
             let snap = UsbSnapshot::now()?;
@@ -358,14 +360,23 @@ impl Hardware for MacHw<'_> {
                     id: snap.alone_at(location),
                 });
             }
-            // A Cancel after a jump was sent waits for update mode a little
-            // (it's on its way), so its device is recorded and the keyboard
-            // sent back; otherwise it ends the wait at once.
-            if self.cancelled() && (!sent || jumped_at.elapsed() > Duration::from_secs(15)) {
-                return Err("cancelled".into());
+            // A Cancel while update mode may be on its way (the jump sent, or
+            // the keyboard already gone from USB: the owner's Fn+Esc in its
+            // splash) waits for it a little, so its device is recorded and
+            // the keyboard sent back; with the keyboard still on its
+            // firmware and nothing sent, it ends the wait at once (F2's
+            // ninth verify, 1).
+            let cancelled = self.cancelled();
+            if cancelled {
+                let since = *cancel_seen.get_or_insert_with(Instant::now);
+                let on_its_way = sent || !source_here;
+                if !on_its_way || since.elapsed() > Duration::from_secs(15) {
+                    return Err("cancelled".into());
+                }
             }
-            // A jump that didn't happen: the owner's turn.
-            if !prompted && jumped_at.elapsed() > Duration::from_secs(10) {
+            // A jump that didn't happen: the owner's turn, never after a
+            // Cancel.
+            if !prompted && !cancelled && jumped_at.elapsed() > Duration::from_secs(10) {
                 self.manual_prompt();
                 prompted = true;
             }

@@ -114,11 +114,15 @@ final class Model: ObservableObject {
         // teardown the plan rules out.
         if !wanted && FirmwareUpdater.busy() { return }
         UserDefaults.standard.set(true, forKey: Model.decidedKey)
-        do {
-            if wanted { try agent.register() } else { try agent.unregister() }
-        } catch {
-            NSLog("AK820 Agent: \(wanted ? "register" : "unregister") failed: \(error)")
+        let change = {
+            do {
+                if wanted { try self.agent.register() } else { try self.agent.unregister() }
+            } catch {
+                NSLog("AK820 Agent: \(wanted ? "register" : "unregister") failed: \(error)")
+            }
         }
+        // Off: under the board lock, so no update can be claimed meanwhile.
+        if wanted { change() } else if !FirmwareUpdater.underBoardLock(change) { NSLog("AK820 Agent: not switched off: the keyboard is busy") }
         refresh()
     }
 
@@ -128,9 +132,11 @@ final class Model: ObservableObject {
         // settles it at its start, and an unregister mid-flash would be the
         // teardown the plan rules out.
         if FirmwareUpdater.busy() { return }
-        repaired = true
-        try? agent.unregister()
-        try? agent.register()
+        let done = FirmwareUpdater.underBoardLock {
+            try? self.agent.unregister()
+            try? self.agent.register()
+        }
+        if done { repaired = true }
         refresh()
     }
 
@@ -195,10 +201,14 @@ final class Model: ObservableObject {
     func restartAgent() {
         // Never under a firmware update: the agent runs it.
         if FirmwareUpdater.busy() { return }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        p.arguments = ["kickstart", "-k", "gui/\(getuid())/\(Model.label)"]
-        try? p.run()
+        // Under the board lock, and waited for: the restart lands before any
+        // update can be claimed.
+        FirmwareUpdater.underBoardLock {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            p.arguments = ["kickstart", "-k", "gui/\(getuid())/\(Model.label)"]
+            if (try? p.run()) != nil { p.waitUntilExit() }
+        }
     }
 
     // MARK: - Texts

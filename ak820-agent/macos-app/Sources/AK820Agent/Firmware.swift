@@ -175,11 +175,9 @@ final class FirmwareUpdater: ObservableObject {
                 try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
                 let tmp = inbox.appendingPathComponent(".\(id).json.tmp")
                 try JSONSerialization.data(withJSONObject: request).write(to: tmp)
-                let published = inbox.appendingPathComponent("\(id).json")
-                try FileManager.default.moveItem(at: tmp, to: published)
-                // Its time is its publication: the agent judges busy by when
-                // a request arrived (F2's eighth verify, 3).
-                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: published.path)
+                // The rename is its publication, and moves its status-change
+                // time, which the agent takes as its arrival (busy by arrival).
+                try FileManager.default.moveItem(at: tmp, to: inbox.appendingPathComponent("\(id).json"))
                 self.progress = "Handed to the agent…"
                 self.step = .waiting(id: id)
                 self.follow(id)
@@ -229,7 +227,14 @@ final class FirmwareUpdater: ObservableObject {
         let requestGone = !FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).json").path)
         let refusedURL = inbox.appendingPathComponent("\(id).refused")
         if let why = try? String(contentsOf: refusedURL, encoding: .utf8) {
-            let text = why.trimmingCharacters(in: .whitespacesAndNewlines)
+            var text = why.trimmingCharacters(in: .whitespacesAndNewlines)
+            // The durable decision wins: a Cancel that took the request's
+            // claim is the answer, whatever was published beside it.
+            let decision = (try? String(contentsOf: Self.stateDir.appendingPathComponent("\(id)/decision"), encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if decision == "cancel" && !FileManager.default.fileExists(atPath: Self.stateDir.appendingPathComponent("\(id)/journal.json").path) {
+                text = "cancelled before it started: nothing was opened"
+            }
             phase = text.hasPrefix("cancelled") ? "cancelled" : "refused"
             progress = text
             if requestGone { try? FileManager.default.removeItem(at: refusedURL) }
@@ -374,6 +379,46 @@ final class FirmwareUpdater: ObservableObject {
     /// the update's end (the CLI runs with the agent off).
     static func ownMarker() -> Bool {
         FileManager.default.fileExists(atPath: "/Users/Shared/ak820pro/firmware-\(getuid()).active")
+    }
+
+    /// The board lock (`/Users/Shared/ak820pro/board.lock`, the agent's own
+    /// exclusive `flock`, held by an update from before its recovery to its
+    /// end), taken for `body`: nothing can claim an update while the app
+    /// restarts or unregisters the agent (F2's ninth verify, 4). Tried for up
+    /// to 2 s (ordinary board traffic holds its share for milliseconds);
+    /// false, and `body` not run, if it stays taken, or an update is found in
+    /// flight under it.
+    @discardableResult
+    static func underBoardLock(_ body: () -> Void) -> Bool {
+        let fd = openBoardLock()
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        let until = Date().addingTimeInterval(2)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            if Date() >= until { return false }
+            usleep(50_000)
+        }
+        defer { flock(fd, LOCK_UN) }
+        if busy() { return false }
+        body()
+        return true
+    }
+
+    /// The lock file opened as the agent opens it (radio_lock.rs's
+    /// `open_or_create`): never through a link; made `0666` in a `1777`
+    /// directory only if it isn't there; a regular file. -1 on any failure.
+    static func openBoardLock() -> Int32 {
+        let dir = "/Users/Shared/ak820pro", path = dir + "/board.lock"
+        if mkdir(dir, 0o1777) == 0 { chmod(dir, 0o1777) }
+        var fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0 && errno == ENOENT {
+            fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK, 0o666)
+            if fd >= 0 { fchmod(fd, 0o666) } else if errno == EEXIST { fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) }
+        }
+        guard fd >= 0 else { return -1 }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { close(fd); return -1 }
+        return fd
     }
 
     /// The bundle is in use by an update: this account's (its agent's or its

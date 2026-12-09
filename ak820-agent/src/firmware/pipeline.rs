@@ -1785,11 +1785,19 @@ mod tests {
         let during = txn::wall_ns();
         assert_eq!(txn::arrived_during(&root, "b1", during).unwrap(), Some("x1".to_string()), "unmarked: still running");
         assert_eq!(txn::arrived_during(&root, "b1", before).unwrap(), None);
-        // The owner's Cancel before any claim: not a run.
+        // The owner's Cancel before any claim (it made the directory and
+        // says so): not a run, and recovery reads it as a bare claim.
         std::fs::create_dir(root.join("c1")).unwrap();
+        std::fs::write(root.join("c1").join(txn::OWNER_CANCEL), "ak820 firmware cancel\n").unwrap();
         txn::decide(&root.join("c1"), Decision::Cancel).unwrap();
         std::fs::remove_dir_all(root.join("x1")).unwrap();
         assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), None);
+        assert!(format!("{:?}", txn::classify(&root.join("c1")).unwrap()).starts_with("Unjournaled"), "not blocked by its marker");
+        // A Cancel beside a claim the agent made and never journaled (no
+        // marker): that claim ran.
+        std::fs::create_dir(root.join("a1")).unwrap();
+        txn::decide(&root.join("a1"), Decision::Cancel).unwrap();
+        assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), Some("a1".to_string()));
 
         // A run, ended, then reopened (Restore Again): the idle gap between
         // isn't a run; both runs are.

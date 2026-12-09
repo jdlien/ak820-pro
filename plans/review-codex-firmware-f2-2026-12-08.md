@@ -224,3 +224,22 @@ fork's README brought in line. Unchanged and recorded: journals from before
 these timestamps, and a wall clock stepped backwards, fall outside the
 arrival rule.
 
+**Ninth (NOT READY at `dee1985`; S1 part two ready; no new accidental path
+to wrong bytes or a wrong device, a restore on an unverified result, a
+reflash in recovery, or an overwritten backup):** five must-fixes and three
+should-fixes, all taken (the fork's `5902336`, `ak820pro.10`):
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | A Cancel during the owner's Fn+Esc splash, and the prompt after a Cancel, could strand an unerased keyboard in update mode | A Cancel waits up to 15 s for update mode whenever it may be on its way (the jump sent, or the keyboard already gone from USB); no prompt after a Cancel |
+| 2 | A journal write that failed left an open update the running agent never took up again | A worker that ends with an update still open (or a send-back pending) re-arms recovery, in 30 s |
+| 3 | The app's restamp could date a request after the update it arrived during; the claim was timed after its sync; a Cancel couldn't be told from an agent's dead claim | A request's arrival is its rename's status-change time (the app's restamp is gone); the claim timed before its mkdir; the owner's pre-claim Cancel marks its directory (`owner-cancel`, allowed by recovery's judgement) |
+| 4 | The app's restart, repair and switch-off could cross an update's claim | Each under the board lock (the agent's own exclusive flock, opened as the agent opens it), re-checked under it; a kickstart waited for |
+| 5 | The gate could credit a teardown after the last chunk | A progress line with chunks still to send strictly after the replacement's timed observation, besides one before the teardown |
+
+Should-fixes: a settling whose registry lookup fails leaves the send-back
+pending (re-armed); the app shows a Cancel decision that won over a busy
+answer published beside it, and the CLI's rewrite uses its own temporary;
+`--debug` refused with `--sha256` and the README's `--not-after` narrowed to
+what it guards.
+

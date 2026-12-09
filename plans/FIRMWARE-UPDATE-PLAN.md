@@ -16,13 +16,15 @@ part two, on the installed app, runs the fork's harmless `--test-writer`
 (it opens nothing) through two teardowns, before any real flash's teardown;
 it waits for an app build with F2's code. **The flasher's fork** is
 `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in `deps.lock`,
-`ak820pro.9`), with `--location`, `--registry-id`, `--sha256`/`--length`,
+`ak820pro.10`), with `--location`, `--registry-id`, `--sha256`/`--length`,
 `--reboot-only`, `--evidence`, `--not-after`, and the tests'
 `--test-writer` and `--test-flip-byte`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first eight verifies NOT READY, every finding taken,
-the ninth verify running; the fifth to eighth found S1 part two's
-procedure ready**
+at `7ceb734` and its first nine verifies NOT READY, every finding taken,
+the tenth verify running; the fifth to ninth found S1 part two's
+procedure ready, and the ninth no accidental path to wrong bytes, a wrong
+device, a restore on an unverified result, a reflash in recovery or an
+overwritten backup**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and
@@ -296,9 +298,9 @@ there by hand) isn't touched at all: `0C45:7140` names a Sonix family, not
 this keyboard, so not even `--reboot-only` goes to it. The window says a
 keyboard is in update mode and gives the cold power-off (`cable`, then unplug
 ~10 s; it comes back on the firmware it has, nothing erased). Then the update
-starts as normal, with its own backup. Only a matching interrupted
-transaction flashes a board it finds in the bootloader, and `--reboot-only`
-goes only to a board whose transaction put it there.
+starts as normal, with its own backup. Nothing flashes a board it finds in
+the bootloader on a resume (a hold, as F2 built it); `--reboot-only` goes
+only to a board whose transaction put it there, proved untouched and alone.
 
 ### The flasher (F-B: bundled)
 
@@ -456,10 +458,12 @@ Bluetooth.
     replacement (the status file's PID agrees); and the cold read-back. A
     teardown after the writer has ended is a separate case (the restart
     restores) and doesn't count for this one. Mid-programming is shown by
-    `flasher.log`'s `programming N of M bytes at T` lines (the wall clock)
-    continuing after the teardown's time (recorded with `date +%s.%N` as it
-    is issued), and the journal's note naming the writer running on with its
-    result not yet written.
+    `flasher.log`'s `programming N of M bytes at T` lines (the wall clock):
+    one with N above 0 before the teardown, and a strictly later one, with N
+    still short of M, after the replacement's own observation (the journal's
+    note, "seen by PID ... at ... ns": the old coordinator gone, the writer
+    running on, its result not yet written). Programming went on under the
+    replacement only if both hold.
   - The agent killed after the board returns to QMK and before the restore:
     the restart restores.
   - A replaced image (same length) and a short one: refused before the

@@ -159,6 +159,9 @@ pub enum Claim {
 
 /// A claim's directory with no journal, marked by [`recover`].
 const RECOVERED: &str = "recovered";
+/// Beside a Cancel the owner made before any claim (`ak820 firmware cancel`
+/// made the directory): not a run of the agent's.
+pub const OWNER_CANCEL: &str = "owner-cancel";
 
 fn io(path: &Path, e: std::io::Error) -> String {
     format!("{}: {e}", path.display())
@@ -254,6 +257,9 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
     }
     fs::create_dir_all(root).map_err(|e| io(root, e))?;
     let dir = root.join(&req.id);
+    // The claim's time, from before its mkdir: a request published while
+    // the claim was being made falls inside its run (F2's ninth verify, 3).
+    let claimed = wall_ns();
     match fs::create_dir(&dir) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -281,7 +287,7 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         left_in_update_mode: false,
         held_from: None,
         exits: Default::default(),
-        claimed_ns: Some(wall_ns()),
+        claimed_ns: Some(claimed),
         ended_ns: None,
         earlier_runs: Vec::new(),
     };
@@ -606,7 +612,11 @@ fn judge(dir: &Path) -> Result<State, String> {
             let others: Vec<&String> = entries
                 .iter()
                 .filter(|n| {
-                    *n != RECOVERED && !(*n == "journal.json.tmp" && regular(n)) && *n != "decision" && !private_cancel(n)
+                    *n != RECOVERED
+                        && !(*n == "journal.json.tmp" && regular(n))
+                        && *n != "decision"
+                        && !private_cancel(n)
+                        && !(*n == OWNER_CANCEL && regular(n))
                 })
                 .collect();
             if !others.is_empty() {
@@ -812,9 +822,9 @@ pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<S
             }
             // A claim that never journaled (its coordinator died at once):
             // it ran from its directory's making to its marking at recovery,
-            // or still runs. The owner's own Cancel before any claim isn't a
-            // run.
-            JournalState::Missing if decision(&dir)? == Some(Decision::Cancel) => continue,
+            // or still runs. The owner's own Cancel before any claim, which
+            // made the directory itself and says so, isn't a run.
+            JournalState::Missing if fs::symlink_metadata(dir.join(OWNER_CANCEL)).is_ok() => continue,
             JournalState::Missing => {
                 let made = fs::symlink_metadata(&dir).and_then(|m| m.created().or_else(|_| m.modified())).map(ns).unwrap_or(0);
                 let marked = fs::symlink_metadata(dir.join(RECOVERED)).and_then(|m| m.modified()).map(ns).ok();
