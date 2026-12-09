@@ -1,0 +1,14 @@
+08:32:11.926   (a debug build's test key: not the release's)
+08:32:11.973 updating build 0x20834edd at USB location PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to v0.6.102 (cli-1796826731-946774200)
+08:32:14.444   asked the keyboard to enter update mode
+08:32:14.533 TEST: cli-1796826731-946774200's image.bin replaced by short-131072.bin (38089a0ab7cead61..., 131072 bytes)
+08:32:14.947   the flasher started (PID 19784)
+08:32:14.962   flashing (C:\Users\jdlien\AppData\Local\ak820pro\firmware\cli-1796826731-946774200\attempt-1)
+08:32:14.977   flashing (attempt 1): waiting for the flasher
+08:32:18.275   the keyboard was sent back to its firmware; nothing was erased
+08:32:18.288   note: nothing was erased; the keyboard is left in update mode, and is sent back to its firmware
+08:32:18.302   note: the keyboard was sent back to its firmware; nothing was erased
+08:32:18.316 cli-1796826731-946774200: Failed { at: "flashing", why: "the flasher exited 2 at its refused stage: the file is shorter than --length" }
+08:32:18.329 (the agent syncs the keyboard's clock when it next sees it)
+08:32:18.343 ak820: the update ended Failed { at: "flashing", why: "the flasher exited 2 at its refused stage: the file is shorter than --length" }
+EXIT 1

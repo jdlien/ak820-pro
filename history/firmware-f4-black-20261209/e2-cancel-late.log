@@ -1,0 +1,16 @@
+08:29:58.590   (a debug build's test key: not the release's)
+08:29:58.638 updating build 0x20834edd at USB location PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to v0.6.102 (cli-1796826598-610610100)
+08:30:01.157   asked the keyboard to enter update mode
+08:30:01.645   the flasher started (PID 17400)
+08:30:01.660   flashing (C:\Users\jdlien\AppData\Local\ak820pro\firmware\cli-1796826598-610610100\attempt-1)
+08:30:01.675   flashing (attempt 1): waiting for the flasher
+08:30:01.698 TEST: ak820 firmware cancel cli-1796826598-610610100: ak820: too late to cancel: the authorize decision stands
+08:30:35.987   the flasher's checksum is OK
+08:30:36.001   waiting for the keyboard to come back
+08:30:39.286   restoring the keymap, the profiles and the lighting
+08:30:40.792   note: restoring by process PID 26028
+08:30:40.807   note: keymap restored and read back (0 macro bytes)
+08:30:40.822   note: profiles and live settings restored and read back
+08:30:40.837 cli-1796826598-610610100: Done
+08:30:40.852 (the agent syncs the keyboard's clock when it next sees it)
+EXIT 0

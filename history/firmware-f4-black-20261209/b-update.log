@@ -1,0 +1,20 @@
+08:26:14.341   (a debug build's test key: not the release's)
+08:26:14.367 updating build 0x265f9aef at USB location PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to v0.6.103 (cli-1796826374-344315900)
+08:26:16.891   asked the keyboard to enter update mode
+08:26:17.395   TEST: this attempt flips one byte in transit, so the board's checksum fails and the retry runs
+08:26:17.409   the flasher started (PID 3392)
+08:26:17.423   flashing (C:\Users\jdlien\AppData\Local\ak820pro\firmware\cli-1796826374-344315900\attempt-1)
+08:26:17.438   flashing (attempt 1): waiting for the flasher
+08:26:49.488   attempt 1 failed (the flasher exited 1 at its verify stage, checksum failed); flashing again
+08:26:49.503   the flasher started (PID 35488)
+08:26:49.517   flashing (attempt 2): waiting for the flasher
+08:27:23.580   the flasher's checksum is OK
+08:27:23.595   waiting for the keyboard to come back
+08:27:27.131   restoring the keymap, the profiles and the lighting
+08:27:28.638   note: attempt 1: the flasher exited 1 at its verify stage, checksum failed; flashed again from the same verified image
+08:27:28.652   note: restoring by process PID 31312
+08:27:28.666   note: keymap restored and read back (0 macro bytes)
+08:27:28.680   note: profiles and live settings restored and read back
+08:27:28.695 cli-1796826374-344315900: Done
+08:27:28.709 (the agent syncs the keyboard's clock when it next sees it)
+EXIT 0

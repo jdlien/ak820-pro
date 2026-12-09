@@ -1,0 +1,10 @@
+08:31:50.555   (a debug build's test key: not the release's)
+08:31:50.571 an update not finished: C:\Users\jdlien\AppData\Local\ak820pro\firmware\cli-1796826657-543671900 at restoring
+08:31:50.588   waiting for the keyboard to come back
+08:31:52.617   restoring the keymap, the profiles and the lighting
+08:31:54.144   note: restoring by process PID 30192
+08:31:54.160   note: keymap restored and read back (0 macro bytes)
+08:31:54.176   note: profiles and live settings restored and read back
+08:31:54.191   -> Done
+08:31:54.207 cli-1796826657-543671900: Done (finished by the recovery above; nothing left to retry)
+08:31:54.222 EXIT 0

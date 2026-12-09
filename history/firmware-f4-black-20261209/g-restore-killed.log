@@ -1,0 +1,11 @@
+08:30:57.522   (a debug build's test key: not the release's)
+08:30:57.567 updating build 0x265f9aef at USB location PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to v0.6.103 (cli-1796826657-543671900)
+08:31:00.051   asked the keyboard to enter update mode
+08:31:00.583   the flasher started (PID 42792)
+08:31:00.598   flashing (C:\Users\jdlien\AppData\Local\ak820pro\firmware\cli-1796826657-543671900\attempt-1)
+08:31:00.612   flashing (attempt 1): waiting for the flasher
+08:31:34.899   the flasher's checksum is OK
+08:31:34.914   waiting for the keyboard to come back
+08:31:38.193   restoring the keymap, the profiles and the lighting
+EXIT 127
+08:31:38.994 TEST: the update's ak820 killed at its restore: phase "phase": "restoring"
