@@ -359,6 +359,20 @@ pub fn settle_all(root: &Path, flasher: &Path, say: &dyn Fn(&str)) {
     }
 }
 
+/// A writer test's length, from its request file: empty or whitespace only,
+/// 60 s; otherwise digits only (surrounding whitespace aside), 1 to 600.
+/// Anything else refuses the test, never a silent 60.
+fn writer_test_secs(text: &str) -> Result<u32, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(60);
+    }
+    match t.parse::<u32>() {
+        Ok(n) if t.bytes().all(|b| b.is_ascii_digit()) && (1..=600).contains(&n) => Ok(n),
+        _ => Err(format!("its length isn't 1 to 600 seconds: {t:?}")),
+    }
+}
+
 /// The installed-app teardown test (S1 part two): `requests/<id>.writer-test`
 /// starts our fork's harmless `--test-writer` exactly as a flash's writer is
 /// started, into `writer-tests/<id>/`; honoured only while the developer's
@@ -368,11 +382,20 @@ pub fn settle_all(root: &Path, flasher: &Path, say: &dyn Fn(&str)) {
 fn writer_tests(log: &Log) {
     let base = root().join("writer-tests");
     for (id, p) in inbox_files(&inbox(), ".writer-test") {
+        // Its length, read before the request goes: the file may name it.
+        let secs = txn::read_regular(&p).map_err(|e| e.to_string()).and_then(|t| writer_test_secs(&t));
         let _ = std::fs::remove_file(&p);
         if !base.join("allow").is_file() {
             log.line(&format!("firmware: writer test {id}: refused (no allow-writer-test)"));
             continue;
         }
+        let secs = match secs {
+            Ok(s) => s,
+            Err(e) => {
+                log.line(&format!("firmware: writer test {id}: refused ({e})"));
+                continue;
+            }
+        };
         let dir = base.join(&id);
         if let Err(e) = std::fs::create_dir_all(&base).and_then(|_| std::fs::create_dir(&dir)) {
             log.line(&format!("firmware: writer test {id}: {e}"));
@@ -392,8 +415,8 @@ fn writer_tests(log: &Log) {
             log.line(&format!("firmware: writer test {id}: this agent's identity can't be recorded"));
             continue;
         }
-        match hw::start_test_writer(&flasher, &dir, 60) {
-            Ok(pid) => log.line(&format!("firmware: writer test {id}: started PID {pid} (60 s, opening nothing) by agent PID {me}")),
+        match hw::start_test_writer(&flasher, &dir, secs) {
+            Ok(pid) => log.line(&format!("firmware: writer test {id}: started PID {pid} ({secs} s, opening nothing) by agent PID {me}")),
             Err(e) => log.line(&format!("firmware: writer test {id}: {e}")),
         }
     }
@@ -954,6 +977,19 @@ pub fn settle_own(root: &Path, dir: &Path, lock: &txn::BoardLock, flasher: &Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_writer_tests_length_is_60_s_or_what_its_file_says_and_nothing_else() {
+        assert_eq!(writer_test_secs(""), Ok(60), "empty");
+        assert_eq!(writer_test_secs(" \r\n\t"), Ok(60), "whitespace only");
+        assert_eq!(writer_test_secs("120"), Ok(120));
+        assert_eq!(writer_test_secs("120\r\n"), Ok(120), "echo's line end");
+        assert_eq!(writer_test_secs("1"), Ok(1), "the least");
+        assert_eq!(writer_test_secs("600"), Ok(600), "the most");
+        for bad in ["0", "601", "-5", "+5", "12 0", "1e2", "0x10", "abc", "120s", "99999999999999999999", "١٢٠"] {
+            assert!(writer_test_secs(bad).is_err(), "{bad:?} refused, not a silent 60");
+        }
+    }
 
     #[test]
     fn the_apps_request_parses_with_the_feed_text_kept_exactly() {
