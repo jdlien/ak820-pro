@@ -431,6 +431,11 @@ otherwise.
     a frame was 334 ms off. The ILRC's rate moves too fast for 10-minute
     frames. Next: frames every 15-30 s while qualified, or the ILRC
     disciplined against the PCF between frames.
+  - **Run 2 on the Mac (12-08), revision 3's minute frames: the Always-on
+    half passed** (`history/radio-clock-g2-mac-20261208/`). 45 steady
+    frames, from -8 to +18 ms. A 135 s hold and a 3 h hold (-998 ms) were
+    each corrected by the next frame (+0, -33 ms). The cable read, 32 s after
+    a frame, was 12.5 ms. Owed: the Balanced half, a deep sleep and its wake.
 - **G3, old firmware:** v0.5.0 on the board, the new agent: text unaffected,
   the clock off with its reason.
 - Codex on the diff before the release.

@@ -4,8 +4,11 @@
 ([`review-codex-firmware-f1-2026-12-08.md`](review-codex-firmware-f1-2026-12-08.md);
 `ak820-agent/src/firmware/`: `keymap`, `lighting`, `profiles` with its parity
 corpus, `backup`, `feed`, `txn`, `pipeline`; `ak820 firmware
-backup|restore|show|import` on the Mac): its fake-flasher gate passes; **the
-cross-restore with the Python tools on white is owed** (it needs the cable).
+backup|restore|show|import` on the Mac): its fake-flasher gate passes, and
+**the cross-restore with the Python tools on white passed 12-08**
+([`history/firmware-f1-crossrestore-20261208/`](../history/firmware-f1-crossrestore-20261208/README.md)).
+Not covered: a Windows-side profile (white had none). One finding, the same in
+both tools: a restore keeps the board's macros when the backup has none.
 **Status: a plan, revision 3 (after codex's review and its verify,
 [`review-codex-firmware-update-plan-2026-12-08.md`](review-codex-firmware-update-plan-2026-12-08.md)); not built.**
 The goal: the owner of a keyboard on an older release updates its firmware
