@@ -975,6 +975,10 @@ fn firmware_cancel(id: &str) -> Result<(), String> {
         // by making its directory with the Cancel in it. The claim's
         // exclusive mkdir settles the race: if the agent's claim came first,
         // this is the ordinary Cancel below (F2's second verify, 7).
+        // Answered already (busy, refused): that answer stands.
+        if let Ok(said) = txn::read_regular(&root.join("requests").join(format!("{id}.refused"))) {
+            return Err(format!("already answered: {}", said.trim()));
+        }
         if !root.join("requests").join(format!("{id}.json")).is_file() {
             return Err(format!("no update {id}"));
         }
@@ -1048,17 +1052,22 @@ struct FwFlags {
     flasher: std::path::PathBuf,
     anyway: bool,
     key: [u8; 32],
+    /// The F2 gate's forced checksum failure on this update's first attempt
+    /// (debug builds only).
+    test_flip: bool,
     rest: Vec<String>,
 }
 
 fn fw_flags(flags: &[&str], takes_value: &[&str]) -> Result<FwFlags, String> {
-    let (mut flasher, mut anyway, mut test_key, mut rest) = (None, false, false, Vec::new());
+    let (mut flasher, mut anyway, mut test_key, mut test_flip, mut rest) = (None, false, false, false, Vec::new());
     let mut it = flags.iter();
     while let Some(f) = it.next() {
         match *f {
             "--flasher" => flasher = Some(it.next().ok_or("--flasher needs a path")?.to_string()),
             "--anyway" => anyway = true,
             "--test-key" => test_key = true,
+            "--test-flip" if cfg!(debug_assertions) => test_flip = true,
+            "--test-flip" => return Err("--test-flip is for debug builds only".into()),
             other => {
                 rest.push(other.to_string());
                 if takes_value.contains(&other) {
@@ -1071,11 +1080,9 @@ fn fw_flags(flags: &[&str], takes_value: &[&str]) -> Result<FwFlags, String> {
         Some(f) => std::path::PathBuf::from(f),
         None => std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("sonixflasher"),
     };
-    Ok(FwFlags { flasher, anyway, key: update_key(test_key)?, rest })
+    Ok(FwFlags { flasher, anyway, key: update_key(test_key)?, test_flip, rest })
 }
 
-/// Recovery under the held lock: what's unfinished is resumed from its
-/// evidence (never reflashed), what's held is named.
 /// Recovery under the held lock: what's unfinished is resumed from its
 /// evidence (never reflashed), cleanup a crash cut short is done, and what
 /// still stands is returned: (ID, why).
@@ -1087,12 +1094,6 @@ fn recover_cli(
 ) -> Result<Vec<(String, String)>, String> {
     use crate::firmware::{finish, txn};
     let say = |m: &str| println!("  {m}");
-    // Requests the app left waiting while an update stands interrupted: busy,
-    // before recovery settles it (F2's fifth verify, 6).
-    let interrupted = txn::interrupted(root)?;
-    for id in super::fw_agent::answer_waiting_busy(root)? {
-        println!("answered busy: {id} (it arrived while an interrupted update ran)");
-    }
     let recovered = txn::recover(root, lock)?;
     let mut ended_badly = Vec::new();
     for mut t in recovered.open {
@@ -1106,6 +1107,7 @@ fn recover_cli(
             say: &say,
             prompt: String::new(),
             left: std::cell::Cell::new(true),
+            test_flip: false,
         };
         let p = finish::finish(&mut t, &hw, key, None, true, &finish::Timing::default(), &mut |m| say(m))?;
         super::fw_agent::settle(&t.dir, flasher, &say);
@@ -1118,13 +1120,6 @@ fn recover_cli(
         }
     }
     super::fw_agent::settle_all(root, flasher, &say);
-    // And whatever arrived while this recovery ran (F2's sixth verify, 5).
-    if !interrupted.is_empty() {
-        let why = format!("busy: another keyboard update ({}) was being recovered", interrupted.join(", "));
-        for id in super::fw_agent::answer_all_waiting(root, &interrupted, &why)? {
-            println!("answered busy: {id} (it arrived during the recovery)");
-        }
-    }
     let mut standing = txn::blockers(root)?;
     for (id, why) in &standing {
         // Retry advice only where the owner's retry would take it, by its own
@@ -1141,7 +1136,7 @@ fn recover_cli(
         }
     }
     for (id, at, why) in &ended_badly {
-        if at == "restoring" {
+        if at == "restoring" && txn::owner_retry(root, id, lock).is_ok() {
             println!("ended unfinished: {id}, {why}; `ak820 firmware retry {id}` restores again");
         } else {
             println!("ended unfinished: {id}, {why}");
@@ -1214,6 +1209,7 @@ fn firmware_retry(flags: &[&str]) -> Result<(), String> {
         say: &say,
         prompt: String::new(),
         left: std::cell::Cell::new(true),
+        test_flip: false,
     };
     let p = finish::finish(&mut t, &hw, &f.key, None, true, &finish::Timing::default(), &mut |m| say(m))?;
     super::fw_agent::settle(&dir, &f.flasher, &say);
@@ -1299,6 +1295,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
         say: &say,
         prompt: super::fw_hw::update_mode_prompt(crate::firmware::feed::tag_of(token, &feed_bytes, sig_text.trim(), &f.key).as_deref()),
         left: std::cell::Cell::new(false),
+        test_flip: f.test_flip,
     };
     println!("updating build 0x{token:08x} at USB location {location} to {tag} ({id})");
     let dir = root.join(&id);

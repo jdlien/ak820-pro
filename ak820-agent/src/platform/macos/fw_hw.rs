@@ -24,7 +24,7 @@ use super::discovery::{usb_devices, usb_locations};
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.7";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.8";
 
 pub const SONIX_VID: i64 = 0x0C45;
 /// How long update mode may take to appear after the keyboard leaves USB.
@@ -196,15 +196,12 @@ pub struct MacHw<'a> {
     pub prompt: String,
     /// The board's handle is gone (it left for update mode).
     pub left: Cell<bool>,
+    /// The F2 gate's forced checksum failure on this update's first attempt
+    /// (a debug build's `--test-flip` only).
+    pub test_flip: bool,
 }
 
 impl MacHw<'_> {
-    /// `firmware/writer-tests/corrupt-next`: the F2 gate's forced checksum
-    /// failure, for the next first attempt.
-    fn flasher_switch(&self) -> PathBuf {
-        super::daemon::state_dir().join("firmware").join("writer-tests").join("corrupt-next")
-    }
-
     fn cancelled(&self) -> bool {
         self.txn_dir.as_deref().is_some_and(|d| matches!(txn::decision(d), Ok(Some(Decision::Cancel))))
     }
@@ -357,6 +354,7 @@ impl Hardware for MacHw<'_> {
                     bootloaders: snap.bootloaders.len(),
                     power,
                     power_age: awake_or_asleep().saturating_sub(read_at),
+                    power_at: read_at,
                     id: snap.alone_at(location),
                 });
             }
@@ -391,7 +389,7 @@ impl Hardware for MacHw<'_> {
         awake_or_asleep()
     }
 
-    fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
+    fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str, not_after: Duration) -> Result<(), String> {
         let args: Vec<std::ffi::OsString> = vec![
             "--vidpid".into(),
             "0c45/7140".into(),
@@ -407,13 +405,17 @@ impl Hardware for MacHw<'_> {
             attempt.into(),
             "--registry-id".into(),
             bootloader_id.to_string().into(),
+            // The admitted power's window, checked by the flasher at the
+            // erase itself (both clocks are CLOCK_MONOTONIC).
+            "--not-after".into(),
+            (not_after.as_nanos() as u64).to_string().into(),
         ];
         let mut args = args;
-        // The F2 gate's forced checksum failure: the developer's switch file,
-        // taken once, on a first attempt only.
-        let flip = crate::firmware::txn::read_regular(&self.flasher_switch()).is_ok();
-        if flip && attempt.ends_with("attempt-1") && std::fs::remove_file(self.flasher_switch()).is_ok() {
-            (self.say)("TEST: this attempt flips one byte, so the board's checksum fails and the retry runs");
+        // The F2 gate's forced checksum failure: this transaction's own flag
+        // (a debug build's `ak820 firmware update --test-flip`), on its
+        // first attempt only; nothing else can arm it (F2's seventh verify, 1).
+        if self.test_flip && attempt.ends_with("attempt-1") {
+            (self.say)("TEST: this attempt flips one byte in transit, so the board's checksum fails and the retry runs");
             args.extend(["--test-flip-byte".into(), "4096".into()]);
         }
         let pid = spawn_writer(&self.flasher, &args, attempt)?;

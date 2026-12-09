@@ -165,3 +165,40 @@ window (identity from the opened handle, kept across a restart), and the
 note's substituted backup set, which needs the owner's own state directory
 edited mid-update.
 
+**Seventh (NOT READY at `f0c5db7`; S1 part two ready; both acceptances
+found sound):** eight must-fixes and four should-fixes, all taken (the
+fork's `0e1d04a`, `ak820pro.8`), two by a change of design:
+
+- **The result is the authority** (must-fix 2). The fork writes its result
+  only after its last command to the board and after closing the device,
+  so an exit that disagrees with a result on disk can only be a signal after
+  that, which changes nothing the keyboard holds. A recorded exit that
+  disagrees (beside the evidence, in this process, or in the journal) still
+  holds, as a fork that misbehaves; no record anywhere never holds. That
+  retires the launcher, parent and live-coordinator rules of the fifth and
+  sixth rounds, each of which grew a new edge; the fields stay in the
+  evidence for the record.
+- **Busy by arrival** (must-fix 5). Each journal records when it was
+  claimed and when it ended (`claimed_ns`, `ended_ns`); a request whose
+  file arrived between them, for any other update, is answered busy
+  whenever it's picked up (`txn::arrived_during`). The record is the
+  journals themselves, so no sweep has to survive a crash or a failed
+  listing; the live sweep stays as the prompt answer.
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | The test flip's switch file could arm an ordinary later update | Gone: a debug build's `ak820 firmware update --test-flip`, bound to that update's first attempt; a release build refuses the flag |
+| 2 | Exit evidence | The result is the authority (above) |
+| 3 | Sleep during journal syncs, the spawn or the flasher's start could push the erase past the power's window | `--not-after` (CLOCK_MONOTONIC, the reading's time plus 5 minutes) carried into the fork, required with `--sha256`, checked before the code security's reset and before the erase |
+| 4 | A `not-started` attempt found by recovery waited for a writer that couldn't exist | Recovery (finishing at `flashing`) fails it and sends the same, alone, identified keyboard back; after an earlier erase, held |
+| 5 | Busy answers lost to a failed listing or a crash | Busy by arrival (above) |
+| 6 | Repair with a status file naming a dead predecessor | The app's guard holds while any `ak820-agent` of this account runs, by process, not only the status file's PID |
+| 7 | `getppid` in the Windows MinGW build | `parent_pid()`, 0 on Windows |
+| 8 | The teardown's timing not shown | The gate records it (the plan): `Flashing device` before the teardown, the journal's note of the writer running on after its coordinator is gone (seen by the replacement), its result, one attempt, the restorer's PID, the cold read-back |
+
+Should-fixes: `firmware cancel` defers to an answer already published; a
+device already gone before the write leaves the jump unsent; Sparkle's
+pending flag set at once on the main thread, and cleared when the cycle
+aborts; the CLI's just-failed-restore advice by `owner_retry`; the app's
+recovery picker by transaction names.
+

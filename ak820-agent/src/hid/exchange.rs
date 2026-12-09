@@ -415,7 +415,12 @@ pub fn exchange_withholding(
     // the handle owes an answer until one arrives.
     outstanding.note(channel, command);
     wrote.set(true);
-    match wire.write_report(&frame, left.min(WRITE_TIMEOUT))? {
+    let sent = wire.write_report(&frame, left.min(WRITE_TIMEOUT));
+    // A device already gone refuses before anything is submitted.
+    if matches!(sent, Err(Error::Absent)) {
+        wrote.set(false);
+    }
+    match sent? {
         Sent::Yes => {}
         Sent::TimedOut => {
             // Cancelled before it left, so nothing is owed. Treating a write

@@ -107,6 +107,19 @@ pub struct Journal {
     /// verify, 3).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub exits: std::collections::BTreeMap<u32, String>,
+    /// When it was claimed and when it ended (wall clock, nanoseconds since
+    /// the epoch): a request that arrived between them arrived while it ran,
+    /// and is answered busy whenever it's picked up (F2's seventh verify, 5).
+    #[serde(default)]
+    pub claimed_ns: Option<u64>,
+    #[serde(default)]
+    pub ended_ns: Option<u64>,
+}
+
+/// Now on the wall clock, in nanoseconds since the epoch (a file's mtime is
+/// on the same clock).
+pub fn wall_ns() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
 }
 
 #[derive(Debug)]
@@ -264,6 +277,8 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         left_in_update_mode: false,
         held_from: None,
         exits: Default::default(),
+        claimed_ns: Some(wall_ns()),
+        ended_ns: None,
     };
     write_journal(&dir, &j)?;
     let mut t = Txn { dir, journal: j };
@@ -275,6 +290,13 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
 
 impl Txn {
     pub fn set(&mut self, phase: Phase) -> Result<(), String> {
+        // Its end, once: when it first reaches done, cancelled or failed; a
+        // reopening (Restore Again) clears it.
+        if phase.finished() {
+            self.journal.ended_ns.get_or_insert_with(wall_ns);
+        } else {
+            self.journal.ended_ns = None;
+        }
         self.journal.phase = phase;
         write_journal(&self.dir, &self.journal)
     }
@@ -720,10 +742,6 @@ pub struct Recovery {
     /// Held, unreadable or contradicted: each blocks every new update until
     /// the owner settles it.
     pub blocked: Vec<(PathBuf, String)>,
-    /// The updates a stop interrupted (unfinished when this ran): a request
-    /// waiting in the inbox arrived while one of them ran, and is answered
-    /// busy (F2's fourth verify, 7).
-    pub interrupted: Vec<String>,
 }
 
 /// At the agent's start, under the board lock (its guard the witness: no live
@@ -735,12 +753,8 @@ pub struct Recovery {
 /// directory made); the rest returned, open or blocked.
 pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
     let mut found = Recovery::default();
-    for (id, dir) in transaction_dirs(root)? {
-        let state = classify(&dir)?;
-        if matches!(state, State::StoppedUnrecorded(_) | State::BeforeDecision(_) | State::AuthorizedNotStarted(_) | State::Open(_)) {
-            found.interrupted.push(id);
-        }
-        match state {
+    for (_, dir) in transaction_dirs(root)? {
+        match classify(&dir)? {
             State::Finished(_) | State::Unjournaled { marked: true } => {}
             State::StoppedUnrecorded(mut t) => {
                 let at = phase_name(&t.journal.phase);
@@ -769,22 +783,23 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
     Ok(found)
 }
 
-/// The updates that stand interrupted, by classification alone (nothing is
-/// changed): unfinished, or a claim never journaled that isn't the owner's
-/// Cancel. A request waiting beside one arrived while it ran.
-pub fn interrupted(root: &Path) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    for (id, dir) in transaction_dirs(root)? {
-        let hit = match classify(&dir)? {
-            State::StoppedUnrecorded(_) | State::BeforeDecision(_) | State::AuthorizedNotStarted(_) | State::Open(_) => true,
-            State::Unjournaled { marked: false } => decision(&dir)? != Some(Decision::Cancel),
-            _ => false,
-        };
-        if hit {
-            out.push(id);
+/// Another update that ran when a request arrived (`arrived_ns`, its file's
+/// time): claimed before it and not ended until after it. Such a request is
+/// answered busy whenever it's picked up, whatever restarts came between: the
+/// journals are the record (F2's seventh verify, 5).
+pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<String>, String> {
+    for (other, dir) in transaction_dirs(root)? {
+        if other == id {
+            continue;
+        }
+        let Ok(j) = read_journal(&dir) else { continue };
+        if let Some(claimed) = j.claimed_ns {
+            if claimed <= arrived_ns && j.ended_ns.is_none_or(|e| arrived_ns <= e) {
+                return Ok(Some(other));
+            }
         }
     }
-    Ok(out)
+    Ok(None)
 }
 
 /// The owner's retry of `id` (a hold at or past `flashing`, or Restore

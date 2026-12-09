@@ -346,7 +346,7 @@ final class FirmwareUpdater: ObservableObject {
     /// quit and to repair it.
     static func busy() -> Bool {
         let status = AgentStatus.read()
-        return status.alive && (status["firmware_active"] == "true" || inFlightOnDisk())
+        return status.agentRunning && (status["firmware_active"] == "true" || inFlightOnDisk())
     }
 
     /// Another account's update, by the machine-wide marker its agent keeps
@@ -415,7 +415,7 @@ final class FirmwareUpdater: ObservableObject {
         let fm = FileManager.default
         guard let ids = try? fm.contentsOfDirectory(atPath: stateDir.path) else { return nil }
         var best: (Date, String)?
-        for id in ids where id.hasPrefix("app-") {
+        for id in ids where id.hasPrefix("app-") && isTransaction(id) {
             let url = stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
             guard let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) else { continue }
             let open: Bool

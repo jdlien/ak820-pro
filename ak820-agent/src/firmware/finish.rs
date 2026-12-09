@@ -44,11 +44,6 @@ pub enum Reaped {
     Running,
     /// Started by this process and ended: its exit code, or "signal".
     Exited(String),
-    /// Started by another process that still runs (or can't be told gone):
-    /// it reaps the exit, and holds it (F2's fifth verify, 3).
-    ElsewhereLive(i32),
-    /// Who started it can't be read: its exit can't be placed.
-    Unknown(String),
 }
 
 /// What finishing needs beyond F1's [`Hardware`].
@@ -220,15 +215,8 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str, device: Opti
     let held = match reaped {
         Reaped::Exited(code) => Some(code.clone()),
         Reaped::Running if seen.is_none() => return None,
-        Reaped::ElsewhereLive(pid) if seen.is_none() => {
-            return lost(format!(
-                "its exit is with the process that started it (PID {pid}), which still runs: try again there, or once it has ended"
-            ))
-        }
-        Reaped::Unknown(why) if seen.is_none() => return lost(format!("who started the flasher can't be read ({why}): its exit can't be placed")),
         _ => None,
     };
-    let recorded = seen.is_some();
     for code in [seen, held].into_iter().flatten() {
         if code != r.exit.to_string() {
             return lost(format!("the result says exit {} and the process exited {code}", r.exit));
@@ -252,13 +240,12 @@ fn judge(attempt: &Path, sha256: &str, length: u64, location: &str, device: Opti
     if device.is_none_or(|d| d != w.registry_id) {
         return lost(format!("the flasher was given update-mode device {}, not the one authorized ({device:?})", w.registry_id));
     }
-    // No exit record anywhere, and the process that started it is gone: it
-    // outlived its launcher (its parent at the end was launchd), or its
-    // launcher reaped it and the record was lost (its parent at the end was
-    // still the launcher). Only the first stands alone (F2's sixth verify, 2).
-    if !recorded && matches!(reaped, Reaped::NotOurs) && w.launcher != 0 && r.parent == w.launcher {
-        return lost(format!("its launcher (PID {}) reaped it, and its record of the exit is lost", w.launcher));
-    }
+    // The result is the authority: the fork writes it only after its last
+    // command to the board and after closing the device, so an exit that
+    // disagrees with a result on disk can only be a signal after that, which
+    // changes nothing the keyboard holds. A recorded exit that disagrees still
+    // holds (a fork that misbehaves); no record anywhere never does (F2's
+    // seventh verify, 2: the decision recorded in the review).
     // A test attempt (a byte flipped in transit) is never a flash.
     if w.test_flip >= 0 && r.exit == 0 {
         return lost(format!("a test attempt (byte {} flipped) reported a flash: that can't be", w.test_flip));
@@ -308,11 +295,16 @@ fn wait_writer(
                     // land a moment after it's gone.
                     let since = *dead_at.get_or_insert_with(Instant::now);
                     if since.elapsed() >= timing.reaper_grace {
-                        if let Some(e) = judge(attempt, sha256, length, location, device, &reaped()?) {
+                        // Gone, and still no exit in this process: the
+                        // result is the authority (above), and stands alone.
+                        let seen = match reaped()? {
+                            Reaped::Running => Reaped::NotOurs,
+                            other => other,
+                        };
+                        if let Some(e) = judge(attempt, sha256, length, location, device, &seen) {
                             return Ok(e);
                         }
-                        let what = if evidence::result(attempt).ok().flatten().is_some() { "its exit unrecorded" } else { "without its result" };
-                        return Ok(Ended::Lost(format!("the flasher (PID {}) ended {what}", w.pid)));
+                        return Ok(Ended::Lost(format!("the flasher (PID {}) ended without its result", w.pid)));
                     }
                 }
                 if started.elapsed() > timing.writer_limit {
@@ -332,9 +324,13 @@ fn wait_writer(
 /// Whether any attempt so far may have changed the board: one that started
 /// an erase or programmed, or one whose result is missing or unreadable.
 fn erased_any(t: &Txn) -> bool {
-    (1..=t.journal.attempts).any(|k| match evidence::result(&t.dir.join(format!("attempt-{k}"))) {
-        Ok(Some(r)) => r.erase_started || r.programmed,
-        _ => true,
+    (1..=t.journal.attempts).any(|k| {
+        let a = t.dir.join(format!("attempt-{k}"));
+        !never_started(&a)
+            && match evidence::result(&a) {
+                Ok(Some(r)) => r.erase_started || r.programmed,
+                _ => true,
+            }
     })
 }
 
@@ -365,26 +361,27 @@ fn known_exit(t: &mut Txn, hw: &impl Finish, k: u32) -> Result<Reaped, String> {
             }
             Ok(r)
         }
-        Reaped::Running | Reaped::ElsewhereLive(_) | Reaped::Unknown(_) => Ok(r),
-        Reaped::NotOurs => {
-            if let Some(c) = t.journal.exits.get(&k) {
-                return Ok(Reaped::Exited(c.clone()));
-            }
-            // Started by another process: if it still runs, the exit is its.
-            let a = t.dir.join(format!("attempt-{k}"));
-            let text = match read_regular(&a.join(evidence::COORDINATOR)) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Reaped::NotOurs),
-                Err(e) => return Ok(Reaped::Unknown(e.to_string())),
-            };
-            let who: Vec<i64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-            Ok(match who[..] {
-                [pid, s, u] if hw.writer_state(pid as i32, s, u) != Liveness::Dead => Reaped::ElsewhereLive(pid as i32),
-                [_, _, _] => Reaped::NotOurs,
-                _ => Reaped::Unknown(format!("a malformed record {text:?}")),
-            })
-        }
+        Reaped::Running => Ok(r),
+        Reaped::NotOurs => Ok(t.journal.exits.get(&k).map_or(Reaped::NotOurs, |c| Reaped::Exited(c.clone()))),
     }
+}
+
+/// The writer's coordinator as recorded beside its evidence: its PID and
+/// start time. For the record (the gate's teardown evidence), not a decision.
+fn coordinator(attempt: &Path) -> Option<(i32, i64, i64)> {
+    let text = read_regular(&attempt.join(evidence::COORDINATOR)).ok()?;
+    match text.split_whitespace().map(str::parse::<i64>).collect::<Result<Vec<_>, _>>().ok()?[..] {
+        [pid, s, u] => Some((pid as i32, s, u)),
+        _ => None,
+    }
+}
+
+/// An attempt whose flasher provably never started: its coordinator's
+/// marker, and neither `writer.json` nor a result.
+fn never_started(attempt: &Path) -> bool {
+    std::fs::symlink_metadata(attempt.join(evidence::NOT_STARTED)).is_ok_and(|m| m.file_type().is_file())
+        && matches!(evidence::writer(attempt), Ok(None))
+        && matches!(evidence::result(attempt), Ok(None))
 }
 
 /// The target build's layer count, from the kept signed feed (0, which no
@@ -496,6 +493,35 @@ pub fn finish(
                         other => return hold(t, format!("attempt-{} beside attempt {n}'s {other:?}", n + 1)),
                     }
                 }
+                // Its flasher provably never started (the spawn failed and
+                // its coordinator stopped before journaling that): nothing
+                // ran in this attempt (F2's seventh verify, 4).
+                if never_started(&attempt) {
+                    let here = hw.bootloader_id_at(&location).ok().flatten();
+                    if !erased_any(t) {
+                        t.journal.left_in_update_mode = here == Some(device);
+                        t.journal.notes.push("the flasher never started; nothing was written".into());
+                        t.fail("flashing", "the flasher never started")?;
+                        return Ok(t.journal.phase.clone());
+                    }
+                    return hold(t, format!("attempt {n}'s flasher never started, after an earlier attempt's erase: the keyboard may be erased"));
+                }
+                // On a resume, the writer seen running after its coordinator
+                // is gone: the gate's teardown evidence, noted once.
+                if resumed {
+                    if let (Ok(Some(w)), Some((cpid, cs, cu))) = (evidence::writer(&attempt), coordinator(&attempt)) {
+                        if hw.writer_state(cpid, cs, cu) == Liveness::Dead && hw.writer_state(w.pid, w.start_sec, w.start_usec) == Liveness::Alive {
+                            t.journal.notes.push(format!(
+                                "attempt {n}: the writer (PID {}, started {}.{:06}) runs on after its coordinator (PID {cpid}) is gone; seen by PID {}",
+                                w.pid,
+                                w.start_sec,
+                                w.start_usec,
+                                std::process::id()
+                            ));
+                            super::txn::write_journal(&t.dir, &t.journal)?;
+                        }
+                    }
+                }
                 say(&format!("flashing (attempt {n}): waiting for the flasher"));
                 let ended = wait_writer(&attempt, &sha256, length, &location, Some(device), hw, &mut || known_exit(t, hw, n), timing)?;
                 match ended {
@@ -527,7 +553,8 @@ pub fn finish(
                             std::fs::create_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?;
                             t.journal.attempts = n + 1;
                             t.set(Phase::Flashing)?;
-                            if let Err(e) = hw.start_flasher(&next, &location, device, &image, length, &sha256) {
+                            let not_after = authorized.expect("soon").at + RETRY_WINDOW;
+                            if let Err(e) = hw.start_flasher(&next, &location, device, &image, length, &sha256, not_after) {
                                 return hold(t, format!("the flasher's start, attempt {}: {e}", n + 1));
                             }
                             continue;
@@ -552,7 +579,13 @@ pub fn finish(
             Phase::Flashed | Phase::Restoring if board.is_none() => {
                 // On a resume, the evidence again before anything is restored.
                 let attempt = t.dir.join(format!("attempt-{}", t.journal.attempts));
-                let seen = known_exit(t, hw, t.journal.attempts)?;
+                // Past the flash, its writer's end is established: an exit
+                // this process hasn't reaped yet is no record (the result
+                // is the authority), not a reason to wait.
+                let seen = match known_exit(t, hw, t.journal.attempts)? {
+                    Reaped::Running => Reaped::NotOurs,
+                    other => other,
+                };
                 match judge(&attempt, &sha256, length, &location, Some(device), &seen) {
                     Some(Ended::Verified) => {}
                     Some(Ended::Lost(why)) => return hold(t, why),

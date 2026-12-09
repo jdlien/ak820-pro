@@ -80,6 +80,8 @@ pub struct BootloaderSeen {
     /// The registry's entry for the update mode at the location, when it was
     /// alone there: the device instance the decision is about.
     pub id: Option<u64>,
+    /// When the power was read, on [`Hardware::clock`].
+    pub power_at: Duration,
 }
 
 /// What the update needs from the machine, beyond the board's handle.
@@ -102,7 +104,10 @@ pub trait Hardware {
     /// evidence, the location, the verified image, its length and SHA-256.
     /// The flasher checks the length and digest itself, on the bytes it will
     /// program.
-    fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String>;
+    /// `not_after`: on [`Hardware::clock`], the last moment the flasher may
+    /// send a destructive command (the admitted power reading's window).
+    #[allow(clippy::too_many_arguments)]
+    fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str, not_after: Duration) -> Result<(), String>;
 }
 
 pub struct Inputs<'a> {
@@ -540,8 +545,12 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     std::fs::create_dir(&attempt).map_err(|e| format!("{}: {e}", attempt.display()))?;
     t.set(Phase::Flashing)?;
     let id = seen.id.expect("identified");
-    let at = hw.clock();
-    if let Err(e) = hw.start_flasher(&attempt, &location, id, &kept_image, build.length, &build.sha256) {
+    // The power reading's own time: every erase of this update happens
+    // inside its window, checked by the flasher at the erase itself (F2's
+    // seventh verify, 3).
+    let at = seen.power_at;
+    let not_after = at + super::finish::RETRY_WINDOW;
+    if let Err(e) = hw.start_flasher(&attempt, &location, id, &kept_image, build.length, &build.sha256, not_after) {
         // The start's own failure: the flasher never ran (a spawn that
         // fails ran nothing). Recorded as such, the keyboard is intact and
         // sent back (F2's sixth verify, 4); if even that record fails, held.
@@ -677,6 +686,8 @@ mod tests {
         /// The clock that counts sleep, and whether a flasher fails to start.
         now: Cell<Duration>,
         start_fails: Cell<bool>,
+        /// Each started flasher's deadline.
+        not_after: RefCell<Vec<Duration>>,
     }
 
     impl Hw {
@@ -690,6 +701,7 @@ mod tests {
                     bootloaders: 1,
                     power: Power::Usb,
                     power_age: Duration::from_secs(5),
+                    power_at: Duration::from_secs(995),
                     id: Some(7),
                 },
                 flashes: Cell::new(0),
@@ -704,6 +716,7 @@ mod tests {
                 kb_ids: RefCell::new(VecDeque::new()),
                 now: Cell::new(Duration::from_secs(1000)),
                 start_fails: Cell::new(false),
+                not_after: RefCell::new(Vec::new()),
             }
         }
         fn seeing(f: impl FnOnce(&mut BootloaderSeen)) -> Hw {
@@ -743,8 +756,9 @@ mod tests {
         fn clock(&self) -> Duration {
             self.now.get()
         }
-        fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str) -> Result<(), String> {
+        fn start_flasher(&self, attempt: &Path, location: &str, bootloader_id: u64, image: &Path, length: u64, sha256: &str, not_after: Duration) -> Result<(), String> {
             assert_eq!(bootloader_id, 7, "the seen instance");
+            self.not_after.borrow_mut().push(not_after);
             if self.start_fails.get() {
                 return Err("the spawn failed".into());
             }
@@ -1501,15 +1515,15 @@ mod tests {
     fn the_live_caller_waits_for_the_exit_it_reaped_and_it_must_agree() {
         use crate::firmware::evidence;
         use crate::firmware::finish::Reaped;
-        // The result says done, the writer's gone, and its reaper never
-        // records an exit: held, never restored.
+        // The result says done, the writer's gone, and no exit was ever
+        // recorded: the live caller waits its grace, then the result, the
+        // authority, stands alone.
         let rig = Rig::new("f2-no-exit");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
         let a1 = t.dir.join("attempt-1");
         std::fs::remove_file(a1.join(evidence::EXIT)).unwrap();
         hw.reaped.borrow_mut().insert(a1.clone(), Reaped::Running);
-        let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
-        assert!(matches!(&phase, Phase::Held { why } if why.contains("exit unrecorded")), "{phase:?}");
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         // Killed by a signal after its result: held.
         let rig = Rig::new("f2-signal");
         let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
@@ -1638,18 +1652,6 @@ mod tests {
     }
 
     #[test]
-    fn recovery_names_the_updates_a_stop_interrupted() {
-        // Handed off and never finished: the agent stopped mid-flash.
-        let rig = Rig::new("f2-interrupted");
-        let (_hw, _t, _) = handed_off(&rig, "u1", vec![OK]);
-        // And an earlier one, finished.
-        let lock = txn::try_lock_board(&rig.root.join("own.lock")).unwrap().unwrap();
-        let rec = txn::recover(&rig.root.join("txn"), &lock).unwrap();
-        assert_eq!(rec.interrupted, vec!["u1".to_string()]);
-        assert_eq!(rec.open.len(), 1);
-    }
-
-    #[test]
     fn a_keymap_retry_never_writes_to_a_replacement_keyboard() {
         // The returned keyboard reads as entry 1; its keymap write fails at
         // the transport; at the reopen, another keyboard (entry 2) is there.
@@ -1665,40 +1667,6 @@ mod tests {
         back.keymap_fails.set(true);
         let phase = finish(&mut t, &hw, &test_key::public(), None, false, &quick(), &mut |_| {}).unwrap();
         assert!(matches!(&phase, Phase::Failed { at, why } if at == "restoring" && why.contains("3 attempts")), "{phase:?}");
-    }
-
-    #[test]
-    fn a_live_coordinator_elsewhere_holds_the_exit() {
-        use crate::firmware::evidence;
-        // Another process started the flasher and still runs: its exit is
-        // that process's, so a resume here holds rather than take the result.
-        let rig = Rig::new("f2-elsewhere");
-        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
-        let a1 = t.dir.join("attempt-1");
-        std::fs::remove_file(a1.join(evidence::EXIT)).unwrap();
-        hw.reaped.borrow_mut().clear();
-        std::fs::write(a1.join(evidence::COORDINATOR), "4242 1 2\n").unwrap();
-        hw.alive.set(true);
-        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
-        assert!(matches!(&phase, Phase::Held { why } if why.contains("still runs")), "{phase:?}");
-        // Once it's gone, nobody holds an exit: the result stands.
-        hw.alive.set(false);
-        t.retry_by_owner().unwrap();
-        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
-    }
-
-    #[test]
-    fn interrupted_names_unfinished_updates_and_not_the_owners_cancel() {
-        let rig = Rig::new("f2-interrupted-list");
-        let (_hw, _t, _) = handed_off(&rig, "u1", vec![OK]);
-        let root = rig.root.join("txn");
-        // The owner's Cancel before any claim: a directory with only it.
-        let c = root.join("c1");
-        std::fs::create_dir(&c).unwrap();
-        txn::decide(&c, Decision::Cancel).unwrap();
-        // A claim that never journaled, and no Cancel: interrupted.
-        std::fs::create_dir(root.join("x1")).unwrap();
-        assert_eq!(txn::interrupted(&root).unwrap(), vec!["u1".to_string(), "x1".to_string()]);
     }
 
     /// The live caller's authorization for `t`, at the fake's clock now.
@@ -1742,34 +1710,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_exit_its_launcher_reaped_holds_and_one_that_outlived_it_stands() {
-        use crate::firmware::evidence;
-        let set = |t: &Txn, launcher: i32, parent: i32| {
-            let a = t.dir.join("attempt-1");
-            std::fs::remove_file(a.join(evidence::EXIT)).unwrap();
-            let w = a.join(evidence::WRITER);
-            let text = std::fs::read_to_string(&w).unwrap().replace("\"registry_id\": 7,", &format!("\"registry_id\": 7,\n  \"launcher\": {launcher},"));
-            std::fs::write(&w, text).unwrap();
-            let r = a.join(evidence::RESULT);
-            let text = std::fs::read_to_string(&r).unwrap().replace("\"detail\": \"\",", &format!("\"detail\": \"\",\n  \"parent\": {parent},"));
-            std::fs::write(&r, text).unwrap();
-        };
-        // Its parent at the end was its launcher: the launcher reaped it.
-        let rig = Rig::new("f2-reaped-lost");
-        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
-        set(&t, 500, 500);
-        hw.reaped.borrow_mut().clear();
-        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
-        assert!(matches!(&phase, Phase::Held { why } if why.contains("record of the exit is lost")), "{phase:?}");
-        // launchd's: it outlived its launcher; nobody holds an exit.
-        let rig = Rig::new("f2-outlived");
-        let (hw, mut t, _) = handed_off(&rig, "u1", vec![OK]);
-        set(&t, 500, 1);
-        hw.reaped.borrow_mut().clear();
-        assert_eq!(finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
-    }
-
-    #[test]
     fn a_flasher_that_never_started_fails_and_sends_the_keyboard_back() {
         let rig = Rig::new("f2-not-started");
         let hw = Hw::good();
@@ -1779,5 +1719,54 @@ mod tests {
         let j = txn::read_journal(&rig.txn("n1")).unwrap();
         assert!(j.left_in_update_mode);
         assert!(txn::ended_untouched(&rig.txn("n1")).is_ok(), "nothing ran: provably untouched");
+    }
+
+    #[test]
+    fn every_erase_carries_the_power_readings_window() {
+        // The first attempt's deadline: the reading's time plus the window.
+        let rig = Rig::new("f2-not-after");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![BAD_SUM, OK]);
+        let want = Duration::from_secs(995) + crate::firmware::finish::RETRY_WINDOW;
+        assert_eq!(hw.not_after.borrow().as_slice(), &[want]);
+        // The retry's, the same: one reading, one window.
+        let a = crate::firmware::finish::Authorized { at: Duration::from_secs(995), ..live(&t, &hw) };
+        assert_eq!(finish(&mut t, &hw, &test_key::public(), Some(&a), false, &quick(), &mut |_| {}).unwrap(), Phase::Done);
+        assert_eq!(hw.not_after.borrow().as_slice(), &[want, want]);
+    }
+
+    #[test]
+    fn a_never_started_attempt_found_by_recovery_fails_and_sends_back() {
+        use crate::firmware::evidence;
+        // The coordinator recorded not-started and died before journaling
+        // the failure: the journal still says flashing.
+        let rig = Rig::new("f2-not-started-recovery");
+        let (hw, mut t, _) = handed_off(&rig, "u1", vec![]);
+        let a1 = t.dir.join("attempt-1");
+        let _ = std::fs::remove_file(a1.join(evidence::WRITER));
+        std::fs::write(a1.join(evidence::NOT_STARTED), "the spawn failed\n").unwrap();
+        let phase = finish(&mut t, &hw, &test_key::public(), None, true, &quick(), &mut |_| {}).unwrap();
+        assert!(matches!(&phase, Phase::Failed { at, why } if at == "flashing" && why.contains("never started")), "{phase:?}");
+        assert!(t.journal.left_in_update_mode, "the same device alone there: sent back");
+        assert!(txn::ended_untouched(&t.dir).is_ok());
+    }
+
+    #[test]
+    fn a_request_that_arrived_while_another_ran_is_busy() {
+        let rig = Rig::new("f2-arrived");
+        let (_hw, t, _) = handed_off(&rig, "u1", vec![OK]);
+        let root = rig.root.join("txn");
+        let claimed = t.journal.claimed_ns.expect("claimed");
+        // While it runs (not ended): busy.
+        assert_eq!(txn::arrived_during(&root, "b1", claimed + 1).unwrap(), Some("u1".to_string()));
+        // Before it: not.
+        assert_eq!(txn::arrived_during(&root, "b1", claimed - 1).unwrap(), None);
+        // Its own ID: never its own blocker.
+        assert_eq!(txn::arrived_during(&root, "u1", claimed + 1).unwrap(), None);
+        // Once ended: busy only up to its end.
+        let mut t = Txn { dir: t.dir.clone(), journal: txn::read_journal(&t.dir).unwrap() };
+        t.set(Phase::Done).unwrap();
+        let ended = t.journal.ended_ns.expect("ended");
+        assert_eq!(txn::arrived_during(&root, "b1", ended).unwrap(), Some("u1".to_string()));
+        assert_eq!(txn::arrived_during(&root, "b1", ended + 1).unwrap(), None);
     }
 }

@@ -43,6 +43,31 @@ struct AgentStatus: Equatable {
         return String(cString: buf).hasSuffix("/ak820-agent")
     }
 
+    /// An agent of this account runs: the status file's PID, or, when that
+    /// names a dead predecessor or none (a replacement recovering before its
+    /// first status write), any process running an `ak820-agent` executable
+    /// as this user (F2's seventh verify, 6).
+    var agentRunning: Bool {
+        alive || AgentStatus.anyAgentProcess()
+    }
+
+    static func anyAgentProcess() -> Bool {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return true } // can't be told: assume it runs
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard n > 0 else { return true }
+        let me = getuid()
+        for pid in pids.prefix(Int(n)) where pid > 0 {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == me else { continue }
+            var buf = [CChar](repeating: 0, count: 4096)
+            if proc_pidpath(pid, &buf, UInt32(buf.count)) > 0, String(cString: buf).hasSuffix("/ak820-agent") { return true }
+        }
+        return false
+    }
+
     /// The firmware build token, only if it was read from the board on USB now
     /// (after the board last appeared), not left from an earlier board.
     var currentBuildToken: String? {

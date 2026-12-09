@@ -96,21 +96,28 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     /// (a "Ready to Install" left open, a dismissal), so the quit waits for
     /// any firmware update (F2's sixth verify, 6).
     nonisolated func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) {
-        Task { @MainActor in self.pendingInstall = true }
+        // On the main thread already (Sparkle calls its delegate there): set
+        // now, not on a later turn a quit could beat.
+        MainActor.assumeIsolated { self.pendingInstall = true }
+    }
+
+    /// The update cycle failed or was cancelled: no install waits at quit.
+    nonisolated func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        MainActor.assumeIsolated { self.pendingInstall = false }
     }
 
     /// Dismissed while installing: Sparkle still installs it at quit (its
     /// header says so), so the quit waits as for an automatic one.
     nonisolated func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
         if choice == .dismiss && state.stage == .installing {
-            Task { @MainActor in self.pendingInstall = true }
+            MainActor.assumeIsolated { self.pendingInstall = true }
         }
     }
 
     /// Sparkle installs this when the app quits: the quit waits for any
     /// firmware update, so the bundle isn't replaced under one.
     nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        Task { @MainActor in self.pendingInstall = true }
+        MainActor.assumeIsolated { self.pendingInstall = true }
         return false
     }
 

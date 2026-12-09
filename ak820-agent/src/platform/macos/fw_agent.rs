@@ -546,10 +546,6 @@ fn run(
     }
     let root = root();
     let say_rec = |m: &str| note(m.to_string());
-    // Requests waiting while an update was interrupted arrived while it ran:
-    // answered busy, durably, before recovery settles it (F2's fifth verify,
-    // 6). This request among them.
-    let refused_busy = answer_waiting_busy(&root)?.contains(&id.to_string());
     let recovery = txn::recover(&root, &lock)?;
     for (dir, why) in &recovery.blocked {
         note(format!("held: {} ({why})", dir.display()));
@@ -563,7 +559,7 @@ fn run(
             note(format!("{tid}: {m}"));
             set_status(&tid, "resuming", m);
         };
-        let hw = MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true) };
+        let hw = MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m))?;
         settle(&t.dir, &flasher, &say);
         note(format!("{tid}: {}", txn::phase_name(&p)));
@@ -597,15 +593,12 @@ fn run(
             note(format!("{rid}: {m}"));
             set_status(rid, "retrying", m);
         };
-        let hw = MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true) };
+        let hw = MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m));
         settle(&t.dir, &flasher, &say);
         return p.map(|p| format!("{rid}: {}", txn::phase_name(&p)));
     }
     let Some(path) = request else { return Ok("recovery done".into()) };
-    if refused_busy {
-        return Err("busy: another keyboard update was running when the agent stopped".into());
-    }
     let dir = root.join(id);
     let result = run_request(path, id, &root, &lock, &flasher, note, set_status);
     // Whatever the path out: its own record settled, and a Cancel that won
@@ -645,6 +638,16 @@ fn run_request(
     if let Some(o) = pipeline::recorded(&root, id) {
         return Ok(format!("{id}: already run: {o:?}"));
     }
+    // It arrived while another update ran: busy, as the running agent would
+    // have answered it, whatever restarts came between.
+    let arrived = std::fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    if let Some(other) = txn::arrived_during(&root, id, arrived)? {
+        return Err(format!("busy: another keyboard update ({other}) was running when this one was asked for"));
+    }
     // Earlier updates standing block it before anything is marked or opened.
     let blockers = txn::blockers(&root)?;
     if !blockers.is_empty() {
@@ -667,6 +670,7 @@ fn run_request(
             source.and_then(|tok| feed::tag_of(tok, app.feed.as_bytes(), app.feed_sig.trim(), &feed::UPDATE_KEY)).as_deref(),
         ),
         left: std::cell::Cell::new(false),
+        test_flip: false,
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     let stamp = crate::logfile::stamp(&super::host::SystemHost);
@@ -693,37 +697,6 @@ fn run_request(
         Err(e) => Err(e),
     };
     result
-}
-
-/// Every request waiting in the inbox while an update stands interrupted (an
-/// agent or a CLI stopped mid-update): it arrived while that one ran, so it's
-/// answered busy, published before recovery settles the interrupted one.
-/// Called by both recovery entry points, the agent and `firmware resume`.
-/// The IDs answered.
-pub fn answer_waiting_busy(root: &Path) -> Result<Vec<String>, String> {
-    let interrupted = txn::interrupted(root)?;
-    if interrupted.is_empty() {
-        return Ok(Vec::new());
-    }
-    let why = format!("busy: another keyboard update ({}) was running when the agent stopped", interrupted.join(", "));
-    answer_all_waiting(root, &interrupted, &why)
-}
-
-/// Every request waiting in the inbox (none of `except`, none with a record
-/// or an answer) answered busy with `why`: the IDs answered. A listing that
-/// fails is an error.
-pub fn answer_all_waiting(root: &Path, except: &[String], why: &str) -> Result<Vec<String>, String> {
-    let mut answered = Vec::new();
-    for (other, _) in inbox_scan(&inbox(), ".json")? {
-        if except.contains(&other) || root.join(&other).exists() || inbox().join(format!("{other}.refused")).exists() {
-            continue;
-        }
-        if !answer_busy(root, &other, why) {
-            return Err(format!("{other}: the busy answer couldn't be published"));
-        }
-        answered.push(other);
-    }
-    Ok(answered)
 }
 
 /// The end of a request's own run, under its lock: its record settled; its

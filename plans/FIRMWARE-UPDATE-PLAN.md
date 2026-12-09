@@ -16,12 +16,12 @@ part two, on the installed app, runs the fork's harmless `--test-writer`
 (it opens nothing) through two teardowns, before any real flash's teardown;
 it waits for an app build with F2's code. **The flasher's fork** is
 `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in `deps.lock`,
-`ak820pro.7`), with `--location`, `--registry-id`, `--sha256`/`--length`,
-`--reboot-only`, `--evidence`, and the tests' `--test-writer` and
-`--test-flip-byte`.
+`ak820pro.8`), with `--location`, `--registry-id`, `--sha256`/`--length`,
+`--reboot-only`, `--evidence`, `--not-after`, and the tests'
+`--test-writer` and `--test-flip-byte`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first six verifies NOT READY, every finding taken,
-the seventh verify running; the fifth and sixth found S1 part two's
+at `7ceb734` and its first seven verifies NOT READY, every finding taken,
+the eighth verify running; the fifth to seventh found S1 part two's
 procedure ready**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
@@ -442,17 +442,23 @@ Bluetooth.
     deliberate test route, `"/Applications/AK820 Agent.app/Contents/MacOS/AK820
     Agent" --test-reregister` from Terminal (it prints the job's status
     before and after, and quits); the production rule is left as it is.
-    Accepted only with the replacement agent's PID read from the status file
-    and seen to differ from the one that started the flasher (the attempt's
-    `coordinator` file), and the journal's `restoring by process PID` note
-    naming the replacement.
+    Each mid-flash teardown is accepted only with its timing shown: the
+    writer's PID and start time (`writer.json`); `Flashing device` in its
+    `flasher.log` before the teardown; the journal's note that the same
+    writer runs on after its coordinator (the attempt's `coordinator`) is
+    gone, seen by the replacement; that writer's matching result; exactly
+    one attempt; the journal's `restoring by process PID` naming the
+    replacement (the status file's PID agrees); and the cold read-back. A
+    teardown after the writer has ended is a separate case (the restart
+    restores) and doesn't count for this one.
   - The agent killed after the board returns to QMK and before the restore:
     the restart restores.
   - A replaced image (same length) and a short one: refused before the
     erase. A forced checksum failure: no restore, and the board flashed again
-    from the same verified image. Induced by the developer's switch file
-    `firmware/writer-tests/corrupt-next`, taken once by the next first
-    attempt, which passes the fork's `--test-flip-byte 4096`: one byte
+    from the same verified image. Induced by a debug build's `ak820 firmware
+    update --test-flip` (refused by a release build), bound to that one
+    update and its first attempt, which passes the fork's `--test-flip-byte
+    4096`: one byte
     flipped in what is sent, never in the checked image the expected
     checksum comes from (`ak820pro.7`; `.6` flipped both, so its board
     checksum would have matched the altered image), named in `writer.json`
