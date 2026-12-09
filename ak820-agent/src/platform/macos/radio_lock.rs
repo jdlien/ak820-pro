@@ -298,7 +298,7 @@ pub fn record_flash() -> Result<(), String> {
 
 /// Another account's flash since `since_ns`, by its record: its uid. A record
 /// that can't be read is no proof otherwise.
-pub fn flashed_elsewhere_since(since_ns: u64) -> Result<Option<u32>, String> {
+pub fn flashed_elsewhere_since(since_ns: u64) -> Result<Option<String>, String> {
     let dir = marker_dir();
     let mine = unsafe { getuid() };
     let entries = match std::fs::read_dir(&dir) {
@@ -316,7 +316,7 @@ pub fn flashed_elsewhere_since(since_ns: u64) -> Result<Option<u32>, String> {
         let text = crate::firmware::txn::read_regular(&e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
         let at: u64 = text.trim().parse().map_err(|_| format!("{}: not a time", e.path().display()))?;
         if at > since_ns {
-            return Ok(Some(uid));
+            return Ok(Some(format!("uid {uid}")));
         }
     }
     Ok(None)

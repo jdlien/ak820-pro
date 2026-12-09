@@ -361,7 +361,7 @@ fn recover_cli(
 fn retry_takes(root: &std::path::Path, id: &str, lock: &crate::firmware::txn::BoardLock) -> Result<(), String> {
     let t = crate::firmware::txn::owner_retry(root, id, lock)?;
     match plat::flashed_elsewhere_since(t.journal.first_run_ns())? {
-        Some(uid) => Err(format!("another account (uid {uid}) has flashed the keyboard since")),
+        Some(uid) => Err(format!("another account ({uid}) has flashed the keyboard since")),
         None => Ok(()),
     }
 }
@@ -444,7 +444,7 @@ pub fn firmware_retry(flags: &[&str]) -> Result<(), String> {
     let mut t = txn::owner_retry(&root, id, &lock)?;
     if let Some(uid) = plat::flashed_elsewhere_since(t.journal.first_run_ns())? {
         return Err(format!(
-            "another account (uid {uid}) has flashed the keyboard since: this update's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
+            "another account ({uid}) has flashed the keyboard since: this update's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
         ));
     }
     let dir = t.dir.clone();

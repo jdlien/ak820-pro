@@ -812,7 +812,7 @@ fn run(
         // keyboard's settings now (F2's fifteenth verify, 4).
         if let Some(uid) = plat::flashed_elsewhere_since(t.journal.first_run_ns())? {
             return Err(format!(
-                "another account (uid {uid}) has flashed the keyboard since: this update's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
+                "another account ({uid}) has flashed the keyboard since: this update's backup is older than what's on it now, and isn't restored over it (it stays on disk)"
             ));
         }
         plat::mark_update(&t.dir)?;
