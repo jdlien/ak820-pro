@@ -11,6 +11,7 @@ pub mod cli;
 pub mod daemon;
 pub mod device;
 pub mod discovery;
+pub mod fw_hw;
 pub mod host;
 pub mod install;
 pub mod instance;

@@ -180,6 +180,42 @@ fn list_of(pid: i64) -> Result<Vec<(Candidate, Io)>, String> {
     }
 }
 
+/// The `locationID` of every USB device with this VID and PID, from the
+/// registry's IOUSBHostDevice entries: nothing opened, and no HID service
+/// needed (update mode can be in IOUSB with no IOHID service, Tahoe's reason
+/// for the flasher's libusb).
+pub fn usb_locations(vid: i64, pid: i64) -> Result<Vec<i64>, String> {
+    unsafe {
+        let matching = IOServiceMatching(c"IOUSBHostDevice".as_ptr());
+        if matching.is_null() {
+            return Err("IOServiceMatching(IOUSBHostDevice) returned NULL".into());
+        }
+        add_number(matching, "idVendor", vid);
+        add_number(matching, "idProduct", pid);
+        let mut iter: io_iterator_t = 0;
+        // Consumes `matching`, success or not.
+        let kr = IOServiceGetMatchingServices(0, matching as CFDictionaryRef, &mut iter);
+        if kr != 0 {
+            return Err(format!("IOServiceGetMatchingServices: {}", ioreturn_name(kr)));
+        }
+        let iter = Io(iter);
+        let mut out = Vec::new();
+        loop {
+            let service = IOIteratorNext(iter.0);
+            if service == 0 {
+                break;
+            }
+            let service = Io(service);
+            match property(service.0, "locationID").and_then(|v| v.to_i64()) {
+                Some(l) => out.push(l),
+                None => return Err(format!("a {vid:04x}:{pid:04x} device with no locationID")),
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
 extern "C" {
     fn CFNumberCreate(
         alloc: CFAllocatorRef,

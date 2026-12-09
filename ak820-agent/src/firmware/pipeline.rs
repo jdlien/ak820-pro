@@ -162,6 +162,63 @@ pub fn read_token(wire: &impl Wire) -> Result<u32, String> {
     crate::health::Page6::decode(&reply.report).map(|p| p.build_token).map_err(|e| e.to_string())
 }
 
+/// Health's `HC_CONN`: the link, then the battery.
+pub const HC_CONN: u8 = 0x02;
+/// Health's `HC_BOOTLOADER`: a dev build's jump to update mode, `BOOT`.
+pub const HC_BOOTLOADER: u8 = 0x79;
+
+/// The supply from `HC_CONN`'s battery bytes (`ak820battery.py`'s `status`):
+/// v3 and later only (byte 31); the flags at 23 (on battery 0x01, the RGB
+/// cut 0x10, external power 0x80), the level at 24..25 (0xFFFF unknown).
+pub fn power_of(r: &[u8]) -> Power {
+    if r.len() < 32 || r[31] < 3 {
+        return Power::Unknown;
+    }
+    let flags = r[23];
+    let level = u16::from_le_bytes([r[24], r[25]]);
+    if flags & 0x01 != 0 {
+        Power::Battery { level_known: level != 0xFFFF, cut_latched: flags & 0x10 != 0 }
+    } else if flags & 0x80 != 0 {
+        Power::Usb
+    } else {
+        Power::Unknown
+    }
+}
+
+/// The board's supply, read now over its own handle; unreadable is Unknown.
+pub fn read_power(wire: &impl Wire) -> Power {
+    match exchange::exchange(wire, &Outstanding::new(), Channel::Health, HC_CONN, &[], Duration::from_secs(2), |_| {}) {
+        Ok(reply) => power_of(&reply.report),
+        Err(_) => Power::Unknown,
+    }
+}
+
+/// How a request for update mode went (`ak820bootloader.py`'s `ask`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Jump {
+    /// No answer: the board resets into update mode without one (the caller
+    /// still waits to see it).
+    Jumped,
+    /// A build without the jump (daily, fpb): the owner's `Fn`+`Esc`.
+    Unhandled,
+    /// A key moved in the last 2 s (1), or Bluetooth key releases not yet
+    /// delivered (2): ask again.
+    Busy(u8),
+    Failed(String),
+}
+
+pub fn request_bootloader(wire: &impl Wire) -> Jump {
+    use crate::hid::Error;
+    match exchange::exchange(wire, &Outstanding::new(), Channel::Health, HC_BOOTLOADER, b"BOOT", Duration::from_millis(2500), |_| {}) {
+        Ok(reply) if &reply.report[3..7] == b"BUSY" => Jump::Busy(reply.report[7]),
+        Ok(reply) => Jump::Failed(format!("an answer that isn't the jump's: {:02x?}", &reply.report[..8])),
+        Err(Error::Unhandled { .. }) => Jump::Unhandled,
+        // The splash holds 1.5 s, then the board leaves the bus mid-read.
+        Err(Error::Timeout { .. } | Error::Io { .. } | Error::Stuck) => Jump::Jumped,
+        Err(e) => Jump::Failed(e.to_string()),
+    }
+}
+
 fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1079,5 +1136,26 @@ mod tests {
         t.set(Phase::Restoring).unwrap();
         assert_eq!(finish(&mut t, &hw, true, &quick(), &mut |_| {}).unwrap(), Phase::Done);
         assert_eq!(*back.km.keymap.borrow(), *Keyboard::new().km.keymap.borrow());
+    }
+
+    #[test]
+    fn hc_conns_battery_bytes_give_the_power_and_older_ones_unknown() {
+        let mut r = vec![0u8; 32];
+        r[31] = 4;
+        r[23] = 0x80;
+        assert_eq!(power_of(&r), Power::Usb);
+        r[23] = 0x01;
+        r[24..26].copy_from_slice(&900u16.to_le_bytes());
+        assert_eq!(power_of(&r), Power::Battery { level_known: true, cut_latched: false });
+        r[23] = 0x11;
+        assert_eq!(power_of(&r), Power::Battery { level_known: true, cut_latched: true });
+        r[23] = 0x01;
+        r[24..26].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        assert_eq!(power_of(&r), Power::Battery { level_known: false, cut_latched: false });
+        r[23] = 0x00;
+        assert_eq!(power_of(&r), Power::Unknown, "neither flag");
+        r[23] = 0x80;
+        r[31] = 2;
+        assert_eq!(power_of(&r), Power::Unknown, "a firmware before the gauge's v3");
     }
 }

@@ -71,6 +71,18 @@ pub fn main() -> ExitCode {
         ["firmware", "backup", dir, flags @ ..] => firmware_backup(dir, flags),
         ["firmware", "restore", dir, flags @ ..] => return firmware_restore_main(dir, flags),
         ["firmware", "show", dir] => firmware_show(dir),
+        ["firmware", "update", flags @ ..] => firmware_update(flags),
+        ["firmware", "status"] => firmware_status(),
+        #[cfg(debug_assertions)]
+        ["firmware", "test-sign", file] => {
+            match std::fs::read(file) {
+                Ok(b) => {
+                    println!("{}", crate::firmware::feed::test_key::sign_b64(&b));
+                    Ok(())
+                }
+                Err(e) => Err(format!("{file}: {e}")),
+            }
+        }
         ["firmware", "import", dir, keymap, lighting, rest @ ..] => match rest {
             [] => firmware_import(dir, keymap, lighting, None),
             [profiles] => firmware_import(dir, keymap, lighting, Some(profiles)),
@@ -81,8 +93,8 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json]");
-            eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; every other command only reads the board)");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status");
+            eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
     };
@@ -921,6 +933,169 @@ fn firmware_restore(dir: &str, flags: &[&str]) -> Result<Option<Partial>, String
         restore::Partial::MacrosSkipped => Partial::MacrosSkipped,
         restore::Partial::Profiles(why) => Partial::Profiles(why),
     }))
+}
+
+/// The updates on this machine, and how each stands.
+fn firmware_status() -> Result<(), String> {
+    use crate::firmware::txn;
+    let root = super::daemon::state_dir().join("firmware");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        println!("no firmware updates in {}", root.display());
+        return Ok(());
+    };
+    let mut ids: Vec<String> =
+        entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| txn::valid_id(n)).collect();
+    ids.sort();
+    for id in ids {
+        let dir = root.join(&id);
+        match txn::classify(&dir)? {
+            txn::State::Blocked(why) => println!("{id}: BLOCKS new updates: {why}"),
+            s => println!("{id}: {}", match &s {
+                txn::State::Finished(p) => format!("{p:?}"),
+                txn::State::Unjournaled { .. } => "claimed, never journaled".into(),
+                txn::State::BeforeDecision(t) | txn::State::AuthorizedNotStarted(t) | txn::State::Open(t) | txn::State::StoppedUnrecorded(t) => {
+                    format!("{:?} (unfinished)", t.journal.phase)
+                }
+                txn::State::Blocked(_) => unreachable!(),
+            }),
+        }
+        if let Ok(j) = txn::read_journal(&dir) {
+            for n in &j.notes {
+                println!("    {n}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The update end to end, from the terminal: the same core the agent runs.
+fn firmware_update(flags: &[&str]) -> Result<(), String> {
+    use crate::firmware::{finish, pipeline, txn};
+    use std::path::PathBuf;
+    let (mut feed, mut sig, mut image, mut flavor, mut confirm, mut flasher, mut anyway) =
+        (None, None, None, "daily".to_string(), false, None, false);
+    #[cfg(debug_assertions)]
+    let mut test_key = false;
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        let mut val = |what: &str| it.next().map(|s| s.to_string()).ok_or_else(|| format!("firmware update: {what} needs a value"));
+        match *f {
+            "--feed" => feed = Some(val("--feed")?),
+            "--sig" => sig = Some(val("--sig")?),
+            "--image" => image = Some(val("--image")?),
+            "--flavor" => flavor = val("--flavor")?,
+            "--flasher" => flasher = Some(val("--flasher")?),
+            "--confirm-unknown" => confirm = true,
+            "--anyway" => anyway = true,
+            #[cfg(debug_assertions)]
+            "--test-key" => test_key = true,
+            other => return Err(format!("firmware update: unknown flag {other}")),
+        }
+    }
+    let (Some(feed), Some(sig), Some(image)) = (feed, sig, image) else {
+        return Err("firmware update needs --feed, --sig and --image".into());
+    };
+    let feed_bytes = std::fs::read(&feed).map_err(|e| format!("{feed}: {e}"))?;
+    let sig_text = std::fs::read_to_string(&sig).map_err(|e| format!("{sig}: {e}"))?;
+    let tag = serde_json::from_slice::<serde_json::Value>(&feed_bytes)
+        .ok()
+        .and_then(|v| v.get("tag")?.as_str().map(String::from))
+        .ok_or("the feed names no tag")?;
+    let flasher = match flasher {
+        Some(f) => PathBuf::from(f),
+        None => std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("sonixflasher"),
+    };
+    if !flasher.is_file() {
+        return Err(format!("no flasher at {} (--flasher PATH)", flasher.display()));
+    }
+    no_agent_running(anyway)?;
+
+    // One exclusive guard from recovery to the restore's end, taken before
+    // the board's handle is opened.
+    let guard = super::radio_lock::take_board_waiting(std::time::Duration::from_secs(3))?
+        .ok_or("the keyboard stayed busy for 3 s (an update, a backup or a restore, or another ak820 command using it)")?;
+    let lock = txn::BoardLock::held(guard);
+    let root = super::daemon::state_dir().join("firmware");
+    let say = |m: &str| println!("  {m}");
+    let recovered = txn::recover(&root, &lock)?;
+    for (dir, why) in &recovered.blocked {
+        println!("held: {} ({why})", dir.display());
+    }
+    for mut t in recovered.open {
+        println!("an update the agent didn't finish: {}", t.dir.display());
+        let hw = super::fw_hw::MacHw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, left: std::cell::Cell::new(true) };
+        let p = finish::finish(&mut t, &hw, true, &finish::Timing::default(), &mut |m| say(m))?;
+        println!("  -> {p:?}");
+    }
+
+    let (location, dev, token) = the_keyboard()?;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
+    let now = since.as_secs();
+    let id = format!("cli-{now}-{:09}", since.subsec_nanos());
+    let image = std::fs::canonicalize(&image).map_err(|e| format!("{image}: {e}"))?;
+    let req = txn::Request {
+        id: id.clone(),
+        source_token: format!("0x{token:08x}"),
+        location: location.clone(),
+        tag: tag.clone(),
+        flavor,
+        unknown_confirmed: confirm,
+        expires: now + 600,
+        image,
+    };
+    let stamp = local_stamp();
+    let inp = pipeline::Inputs {
+        root: &root,
+        lock: &root.join("unused.lock"),
+        feed: &feed_bytes,
+        feed_sig: sig_text.trim(),
+        now_unix: now,
+        saved: &stamp,
+    };
+    let hw = super::fw_hw::MacHw {
+        board: Some(&dev),
+        flasher: flasher.clone(),
+        txn_dir: Some(root.join(&id)),
+        say: &say,
+        left: std::cell::Cell::new(false),
+    };
+    println!("updating build 0x{token:08x} at USB location {location} to {tag} ({id})");
+    #[cfg(debug_assertions)]
+    let run = if test_key {
+        println!("  (a debug build's test key: this feed isn't the release's)");
+        pipeline::run_locked_with_key(&dev, &hw, req, &inp, lock, &crate::firmware::feed::test_key::public())?
+    } else {
+        pipeline::run_locked(&dev, &hw, req, &inp, lock)?
+    };
+    #[cfg(not(debug_assertions))]
+    let run = pipeline::run_locked(&dev, &hw, req, &inp, lock)?;
+    let _held = run.lock;
+    let dir = root.join(&id);
+    match run.outcome {
+        pipeline::Outcome::HandedOff { attempt } => {
+            println!("  flashing ({})", attempt.display());
+            let mut t = txn::Txn { dir: dir.clone(), journal: txn::read_journal(&dir)? };
+            let p = finish::finish(&mut t, &hw, false, &finish::Timing::default(), &mut |m| say(m))?;
+            for n in &t.journal.notes {
+                println!("  note: {n}");
+            }
+            println!("{id}: {p:?}");
+            println!("(the agent syncs the keyboard's clock when it next sees it)");
+            if matches!(p, txn::Phase::Done) {
+                Ok(())
+            } else {
+                Err(format!("the update ended {p:?}"))
+            }
+        }
+        other => {
+            if let Ok(j) = txn::read_journal(&dir) {
+                for n in &j.notes {
+                    println!("  note: {n}");
+                }
+            }
+            Err(format!("not flashed: {other:?}"))
+        }
+    }
 }
 
 fn firmware_import(dir: &str, keymap: &str, lighting: &str, profiles: Option<&str>) -> Result<(), String> {

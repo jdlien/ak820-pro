@@ -307,7 +307,8 @@ pub fn check_image(image: &[u8], build: &Build) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+/// Debug builds only: a release build can't verify, or sign, with this key.
+#[cfg(any(test, debug_assertions))]
 pub mod test_key {
     //! A key of the tests' own, never the update key: RFC 8032's first test
     //! vector's secret.
@@ -324,7 +325,20 @@ pub mod test_key {
 
     pub fn sign_b64(bytes: &[u8]) -> String {
         let sig = SigningKey::from_bytes(&SECRET).sign(bytes).to_bytes();
-        super::tests::base64_encode(&sig)
+        base64_encode(&sig)
+    }
+
+    pub fn base64_encode(b: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in b.chunks(3) {
+            let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+            out.push(A[(n >> 18) as usize & 63] as char);
+            out.push(A[(n >> 12) as usize & 63] as char);
+            out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
+        }
+        out
     }
 }
 
