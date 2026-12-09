@@ -314,7 +314,8 @@ function Build-Flasher {
     $env:MSYSTEM = "MINGW64"
     try {
         # mingw64 first on PATH (CLAUDE.md: the xpack toolchain's DLLs make its gcc fail silently)
-        & $bash -lc "export PATH=/mingw64/bin:`$PATH; cd '$unix' && make clean >/dev/null && OS=Windows_NT make"
+        # its output to the console, never into this function's return value
+        & $bash -lc "export PATH=/mingw64/bin:`$PATH; cd '$unix' && make clean >/dev/null && OS=Windows_NT make" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "building the flasher failed" }
     } finally { $env:MSYSTEM = $was }
     $exe = Join-Path $fork "sonixflasher.exe"
