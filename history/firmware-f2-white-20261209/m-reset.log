@@ -1,0 +1,31 @@
+board busy: a key moved in the last 2 s; retrying
+board busy: a key moved in the last 2 s; retrying
+board busy: a key moved in the last 2 s; retrying
+jump sent: no reply, so the board is resetting into its bootloader
+06:21:17 bootloader at location 51589632, registry id 0x10cf20d22
+Returning the device 0x0c45/0x7140 at 51589632 to user mode; nothing is erased.
+
+
+Opening device...
+
+Device opened successfully...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0x0000 Received: 0xFFFF.
+Updating Code Option Table from 0x0000 to 0xFFFF
+Device failed to init, re-trying in 3 seconds. Attempt 1 of 5...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0xFFFF Received: 0xFFFF.
+
+Flashing done. Rebooting.
+Device returned to user mode.
+06:21:21 QMK back: 51589632 0x10cf20ec8

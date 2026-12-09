@@ -85,13 +85,30 @@ Programming takes about 1.6 s (16 KiB every 0.1 s). So the teardown
 fires at the first progress line past 0, and the replacement saw the writer
 within about 0.5 s of it.
 
+## Through the window, and a release build through `Fn`+`Esc` (06:14-06:21, JD at the board)
+
+JD put v0.6.0's own signed feed on the v0.6.0 release
+(`scripts/release-firmware-feed.sh v0.6.0 --to v0.6.0`). The released v0.6.0
+app has no updater, so no one else sees it. The app was switched on with
+`FirmwareUpdatesEnabled` and relaunched to read the feed.
+
+| | Case | Result |
+|---|---|---|
+| N | JD's update from the window (F3's core): white's dev build to the v0.6.0 release (`app-1796818462-1658727561`) | The window offered v0.6.0 for a development build. JD kept the usual panel, confirmed, and clicked Update. The jump, one attempt, checksum OK, restored and read back. **Done in 18 s**; white ran `0xd9f6c353`, the release binary. |
+| M | From that release build, which has no jump, back to `db2499171c` dev through `Fn`+`Esc` (CLI, `feed-b`) | The update asked for `Fn`+`Esc` at 06:15:44 and waited. JD pressed it about five minutes later, and the flash began at 06:20:48. **Done**, `0x6536cbc3`, identical to the 04:29 backup after a restart. |
+
+JD's notes on the window: it can't be moved (it opens as a sheet over the
+main window), two lines are cut off, and the text needs serious copy
+editing; the finished screen shows the agent's log notes. Taken in the next
+commit.
+
 **White ends on `db2499171c` dev (`0x6536cbc3`), where it started**, its
 keymap, lighting and profiles identical to the 04:29 backup.
 
 ## Not covered here
 
-- **A release build through `Fn`+`Esc`:** needs JD's hand.
 - **QMK late to return, and a second keyboard in update mode:** can't be
   arranged with no hands or a second board.
-- **F3, the window:** the app reads its feed only from the latest GitHub
-  release, which has none yet.
+- **F3's other cases:** quitting and reopening the app mid-update, a
+  duplicate request, Cancel at the handoff, the stale repair and a Sparkle
+  update arriving mid-update.
