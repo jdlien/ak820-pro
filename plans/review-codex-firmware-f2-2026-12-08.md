@@ -320,3 +320,25 @@ account marker naming an ended update is cleanup owed; the sheet says
 settings are captured when the update starts. The Sparkle limit's record
 corrected (above).
 
+**Thirteenth (NOT READY at `8136f5a`; S1 part two and every white
+procedure ready; the Sparkle record accurate):** six must-fixes and four
+should-fixes, taken. Asked, for each erase path, what an owner would have to
+do: each needs an unusual coincidence (a full disk freed before the request
+expires; a sleep at the request's pickup or in the BUSY retries; two CLI
+updates raced; a release script run against an edited checkout).
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | A refusal that couldn't be saved was reported, and the request could run later (an erase) | Reported only once saved; until then held in memory, never run again by that agent, saved again each look, and the window keeps following it (Cancel open) |
+| 2 | The request's expiry was judged on a clock read before the claim's I/O; the update-mode wait's sleep-counting deadline began after the jump loop (an erase) | The expiry read at the claim itself (`Inputs.now_unix` is a clock); one sleep-counting deadline from the wait's entry |
+| 3 | A first CLI update's run was recorded from its claim, after it had the lock and the board (an erase) | Every run is recorded from its request's arrival (the inbox's publication, the CLI's entry), never later than its claim |
+| 4 | `release-firmware.sh` read `config.h` from the working tree; an unagreed skip ended plainly done | Both release scripts read it from the pinned commit; the window says "Updated, but the macros weren't restored" |
+| 5 | A stopped-unrecorded recovery dropped the journaled device's send-back | Kept, for the settling's proof |
+| 6 | A running agent missed recovery a CLI run left | What's owed is looked at again every 30 s |
+
+Should-fixes: a disabled buffer's flag kept out of the macro text and an
+empty disabled buffer kept disabled (both restores); one test for what's
+owed, at a run's end and at the next look, which also ends the hands-off
+rule once nothing is owed whatever the inbox holds; the macro offer rebuilt
+from the journal after a relaunch; a decision that isn't text is damage.
+

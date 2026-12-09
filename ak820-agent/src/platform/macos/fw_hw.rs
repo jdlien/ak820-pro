@@ -225,6 +225,10 @@ impl Hardware for MacHw<'_> {
     }
 
     fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String> {
+        // The deadline on the clock that counts sleep, from the wait's entry:
+        // a sleep anywhere in it (the BUSY retries included) uses it up
+        // (F2's thirteenth verify, 2).
+        let ends_at = awake_or_asleep() + deadline.saturating_duration_since(Instant::now());
         let Some(board) = self.board else { return Err("no keyboard handle to ask for update mode".into()) };
         // The source keyboard by its registry entry: only it, seen at its
         // location, keeps the continuity window open (F2's fourth verify, 1).
@@ -249,7 +253,7 @@ impl Hardware for MacHw<'_> {
         let stop_now = || -> Option<String> {
             if self.cancelled() {
                 Some("cancelled".into())
-            } else if Instant::now() + room >= deadline {
+            } else if awake_or_asleep() + room >= ends_at {
                 Some("no time left to ask for update mode".into())
             } else {
                 None
@@ -334,8 +338,6 @@ impl Hardware for MacHw<'_> {
         // wait is told to end: its device recorded, the keyboard sent back
         // (F2's ninth to eleventh verifies).
         const GRACE: Duration = Duration::from_secs(15);
-        // The deadline on the clock that counts sleep.
-        let ends_at = awake_or_asleep() + deadline.saturating_duration_since(Instant::now());
         // Since when a look has shown update mode beside the source keyboard
         // still listed (one keyboard between modes, seen in both).
         let mut mixed_since: Option<Instant> = None;

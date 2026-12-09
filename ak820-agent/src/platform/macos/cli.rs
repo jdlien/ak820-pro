@@ -1310,7 +1310,8 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
         lock: &root.join("unused.lock"),
         feed: &feed_bytes,
         feed_sig: sig_text.trim(),
-        now_unix: now,
+        now_unix: &txn::unix_now,
+        arrived_ns: Some(arrived),
         saved: &stamp,
     };
     let hw = super::fw_hw::MacHw {

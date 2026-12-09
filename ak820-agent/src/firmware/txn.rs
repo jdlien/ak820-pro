@@ -125,6 +125,11 @@ pub struct Journal {
     pub earlier_runs: Vec<(u64, u64)>,
 }
 
+/// Now on the wall clock, in Unix seconds.
+pub fn unix_now() -> u64 {
+    wall_ns() / 1_000_000_000
+}
+
 /// When `p` last changed, in wall-clock nanoseconds: its status-change time
 /// on Unix (a rename into place moves it), its modification time elsewhere.
 pub fn changed_ns(p: &Path) -> Option<u64> {
@@ -276,7 +281,7 @@ pub fn read_journal(dir: &Path) -> Result<Journal, String> {
 
 /// Claim `req` under `root`. A directory with no journal yet (an agent that
 /// died mid-claim) is that ID's: recovered by [`recover`], never claimed again.
-pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> {
+pub fn claim(root: &Path, req: Request, now_unix: &dyn Fn() -> u64, arrived_ns: Option<u64>) -> Result<Claim, String> {
     if !valid_id(&req.id) {
         return Err(format!("{:?} isn't a request ID", req.id));
     }
@@ -298,7 +303,8 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         Err(e) => return Err(io(&dir, e)),
     }
     sync_dir(root)?;
-    let expired = req.expires <= now_unix;
+    // The clock read here, after the claim's own I/O.
+    let expired = req.expires <= now_unix();
     let j = Journal {
         request: req,
         phase: Phase::Claimed,
@@ -312,7 +318,7 @@ pub fn claim(root: &Path, req: Request, now_unix: u64) -> Result<Claim, String> 
         left_in_update_mode: false,
         held_from: None,
         exits: Default::default(),
-        claimed_ns: Some(claimed),
+        claimed_ns: Some(arrived_ns.map_or(claimed, |a| a.min(claimed))),
         ended_ns: None,
         earlier_runs: Vec::new(),
     };
@@ -432,6 +438,8 @@ pub fn decision(dir: &Path) -> Result<Option<Decision>, String> {
             "stopped" => Ok(Some(Decision::Stopped)),
             other => Err(format!("{CONTRADICTED}{}: an unreadable decision {other:?}", p.display())),
         },
+        // Not text, or no longer a regular file: damaged, not a failed read.
+        Err(e) if e.kind() == ErrorKind::InvalidData => Err(format!("{CONTRADICTED}{}", io(&p, e))),
         Err(e) => Err(io(&p, e)),
     }
 }
@@ -822,6 +830,10 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
             State::Finished(_) | State::Unjournaled { marked: true } => {}
             State::StoppedUnrecorded(mut t) => {
                 let at = phase_name(&t.journal.phase);
+                // Stopped before any erase was decided: its own update mode,
+                // if one was identified and journaled, is sent back by the
+                // settling once proved (F2's thirteenth verify, 5).
+                t.journal.left_in_update_mode = t.journal.bootloader_id.is_some();
                 t.fail(at, "the agent stopped here and its reason was lost")?;
             }
             State::Unjournaled { marked: false } => {
@@ -1064,9 +1076,9 @@ pub mod tests {
     #[test]
     fn an_id_is_claimed_once_and_its_result_given_again() {
         let root = scratch("once");
-        let Claim::New(mut t) = claim(&root, request("a1"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("a1"), &|| 1_000, None).unwrap() else { panic!() };
         t.set(Phase::Done).unwrap();
-        match claim(&root, request("a1"), 1_000).unwrap() {
+        match claim(&root, request("a1"), &|| 1_000, None).unwrap() {
             Claim::Existing(j) => assert_eq!(j.phase, Phase::Done),
             other => panic!("claimed twice: {other:?}"),
         }
@@ -1077,7 +1089,7 @@ pub mod tests {
     fn an_id_cant_name_a_path() {
         let root = scratch("ids");
         for bad in ["", "../x", "a/b", "a b", "x.json"] {
-            assert!(claim(&root, request(bad), 1_000).is_err(), "{bad:?}");
+            assert!(claim(&root, request(bad), &|| 1_000, None).is_err(), "{bad:?}");
         }
         let _ = fs::remove_dir_all(&root);
     }
@@ -1085,7 +1097,7 @@ pub mod tests {
     #[test]
     fn an_expired_request_fails_at_its_claim() {
         let root = scratch("expired");
-        let Claim::New(t) = claim(&root, request("old"), 3_000).unwrap() else { panic!() };
+        let Claim::New(t) = claim(&root, request("old"), &|| 3_000, None).unwrap() else { panic!() };
         assert!(matches!(t.journal.phase, Phase::Failed { .. }));
         let _ = fs::remove_dir_all(&root);
     }
@@ -1093,12 +1105,12 @@ pub mod tests {
     #[test]
     fn cancel_and_authorize_one_wins_and_both_know_which() {
         let root = scratch("decide");
-        let Claim::New(t) = claim(&root, request("d1"), 1_000).unwrap() else { panic!() };
+        let Claim::New(t) = claim(&root, request("d1"), &|| 1_000, None).unwrap() else { panic!() };
         assert_eq!(decide(&t.dir, Decision::Cancel).unwrap(), Decision::Cancel);
         assert_eq!(decide(&t.dir, Decision::Authorize).unwrap(), Decision::Cancel, "the agent learns Cancel won");
         // Raced from two threads, many times: exactly one creator each time.
         for i in 0..200 {
-            let Claim::New(t) = claim(&root, request(&format!("r{i}")), 1_000).unwrap() else { panic!() };
+            let Claim::New(t) = claim(&root, request(&format!("r{i}")), &|| 1_000, None).unwrap() else { panic!() };
             let a = t.dir.clone();
             let b = t.dir.clone();
             let h1 = std::thread::spawn(move || decide(&a, Decision::Cancel).unwrap());
@@ -1112,14 +1124,14 @@ pub mod tests {
     #[test]
     fn a_creator_that_dies_before_publishing_leaves_no_decision() {
         let root = scratch("dies");
-        let Claim::New(t) = claim(&root, request("x1"), 1_000).unwrap() else { panic!() };
+        let Claim::New(t) = claim(&root, request("x1"), &|| 1_000, None).unwrap() else { panic!() };
         // Its own name written, synced, never linked: the crash's leftovers.
         fs::write(t.dir.join(".decision-authorize-99999-ThreadId(1)"), "authorize").unwrap();
         assert_eq!(decision(&t.dir).unwrap(), None);
         assert_eq!(decide(&t.dir, Decision::Cancel).unwrap(), Decision::Cancel);
         assert_eq!(decision(&t.dir).unwrap(), Some(Decision::Cancel));
         // A damaged decision is an error, never a guess.
-        let Claim::New(t) = claim(&root, request("x2"), 1_000).unwrap() else { panic!() };
+        let Claim::New(t) = claim(&root, request("x2"), &|| 1_000, None).unwrap() else { panic!() };
         fs::write(t.dir.join("decision"), "auth").unwrap();
         assert!(decide(&t.dir, Decision::Cancel).is_err());
         let _ = fs::remove_dir_all(&root);
@@ -1135,7 +1147,7 @@ pub mod tests {
     fn the_agents_own_crash_points_are_recognized() {
         let root = scratch("crashes");
         let mk = |id: &str, phase: Phase| {
-            let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            let Claim::New(mut t) = claim(&root, request(id), &|| 1_000, None).unwrap() else { panic!() };
             t.set(phase).unwrap();
             t.dir
         };
@@ -1170,7 +1182,7 @@ pub mod tests {
     fn cancel_at_any_time_before_the_decision_is_the_agents_own_order() {
         let root = scratch("cancels");
         let mk = |id: &str, phase: Phase| {
-            let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            let Claim::New(mut t) = claim(&root, request(id), &|| 1_000, None).unwrap() else { panic!() };
             t.set(phase).unwrap();
             decide(&t.dir, Decision::Cancel).unwrap();
             t.dir
@@ -1189,9 +1201,9 @@ pub mod tests {
     #[test]
     fn a_decision_or_attempt_that_cant_be_read_holds() {
         let root = scratch("dangling");
-        let Claim::New(t) = claim(&root, request("d1"), 1_000).unwrap() else { panic!() };
+        let Claim::New(t) = claim(&root, request("d1"), &|| 1_000, None).unwrap() else { panic!() };
         std::os::unix::fs::symlink(root.join("nowhere"), t.dir.join("decision")).unwrap();
-        let Claim::New(mut t) = claim(&root, request("d2"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("d2"), &|| 1_000, None).unwrap() else { panic!() };
         decide(&t.dir, Decision::Authorize).unwrap();
         std::os::unix::fs::symlink(root.join("elsewhere"), t.dir.join("attempt-1")).unwrap();
         t.journal.attempts = 1;
@@ -1205,21 +1217,21 @@ pub mod tests {
     fn the_agents_stop_and_the_owners_cancel_never_both_win() {
         let root = scratch("stopcancel");
         // Cancel first: the stop records Cancelled.
-        let Claim::New(mut t) = claim(&root, request("s1"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("s1"), &|| 1_000, None).unwrap() else { panic!() };
         decide(&t.dir, Decision::Cancel).unwrap();
         assert!(stop_before_decision(&mut t, "verified", "a refusal").unwrap());
         assert_eq!(read_journal(&t.dir).unwrap().phase, Phase::Cancelled);
         // The stop first: Failed, and a Cancel after learns the agent stopped.
-        let Claim::New(mut t) = claim(&root, request("s2"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("s2"), &|| 1_000, None).unwrap() else { panic!() };
         assert!(!stop_before_decision(&mut t, "verified", "a refusal").unwrap());
         assert!(matches!(read_journal(&t.dir).unwrap().phase, Phase::Failed { .. }));
         assert_eq!(decide(&t.dir, Decision::Cancel).unwrap(), Decision::Stopped);
         // An expired request is a stop at its claim.
-        let Claim::New(t) = claim(&root, request("s3"), 3_000).unwrap() else { panic!() };
+        let Claim::New(t) = claim(&root, request("s3"), &|| 3_000, None).unwrap() else { panic!() };
         assert!(matches!(t.journal.phase, Phase::Failed { .. }));
         assert_eq!(decision(&t.dir).unwrap(), Some(Decision::Stopped));
         // A stop published and its record lost: recovery records the failure.
-        let Claim::New(mut t) = claim(&root, request("s4"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("s4"), &|| 1_000, None).unwrap() else { panic!() };
         t.set(Phase::Verified).unwrap();
         decide(&t.dir, Decision::Stopped).unwrap();
         let found = recover(&root, &held(&root)).unwrap();
@@ -1253,7 +1265,7 @@ pub mod tests {
     fn states_the_agent_never_writes_block() {
         let root = scratch("never");
         let mk = |id: &str, phase: Phase, attempts: u32| {
-            let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            let Claim::New(mut t) = claim(&root, request(id), &|| 1_000, None).unwrap() else { panic!() };
             t.journal.attempts = attempts;
             t.set(phase).unwrap();
             t.dir
@@ -1295,7 +1307,7 @@ pub mod tests {
     fn evidence_the_journal_contradicts_blocks_and_is_never_cleared() {
         let root = scratch("evidence");
         let mk = |id: &str, phase: Option<Phase>| {
-            let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            let Claim::New(mut t) = claim(&root, request(id), &|| 1_000, None).unwrap() else { panic!() };
             if let Some(p) = phase {
                 t.set(p).unwrap();
             }
@@ -1354,11 +1366,11 @@ pub mod tests {
     fn evidence_beside_a_readable_journal_and_odd_entries_hold() {
         let root = scratch("odd");
         // A stop published after backed-up: the pipeline never does.
-        let Claim::New(mut t) = claim(&root, request("o1"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("o1"), &|| 1_000, None).unwrap() else { panic!() };
         t.set(Phase::BackedUp).unwrap();
         decide(&t.dir, Decision::Stopped).unwrap();
         // A journal beside the never-journaled marker.
-        let Claim::New(t) = claim(&root, request("o2"), 1_000).unwrap() else { panic!() };
+        let Claim::New(t) = claim(&root, request("o2"), &|| 1_000, None).unwrap() else { panic!() };
         fs::write(t.dir.join(RECOVERED), "x").unwrap();
         // A temporary journal that isn't a file, beside no journal.
         fs::create_dir_all(root.join("o3/journal.json.tmp")).unwrap();
@@ -1392,7 +1404,7 @@ pub mod tests {
     #[test]
     fn a_journal_write_never_goes_through_a_replaced_temporary_file() {
         let root = scratch("tmplink");
-        let Claim::New(mut t) = claim(&root, request("w1"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("w1"), &|| 1_000, None).unwrap() else { panic!() };
         let victim = root.join("victim");
         fs::write(&victim, "keep").unwrap();
         std::os::unix::fs::symlink(&victim, t.dir.join("journal.json.tmp")).unwrap();
@@ -1423,7 +1435,7 @@ pub mod tests {
             ("p3", Phase::Flashing),
             ("p4", Phase::Done),
         ] {
-            let Claim::New(mut t) = claim(&root, request(id), 1_000).unwrap() else { panic!() };
+            let Claim::New(mut t) = claim(&root, request(id), &|| 1_000, None).unwrap() else { panic!() };
             if phase == Phase::Flashing || phase == Phase::Done {
                 // As the agent writes it: the decision, then the attempt.
                 decide(&t.dir, Decision::Authorize).unwrap();
@@ -1434,11 +1446,11 @@ pub mod tests {
         }
         fs::create_dir(root.join("p5")).unwrap(); // claimed, never journaled
         // A damaged journal; a held one; authorize decided, the flasher not yet started.
-        let Claim::New(_) = claim(&root, request("p6"), 1_000).unwrap() else { panic!() };
+        let Claim::New(_) = claim(&root, request("p6"), &|| 1_000, None).unwrap() else { panic!() };
         fs::write(root.join("p6/journal.json"), "{ not json").unwrap();
-        let Claim::New(mut t) = claim(&root, request("p7"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("p7"), &|| 1_000, None).unwrap() else { panic!() };
         t.set(Phase::Held { why: "a mismatch".into() }).unwrap();
-        let Claim::New(mut t) = claim(&root, request("p8"), 1_000).unwrap() else { panic!() };
+        let Claim::New(mut t) = claim(&root, request("p8"), &|| 1_000, None).unwrap() else { panic!() };
         t.set(Phase::AwaitingBootloader).unwrap();
         assert_eq!(decide(&t.dir, Decision::Authorize).unwrap(), Decision::Authorize);
 
@@ -1455,10 +1467,25 @@ pub mod tests {
         assert_eq!(read_journal(&root.join("p4")).unwrap().phase, Phase::Done);
         assert!(matches!(read_journal(&root.join("p8")).unwrap().phase, Phase::Failed { .. }), "authorize stood: not recorded as Cancel");
         assert!(root.join("p5/recovered").exists());
-        assert!(matches!(claim(&root, request("p5"), 1_000).unwrap(), Claim::Unjournaled), "never claimed again");
+        assert!(matches!(claim(&root, request("p5"), &|| 1_000, None).unwrap(), Claim::Unjournaled), "never claimed again");
         // What still blocks a new update: the open one, the damaged and the held.
         let after = blockers(&root).unwrap();
         assert_eq!(after.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["p3", "p6", "p7"]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_run_is_recorded_from_its_requests_arrival() {
+        let root = scratch("arrival-start");
+        let arrived = wall_ns() - 5_000_000_000;
+        let Claim::New(t) = claim(&root, request("a1"), &|| 1_000, Some(arrived)).unwrap() else { panic!() };
+        assert_eq!(t.journal.claimed_ns, Some(arrived), "from its arrival, not its claim");
+        // A second request made while the first was being prepared, before
+        // its claim: inside its run.
+        assert_eq!(arrived_during(&root, "b1", arrived + 1).unwrap(), Some("a1".to_string()));
+        // An arrival given as later than the claim never moves the start
+        // past it.
+        let Claim::New(t) = claim(&root, request("a2"), &|| 1_000, Some(u64::MAX)).unwrap() else { panic!() };
+        assert!(t.journal.claimed_ns.unwrap() <= wall_ns());
     }
 }

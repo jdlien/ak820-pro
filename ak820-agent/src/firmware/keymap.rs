@@ -298,12 +298,19 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
         return Err(KeymapError::ReadBack("the encoders read back differ".into()));
     }
     if !used.is_empty() {
-        write_macros(wire, used, size, flag)?;
+        // The macros' own bytes, ending in their last NUL: at a full source
+        // buffer that position is the source's validity byte, which is the
+        // flag's, never a macro's (F2's thirteenth verify).
+        let mut text = used.to_vec();
+        if let Some(l) = text.last_mut() {
+            *l = 0;
+        }
+        write_macros(wire, &text, size, flag)?;
         let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
         // The body below the validity byte, then the byte itself (the last
         // macro's NUL when it fills the buffer).
-        let body = used.len().min(size - 1);
-        if back[..body] != used[..body] || back[size - 1] != flag {
+        let body = text.len().min(size - 1);
+        if back[..body] != text[..body] || back[size - 1] != flag {
             return Err(KeymapError::ReadBack("the macros read back differ".into()));
         }
     } else if skipped.is_none() && km.macros.is_some() {
@@ -315,10 +322,11 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
         // that was cut short (F2's review): cleared.
         let size = macro_size(wire)?;
         let board = if size > 0 { read_buffer(wire, GET_MACRO_BUFFER, size)? } else { Vec::new() };
-        if size > 0 && (!macros_used(&board).is_empty() || board[size - 1] != 0) {
-            write_macros(wire, &[], size, 0)?;
+        // The backup's validity byte kept, an empty buffer's too.
+        if size > 0 && (!macros_used(&board).is_empty() || board[size - 1] != flag) {
+            write_macros(wire, &[], size, flag)?;
             let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
-            if !macros_used(&back).is_empty() || back[size - 1] != 0 {
+            if !macros_used(&back).is_empty() || back[size - 1] != flag {
                 return Err(KeymapError::ReadBack("the board's macros, cleared, read back differ".into()));
             }
         }
@@ -603,5 +611,28 @@ mod tests {
         assert!(matches!(restore(&dst, &km).unwrap(), Restored::All { macro_bytes: 18 }));
         assert_eq!(&dst.macros.borrow()[..17], b"abcdefghijklmnopq");
         assert_eq!(dst.macros.borrow()[17], 0);
+    }
+
+    #[test]
+    fn a_full_disabled_buffer_restores_into_a_larger_one_without_its_flag_in_the_text() {
+        let src = fake::Board::new(4, 18);
+        {
+            let mut m = src.macros.borrow_mut();
+            m[..17].copy_from_slice(b"abcdefghijklmnopq");
+            m[17] = 0xFF;
+        }
+        let km = dump(&src).unwrap();
+        let dst = fake::Board::new(4, 20);
+        assert!(matches!(restore(&dst, &km).unwrap(), Restored::MacrosDisabled { .. }));
+        let m = dst.macros.borrow();
+        assert_eq!(&m[..18], b"abcdefghijklmnopq\0", "the text ends in its NUL, not the old flag");
+        assert_eq!(m[19], 0xFF, "still disabled");
+        // An empty buffer that was disabled stays so.
+        let src = fake::Board::new(4, 18);
+        src.macros.borrow_mut()[17] = 0xFF;
+        let km = dump(&src).unwrap();
+        let dst = fake::Board::new(4, 18);
+        restore(&dst, &km).unwrap();
+        assert_eq!(dst.macros.borrow()[17], 0xFF);
     }
 }

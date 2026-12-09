@@ -118,7 +118,14 @@ pub struct Inputs<'a> {
     pub lock: &'a Path,
     pub feed: &'a [u8],
     pub feed_sig: &'a str,
-    pub now_unix: u64,
+    /// The wall clock in Unix seconds, read at the claim itself: a request
+    /// picked up just before its expiry and claimed after a sleep or a
+    /// stall is expired (F2's thirteenth verify, 2).
+    pub now_unix: &'a dyn Fn() -> u64,
+    /// When the request arrived (the inbox's publication, the CLI's entry):
+    /// its run is recorded from there, so a second request made while this
+    /// one was being prepared falls inside it (F2's thirteenth verify, 3).
+    pub arrived_ns: Option<u64>,
     pub saved: &'a str,
 }
 
@@ -356,7 +363,7 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     if !blockers.is_empty() {
         return Ok(Outcome::Blocked(blockers));
     }
-    let mut t = match txn::claim(inp.root, req, inp.now_unix)? {
+    let mut t = match txn::claim(inp.root, req, inp.now_unix, inp.arrived_ns)? {
         Claim::New(t) => t,
         Claim::Existing(j) => return Ok(Outcome::Recorded(Some(j.phase))),
         Claim::Unjournaled => return Ok(Outcome::Recorded(None)),
@@ -895,7 +902,8 @@ mod tests {
                 lock: &lock,
                 feed: &self.feed,
                 feed_sig: &self.sig,
-                now_unix: 1_000,
+                now_unix: &|| 1_000,
+                arrived_ns: None,
                 saved: "2026-12-08 16:00:00",
             };
             run_keyed(kb, hw, r, &inp, &test_key::public()).unwrap()

@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -86,6 +86,10 @@ static RECOVERED: AtomicBool = AtomicBool::new(false);
 /// send-back pending): the board stays the update's, the agent's own traffic
 /// paused, through the wait before it's tried again (F2's tenth verify, 4).
 static OWED: AtomicBool = AtomicBool::new(false);
+/// Requests answered here whose answer couldn't be saved yet (a full disk):
+/// never run again by this agent, never reported answered until the answer
+/// is on disk, and saved again each look (F2's thirteenth verify, 1).
+static UNANSWERED: LazyLock<Mutex<std::collections::BTreeMap<String, String>>> = LazyLock::new(|| Mutex::new(std::collections::BTreeMap::new()));
 
 /// The inbox's files with this suffix, oldest first: regular files whose
 /// names are a valid ID and the suffix.
@@ -133,11 +137,29 @@ fn answer_busy(root: &Path, id: &str, why: &str) -> bool {
     ok
 }
 
+static RECHECK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Recovery owed: an update open or stopped unrecorded, a send-back pending,
+/// or this account's marker still naming an ended (or vanished) update, its
+/// removal failed; a look that fails counts as owed.
+fn owed_now() -> bool {
+    let stale_marker = match radio_lock::marked_update() {
+        Ok(Some(m)) => txn::settled(&m) || matches!(std::fs::symlink_metadata(&m), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    txn::needs_recovery(&root()) || txn::any_left_in_update_mode(&root()) || stale_marker
+}
+
 /// The oldest request not yet answered. One whose answer was published (a
 /// crash between the answer and the request's removal) is answered: it's
 /// removed now, never run (F2's second verify, 7).
 fn next_request(dir: &Path) -> Option<PathBuf> {
+    let waiting = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for (id, p) in inbox_files(dir, ".json") {
+        if waiting.contains_key(&id) {
+            continue;
+        }
         // Run only on a definite absence of its answer: a look that fails
         // leaves it waiting, never run (F2's twelfth verify, 3).
         match std::fs::symlink_metadata(dir.join(format!("{id}.refused"))) {
@@ -405,15 +427,7 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
         // A run that ended with its own update still open (a journal write
         // that failed): recovery takes it up again, in a while, and the board
         // stays the update's meanwhile (F2's ninth and tenth verifies, 2 and 4).
-        // An account marker still naming an ended update (its removal
-        // failed) is cleanup owed too: it holds the app's Move and Sparkle,
-        // and another account (F2's twelfth verify).
-        let stale_marker = match radio_lock::marked_update() {
-            Ok(Some(m)) => txn::settled(&m) || matches!(std::fs::symlink_metadata(&m), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-            Ok(None) => false,
-            Err(_) => true,
-        };
-        if txn::needs_recovery(&root()) || txn::any_left_in_update_mode(&root()) || stale_marker {
+        if owed_now() {
             RECOVERED.store(false, Ordering::SeqCst);
             OWED.store(true, Ordering::SeqCst);
             *NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(30));
@@ -432,6 +446,16 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
     }
     let starting = QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     if !starting {
+        // Answers not yet saved: tried again, and only once saved reported.
+        let waiting = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (id, why) in waiting {
+            if answer_busy(&root(), &id, &why) {
+                UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                let said = txn::read_regular(&inbox().join(format!("{id}.refused"))).map(|t| t.trim().to_string()).unwrap_or(why);
+                let phase = if said.starts_with("cancelled") { "cancelled" } else { "refused" };
+                st.firmware = Some(FirmwareStatus { id, phase: phase.into(), progress: said, active: false });
+            }
+        }
         // Looked at once a second: a listing, nothing opened.
         let mut next = NEXT_LOOK.lock().unwrap_or_else(|e| e.into_inner());
         if next.is_some_and(|n| Instant::now() < n) {
@@ -441,16 +465,37 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
         *next = Some(Instant::now() + Duration::from_secs(1));
         drop(next);
         writer_tests(log);
+        // Every 30 s, what's owed looked at again even when nothing was: a
+        // CLI update run beside a paused agent leaves its recovery to this
+        // one (F2's thirteenth verify, 6).
+        let mut at = RECHECK.lock().unwrap_or_else(|e| e.into_inner());
+        if RECOVERED.load(Ordering::SeqCst) && at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            *at = Some(Instant::now());
+            if owed_now() {
+                RECOVERED.store(false, Ordering::SeqCst);
+            }
+        }
     }
     let recover = !RECOVERED.load(Ordering::SeqCst) && {
-        let needed = txn::needs_recovery(&root())
-            || radio_lock::marked_update().ok().flatten().is_some()
-            || txn::any_left_in_update_mode(&root());
+        // What's owed, and any account marker (one a crash left, or one that
+        // can't be read): the same evidence as a run's end, and more.
+        let needed = owed_now() || !matches!(radio_lock::marked_update(), Ok(None));
         if !needed {
             RECOVERED.store(true, Ordering::SeqCst);
         }
         needed
     };
+    // Owed no longer (looked at again and nothing stands): the board is the
+    // agent's again, whatever else the inbox holds (F2's twelfth and
+    // thirteenth verifies).
+    if !recover && OWED.swap(false, Ordering::SeqCst) {
+        *QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(f) = st.firmware.as_mut() {
+            f.active = false;
+            f.progress = "nothing owed".into();
+        }
+        return FirmwareTick::Ended;
+    }
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     if pending.is_none() {
         *pending = if let Some(p) = next_request(&inbox()) {
@@ -571,8 +616,14 @@ fn work(job: Job, shared: Arc<Mutex<Shared>>) {
     match (&job, &journal) {
         // Answered without a transaction of its own: durably, beside it.
         (Job::Request(_), Err(_)) => {
-            refuse_request(&inbox(), &id, &progress);
-            set_status(&id, "refused", &progress);
+            if refuse_request(&inbox(), &id, &progress) {
+                set_status(&id, "refused", &progress);
+            } else {
+                // Not answered until the answer is on disk: the window keeps
+                // following it (Cancel still open), and it's never run again.
+                UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), progress.clone());
+                set_status(&id, "answering", &format!("{progress} (this answer couldn't be saved yet: tried again)"));
+            }
         }
         (Job::Retry(..), j) if result.is_err() => {
             refuse_request(&inbox(), &id, &progress);
@@ -741,14 +792,14 @@ fn run_request(
         left: std::cell::Cell::new(false),
         test_flip: false,
     };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     let stamp = crate::logfile::stamp(&super::host::SystemHost);
     let inp = pipeline::Inputs {
         root: &root,
         lock: &root.join("unused.lock"),
         feed: app.feed.as_bytes(),
         feed_sig: app.feed_sig.trim(),
-        now_unix: now,
+        now_unix: &txn::unix_now,
+        arrived_ns: Some(arrived),
         saved: &stamp,
     };
     let dir = root.join(id);

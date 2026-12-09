@@ -24,6 +24,9 @@ struct FirmwareFeed: Decodable {
 struct FirmwareJournal: Decodable {
     let phase: Phase
     let notes: [String]
+    /// The request it ran: its keyboard's build, the target and flavour.
+    let request: Request?
+    struct Request: Decodable { let source_token: String; let tag: String; let flavor: String }
     enum Phase: Decodable {
         case word(String)
         case failed(at: String, why: String)
@@ -37,7 +40,7 @@ struct FirmwareJournal: Decodable {
             if let f = w.failed { self = .failed(at: f.at, why: f.why) } else if let h = w.held { self = .held(why: h.why) } else { self = .word("unknown") }
         }
     }
-    private enum CodingKeys: String, CodingKey { case phase, notes }
+    private enum CodingKeys: String, CodingKey { case phase, notes, request }
 }
 
 @MainActor
@@ -217,6 +220,11 @@ final class FirmwareUpdater: ObservableObject {
         let journalURL = Self.stateDir.appendingPathComponent(id).appendingPathComponent("journal.json")
         if let data = try? Data(contentsOf: journalURL), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
             notes = j.notes
+            // The offer it ran, from its own record: kept after a relaunch,
+            // so a stop on the macros still offers to go on without them.
+            if startedFor == nil, let r = j.request {
+                startedFor = Self.offerKey(token: r.source_token, tag: r.tag, flavor: r.flavor)
+            }
             switch j.phase {
             case .word(let w):
                 phase = w
@@ -271,7 +279,11 @@ final class FirmwareUpdater: ObservableObject {
             if phase == "failed" && progress.contains("the macros use") { macrosWontFitFor = startedFor }
             if phase == "done" { macrosWontFitFor = nil }
             timer?.invalidate()
-            step = .finished(id: id, ok: phase == "done")
+            // Done, but with the macros skipped though the owner never agreed:
+            // a partial result, said as one.
+            let macrosLost = notes.contains { $0.hasPrefix("the macros weren't restored") }
+            if phase == "done" && macrosLost { progress = "Updated, but the macros weren't restored: they're in the saved copy." }
+            step = .finished(id: id, ok: phase == "done" && !macrosLost)
         }
     }
 
@@ -612,6 +624,7 @@ final class FirmwareUpdater: ObservableObject {
 
     func reset() {
         timer?.invalidate()
+        startedFor = nil
         reached = 0
         step = .idle
         phase = ""

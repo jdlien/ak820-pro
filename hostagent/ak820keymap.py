@@ -278,6 +278,10 @@ def cmd_restore(path):
         if doc.get("encoders") and read_encoders(h, layers) != doc["encoders"]:
             raise SystemExit(f"encoder read-back differs from {path} -- the restore did not land")
         if used:
+            # The macros' own bytes, ending in their last NUL: at a full
+            # source buffer that position held the source's flag, never a
+            # macro's byte.
+            used = used[:-1] + b"\0"
             write_macros(h, used, msize, flag)
             back = read_macros(h)
             body = min(len(used), msize - 1)
@@ -292,10 +296,11 @@ def cmd_restore(path):
             # that was cut short: cleared.
             msize = macro_size(h)
             board = read_macros(h) if msize else b""
-            if msize and (macros_used(board) or board[-1] != 0):
-                write_macros(h, b"", msize)
+            # The backup's validity byte kept, an empty buffer's too.
+            if msize and (macros_used(board) or board[-1] != flag):
+                write_macros(h, b"", msize, flag)
                 back = read_macros(h)
-                if macros_used(back) or back[-1] != 0:
+                if macros_used(back) or back[-1] != flag:
                     raise SystemExit("the board's macros, cleared, read back differ -- the restore did not land")
                 cleared = True
     finally:
