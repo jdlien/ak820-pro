@@ -251,8 +251,13 @@ fn busy_sweep(running: &str, log: &Log) {
 /// can't be published, the request stays.
 pub fn refuse_request(dir: &Path, id: &str, why: &str) -> bool {
     let tmp = dir.join(format!(".{id}.refused.tmp"));
-    let published = std::fs::write(&tmp, format!("{why}\n"))
-        .and_then(|_| std::fs::File::open(&tmp).and_then(|f| f.sync_all()))
+    // Written and synced through one writable handle: Windows refuses a sync
+    // through a read-only one (FlushFileBuffers needs write access).
+    let published = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, format!("{why}\n").as_bytes())?;
+            f.sync_all()
+        })
         .and_then(|_| std::fs::rename(&tmp, dir.join(format!("{id}.refused"))))
         .is_ok()
         && txn::sync_dir(dir).is_ok();
