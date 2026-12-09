@@ -30,10 +30,13 @@ qmk_firmware-ak820pro  https://github.com/jdlien/qmk_firmware.git  ak820pro-jdli
 # support, which the timekeeper agent drives, and the failure is silent.
 time-util-ak820pro  https://github.com/jdlien/time-util-ak820pro.git  ak820pro-local  cbff6b7ec4802e1bae2b528f6d79a044df147f2c
 
-# The flasher. fpb's fork, NOT SonixQMK/main: main fails on macOS Tahoe while
-# looking identical. Must be built USE_LIBUSB=1 -- a plain build also looks
-# identical and also fails. See docs/hardware.md.
-SonixFlasherC  https://github.com/fpb/SonixFlasherC.git  fix_for_macos_tahoe  661431ebb61333436bebed4c2e2c7e56841c4a67
+# The flasher. Our fork of fpb's fix_for_macos_tahoe (NOT SonixQMK/main: main
+# fails on macOS Tahoe while looking identical), on the branch ak820pro, which
+# adds what AK820 Agent's firmware updates need (--location, the image checked
+# in memory by --sha256 and --length, --reboot-only, --evidence; its README).
+# flash.sh uses none of them. Must be built USE_LIBUSB=1 -- a plain build also
+# looks identical and also fails. See docs/hardware.md.
+SonixFlasherC  https://github.com/jdlien/SonixFlasherC.git  ak820pro  e8de0d9bb30ead420c77fcabfa84bd9d05931484
 
 # NOT CLONED HERE, recorded for reference: lib/chibios-contrib is a submodule of
 # the firmware repo, pinned by its gitlink and carrying the ChibiOS patches as

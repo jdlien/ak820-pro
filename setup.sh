@@ -273,6 +273,12 @@ fetch_dep() {
     fi
     [ "$(git -C "$dir" rev-parse HEAD)" = "$sha" ] && { ok "$name at $sha"; return 0; }
     echo "  $name: moving to pinned $sha"
+    # deps.lock can move a dependency to another repository (the flasher went
+    # from fpb's to our fork): follow it.
+    if [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" != "$url" ]; then
+      echo "  $name: origin is now $url"
+      git -C "$dir" remote set-url origin "$url"
+    fi
     git -C "$dir" fetch --quiet origin "$branch" 2>/dev/null
     git -C "$dir" fetch --quiet origin "$sha"    2>/dev/null
   else
