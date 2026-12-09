@@ -84,5 +84,11 @@ struct AK820AgentApp: App {
         }
         .windowResizability(.contentSize)
         .windowStyle(.hiddenTitleBar)
+        // The firmware update: its own window, so it moves (a sheet over the
+        // small main window couldn't), opened from the Firmware row.
+        Window("Update Keyboard Firmware", id: "firmware") {
+            FirmwareSheet(model: model)
+        }
+        .windowResizability(.contentSize)
     }
 }

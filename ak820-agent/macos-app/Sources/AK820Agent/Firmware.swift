@@ -76,6 +76,8 @@ final class FirmwareUpdater: ObservableObject {
     @Published var step: Step = .idle
     @Published var phase = ""
     @Published var progress = ""
+    /// The release being installed, for the window's own lines.
+    @Published var tag = ""
     @Published var notes: [String] = []
     @Published var cancelling = false
     /// The offer (keyboard build, target, flavour) whose last update stopped
@@ -173,10 +175,11 @@ final class FirmwareUpdater: ObservableObject {
             return
         }
         startedFor = Self.offerKey(token: token, tag: feed.tag, flavor: flavor)
+        tag = feed.tag
         step = .downloading
         notes = []
         phase = ""
-        progress = "Downloading \(build.file)…"
+        progress = "Downloading \(feed.tag)…"
         Task {
             do {
                 let url = URL(string: "\(Self.releasesURL)/\(feed.tag)/\(build.file)")!
@@ -207,7 +210,7 @@ final class FirmwareUpdater: ObservableObject {
                 // The rename is its publication, and moves its status-change
                 // time, which the agent takes as its arrival (busy by arrival).
                 try FileManager.default.moveItem(at: tmp, to: inbox.appendingPathComponent("\(id).json"))
-                self.progress = "Handed to the agent…"
+                self.progress = "Starting…"
                 self.step = .waiting(id: id)
                 self.follow(id)
             } catch let f as Failure {
@@ -247,12 +250,13 @@ final class FirmwareUpdater: ObservableObject {
             if startedFor == nil, let r = j.request {
                 startedFor = Self.offerKey(token: r.source_token, tag: r.tag, flavor: r.flavor)
             }
+            if let r = j.request { tag = r.tag }
             switch j.phase {
             case .word(let w):
                 phase = w
-            case .failed(let at, let why):
+            case .failed(_, let why):
                 phase = "failed"
-                progress = "Stopped (\(at)): \(why)"
+                progress = "The update stopped: \(why)"
             case .held(let why):
                 phase = "held"
                 progress = why
@@ -273,14 +277,14 @@ final class FirmwareUpdater: ObservableObject {
             // claim is the answer, whatever was published beside it.
             if Self.cancelledBeforeClaim(id) { text = "cancelled before it started: nothing was opened" }
             phase = text.hasPrefix("cancelled") ? "cancelled" : "refused"
-            progress = text
+            progress = phase == "cancelled" ? Self.cancelledText : "The update didn't start: \(text)"
             if requestGone { try? FileManager.default.removeItem(at: refusedURL) }
         }
         let active = status["firmware_id"] == id && status["firmware_active"] == "true"
         if let r = retrySent, phase != "refused", phase == r.phase, notes.count == r.notes {
             if Date().timeIntervalSince(r.at) < 60 { return }
             if FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).retry").path) {
-                progress = "AK820 Agent hasn't taken Try Again yet: is it switched on?"
+                progress = "Waiting for AK820 Agent. Is it switched on?"
                 return
             }
         }
@@ -299,7 +303,7 @@ final class FirmwareUpdater: ObservableObject {
             // the claim after a busy answer was taken is the answer.
             if phase == "refused" && Self.cancelledBeforeClaim(id) {
                 phase = "cancelled"
-                progress = "cancelled before it started: nothing was opened"
+                progress = Self.cancelledText
             }
             if phase == "failed" && progress.contains("the macros use") { macrosWontFitFor = startedFor }
             if phase == "done" { macrosWontFitFor = nil }
@@ -307,7 +311,7 @@ final class FirmwareUpdater: ObservableObject {
             // Done, but with the macros skipped though the owner never agreed:
             // a partial result, said as one.
             let macrosLost = macrosSkipped
-            if phase == "done" && macrosLost { progress = "Updated, but the macros weren't restored: they're in the saved copy." }
+            if phase == "done" && macrosLost { progress = "Updated to \(tag), but your macros couldn't be restored. They're in the backup." }
             step = .finished(id: id, ok: phase == "done" && !macrosLost)
         }
     }
@@ -354,7 +358,7 @@ final class FirmwareUpdater: ObservableObject {
                     // The sheet ended on a busy answer before the Cancel
                     // landed: the durable decision is the answer.
                     fw.phase = "cancelled"
-                    fw.progress = "cancelled before it started: nothing was opened"
+                    fw.progress = Self.cancelledText
                 }
             }
         }
@@ -760,8 +764,11 @@ final class FirmwareUpdater: ObservableObject {
         return !Self.superseded(id, j, among: journals)
     }
 
+    static let cancelledText = "Cancelled. Nothing on the keyboard was changed."
+
     func reset() {
         timer?.invalidate()
+        tag = ""
         startedFor = nil
         reached = 0
         step = .idle
@@ -774,8 +781,8 @@ final class FirmwareUpdater: ObservableObject {
     static let steps: [(title: String, phases: [String])] = [
         ("Checking the firmware", ["", "claimed", "verified"]),
         ("Backing up your settings", ["backed-up"]),
-        ("Update mode", ["awaiting-bootloader", "authorized"]),
-        ("Flashing", ["flashing", "flashed"]),
+        ("Entering update mode", ["awaiting-bootloader", "authorized"]),
+        ("Installing the firmware", ["flashing", "flashed"]),
         ("Restoring your settings", ["restoring"]),
         ("Done", ["done"]),
     ]

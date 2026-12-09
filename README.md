@@ -356,6 +356,33 @@ A board updated with `flash.sh` keeps its own VIA keymap, where `Fn`+`M`,
    a backup fails. It also refuses on battery once the battery is at 0%. The
    Bluetooth slot and the clock's trim come back on their own.
 
+## Updating the firmware from the app
+
+From the next release, AK820 Agent for Mac updates a keyboard that already
+runs this firmware. When a new release is out, the app's Firmware row offers
+it. The update takes about 20 seconds; keep the keyboard plugged in by USB
+until it finishes.
+
+- **Kept:** the keymap and the knob, the lighting, the settings profiles and
+  the current settings. They're backed up first and restored after. Macros
+  are kept if they fit the new firmware. If they don't, the update stops
+  before changing anything and offers to go on without them.
+- **Reset:**
+  - which Bluetooth device the keyboard is set to (switch back with `Fn`+`Q`,
+    `W` or `E`);
+  - the battery level, which shows "Charge" on USB until a full charge or
+    30 minutes on battery;
+  - the clock's fine-tuning, relearned within minutes on USB;
+  - the battery history.
+- **The backup** is kept in
+  `~/Library/Application Support/ak820pro/firmware/<the update>/backup`.
+  Changes made on the keyboard after you click Update aren't in it.
+- **A release build** can't be put in update mode by the app, so the window
+  asks you to press `Fn`+`Esc`. A dev build goes by itself.
+- **A dev build** has no release to say which screen it has, so the window
+  asks: Standard, or Alternate if Standard shows the screen upside down or
+  inverted.
+
 ## Troubleshooting
 
 - **Keys feel slow or go missing:** open `Fn`+`D`. If `rowgap` is in single

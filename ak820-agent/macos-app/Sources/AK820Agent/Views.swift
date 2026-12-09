@@ -106,7 +106,7 @@ struct HeaderIcon: View {
 struct MainView: View {
     @ObservedObject var model: Model
     @ObservedObject var firmware = FirmwareUpdater.shared
-    @State private var showFirmware = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -139,15 +139,15 @@ struct MainView: View {
                     HStack(spacing: 8) {
                         Text(model.firmwareText)
                         if model.firmwareBusy {
-                            Button("Updating…") { showFirmware = true }.controlSize(.small)
+                            Button("Updating…") { openWindow(id: "firmware") }.controlSize(.small)
                         } else if FirmwareUpdater.queuedRequest() != nil {
                             // Asked for and not yet taken: its sheet, and its
                             // Cancel, are reachable.
-                            Button("Waiting…") { showFirmware = true }.controlSize(.small)
+                            Button("Waiting…") { openWindow(id: "firmware") }.controlSize(.small)
                         } else if FirmwareUpdater.recoverable() != nil {
-                            Button("Finish…") { showFirmware = true }.controlSize(.small)
+                            Button("Finish…") { openWindow(id: "firmware") }.controlSize(.small)
                         } else if let offer = FirmwareUpdater.shared.offer(for: model.status.currentBuildToken) {
-                            Button(offer.unknown ? "Update…" : "Update to \(offer.tag)…") { showFirmware = true }.controlSize(.small)
+                            Button(offer.unknown ? "Update…" : "Update to \(offer.tag)…") { openWindow(id: "firmware") }.controlSize(.small)
                         }
                     }
                 }
@@ -178,7 +178,6 @@ struct MainView: View {
         }
         .padding(16)
         .frame(width: 360)
-        .sheet(isPresented: $showFirmware) { FirmwareSheet(model: model, shown: $showFirmware) }
     }
 
     private var header: some View {

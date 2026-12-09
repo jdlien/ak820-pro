@@ -1,13 +1,16 @@
 import SwiftUI
 
-/// The firmware update's sheet: what it keeps, then its steps.
+/// The firmware update's window: what it does, then its steps. Its own
+/// window (`Window` id "firmware"), so it moves like any other. The details
+/// (what resets, where the backup is) are in the README's "Updating the
+/// firmware from the app" and under Details here, not in the dialog.
 struct FirmwareSheet: View {
     @ObservedObject var model: Model
     @ObservedObject var fw = FirmwareUpdater.shared
-    @Binding var shown: Bool
+    @Environment(\.dismiss) private var dismiss
     @State private var flavor = "daily"
-    @State private var confirmed = false
     @State private var dropMacros = false
+    @State private var showDetails = false
 
     private var token: String? { model.status.currentBuildToken }
     private var offer: (tag: String, unknown: Bool)? { fw.offer(for: token) }
@@ -28,62 +31,71 @@ struct FirmwareSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 400)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             if let r = running { flavor = r.flavor }
             fw.reattach(model.status)
         }
+        .onDisappear {
+            // Closed by its close button: an ended update or an unstarted
+            // one is cleared, as Close does; one under way is followed again
+            // when the window reopens.
+            switch fw.step {
+            case .idle, .failed, .finished: fw.reset()
+            default: break
+            }
+        }
+    }
+
+    private func close() {
+        fw.reset()
+        dismiss()
     }
 
     // MARK: - Before the start
 
     @ViewBuilder private var intro: some View {
-        Text("Update the keyboard's firmware").font(.headline)
         if let offer {
             if let r = running {
-                Text("Your keyboard runs \(r.tag). This installs \(offer.tag).")
+                Wrapped("Your firmware: \(r.tag). This installs \(offer.tag).")
             } else {
-                Text("Your keyboard runs a build no release names (a development build). This replaces it with \(offer.tag).")
-                Picker("Its screen", selection: $flavor) {
-                    Text("The usual panel").tag("daily")
-                    Text("The other panel (upside down or inverted with the usual build)").tag("fpb")
+                Wrapped("You're running a dev build. This replaces it with \(offer.tag), the latest release.")
+                Picker("Screen type:", selection: $flavor) {
+                    Text("Standard").tag("daily")
+                    Text("Alternate (upside down/inverted)").tag("fpb")
                 }
                 .pickerStyle(.radioGroup)
-                Toggle("Replace the development build with \(offer.tag)", isOn: $confirmed)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Kept: the keymap and the knob, the lighting, the settings profiles and the live settings, and the macros if they fit the new firmware (if they don't, the update stops before anything changes and says so).")
-                Text("Not kept: the Bluetooth slot in use, the saved battery level (it shows \"Charge\" on USB until a full charge or 30 minutes unplugged), the clock's learned rate (back within minutes on USB), and the keyboard's battery log.")
-                Text("A copy of everything kept is saved when the update starts, in ~/Library/Application Support/ak820pro/firmware: changes made on the keyboard after that (while it waits for Fn+Esc) aren't kept.")
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            Text("Keep the keyboard plugged in by USB until it's done. It will look off while it updates.")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+            Wrapped("Your settings and keymap are backed up and restored after the update.")
+            Wrapped("Keep the keyboard plugged in by USB until the update finishes. Its lights and screen go dark while it updates.")
+                .foregroundStyle(.secondary)
         } else {
-            Text(token == nil ? "Connect the keyboard by USB to check its firmware." : "The keyboard's firmware is up to date.")
+            Wrapped(token == nil ? "Connect the keyboard by USB to check its firmware." : "The keyboard's firmware is up to date.")
         }
         if macrosWontFit, let offer {
-            Toggle("Update without the macros: they don't fit \(offer.tag), and stay in the update's saved copy", isOn: $dropMacros)
-                .font(.callout)
+            // A choice, never a gate: unticked, the update tests the macros
+            // again (they may have been trimmed since) and stops again if
+            // they still don't fit.
+            Toggle(isOn: $dropMacros) {
+                Wrapped("Update without my macros (they don't fit in \(offer.tag); they stay in the backup)")
+            }
         }
         if case .failed(let why) = fw.step {
-            Label(why, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+            Label { Wrapped(why) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
+                .foregroundStyle(.orange)
         }
         HStack {
             Spacer()
-            Button("Close") { fw.reset(); shown = false }
+            Button("Close") { close() }
                 .keyboardShortcut(.cancelAction)
             if let offer, let token {
-                Button("Update") { fw.start(token: token, flavor: flavor, unknownConfirmed: offer.unknown, macrosDroppedOK: macrosWontFit && dropMacros) }
-                    .keyboardShortcut(.defaultAction)
-                    // The checkbox is a choice, never a gate: unticked, the
-                    // update tests the macros again (they may have been
-                    // trimmed since) and stops again if they still don't fit.
-                    .disabled(offer.unknown && !confirmed)
+                // For a dev build the button is the confirmation: it names
+                // the replacement.
+                Button(offer.unknown ? "Replace with \(offer.tag)" : "Update") {
+                    fw.start(token: token, flavor: flavor, unknownConfirmed: offer.unknown, macrosDroppedOK: macrosWontFit && dropMacros)
+                }
+                .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -91,7 +103,6 @@ struct FirmwareSheet: View {
     // MARK: - Under way
 
     @ViewBuilder private var steps: some View {
-        Text("Updating the keyboard's firmware").font(.headline)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(FirmwareUpdater.steps.enumerated()), id: \.offset) { i, s in
                 HStack(spacing: 8) {
@@ -100,25 +111,28 @@ struct FirmwareSheet: View {
                 }
             }
         }
-        if !fw.progress.isEmpty {
-            Text(fw.progress)
-                .font(.callout)
+        if installing {
+            Label { Wrapped(statusLine) } icon: { Image(systemName: "bolt.fill") }
+                .foregroundStyle(.orange)
+        } else if !statusLine.isEmpty {
+            Wrapped(statusLine)
                 .foregroundStyle(ended && !ok ? .orange : .secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        if ["flashing", "flashed", "authorized"].contains(fw.phase) {
-            Label("Don't unplug the keyboard.", systemImage: "bolt.fill").foregroundStyle(.orange)
-        }
-        // The notes as they come: a warning written before the erase (the
-        // macros that won't fit) is read while Cancel still erases nothing.
-        if !fw.notes.isEmpty {
-            ScrollView {
+        if ended, let id = updateID {
+            DisclosureGroup("Details", isExpanded: $showDetails) {
                 VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(fw.notes.enumerated()), id: \.offset) { _, n in Text(n).font(.caption) }
+                    Text("Update \(id)")
+                    ForEach(Array(fw.notes.enumerated()), id: \.offset) { _, n in Text(n) }
+                    Text("Backup: ~/Library/Application Support/ak820pro/firmware/\(id)/backup")
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
             }
-            .frame(maxHeight: 120)
+            .font(.callout)
         }
         HStack {
             Spacer()
@@ -126,7 +140,7 @@ struct FirmwareSheet: View {
                 if fw.canRetry {
                     Button(fw.phase == "held" ? "Try Again" : "Restore Again") { fw.retry() }
                 }
-                Button("Close") { fw.reset(); shown = false }.keyboardShortcut(.defaultAction)
+                Button("Close") { close() }.keyboardShortcut(.defaultAction)
             } else {
                 Button(fw.cancelling ? "Cancelling…" : "Cancel") { fw.cancel() }
                     .disabled(!fw.canCancel || fw.cancelling)
@@ -134,6 +148,40 @@ struct FirmwareSheet: View {
         }
     }
 
+    /// The one line under the steps: the window's own words for each phase,
+    /// the agent's only where it explains a stop.
+    private var statusLine: String {
+        let tag = fw.tag.isEmpty ? "the firmware" : fw.tag
+        switch fw.step {
+        case .downloading: return "Downloading \(tag)…"
+        case .finished(_, let ok):
+            if ok { return "Your keyboard is updated to \(tag), and your settings are restored." }
+            return fw.progress
+        default: break
+        }
+        switch fw.phase {
+        case "", "claimed", "verified": return "Checking the firmware…"
+        case "backed-up": return "Backing up your settings…"
+        case "awaiting-bootloader":
+            // A build without the jump: the agent asks for the keys.
+            if fw.progress.contains("Fn+Esc") {
+                return "Press Fn+Esc on the keyboard to continue. (Or press Fn and click the knob, then choose Diagnostics > Bootloader.)"
+            }
+            return "Putting the keyboard in update mode…"
+        case "authorized", "flashing": return "Installing \(tag). Don't unplug the keyboard."
+        case "flashed": return "Waiting for the keyboard to restart…"
+        case "restoring": return "Restoring your settings…"
+        default: return fw.progress
+        }
+    }
+
+    private var installing: Bool { !ended && ["authorized", "flashing"].contains(fw.phase) }
+    private var updateID: String? {
+        switch fw.step {
+        case .waiting(let id), .finished(let id, _): return id
+        default: return nil
+        }
+    }
     private var ended: Bool { if case .finished = fw.step { return true } else { return false } }
     private var ok: Bool { if case .finished(_, let ok) = fw.step { return ok } else { return false } }
 
@@ -148,5 +196,14 @@ struct FirmwareSheet: View {
         if ended && !ok && i == fw.stepIndex { return .orange }
         if i < fw.stepIndex || (ended && ok) { return .green }
         return .secondary
+    }
+}
+
+/// Text that wraps to the window's width instead of trailing off in "…".
+private struct Wrapped: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).fixedSize(horizontal: false, vertical: true)
     }
 }
