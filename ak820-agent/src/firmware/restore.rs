@@ -82,6 +82,9 @@ pub fn restore_set<B: Wire>(
     let (Some(km), Some(dev)) = (km, handle) else { return Err(format!("the keymap: {last}, {KEYMAP_ATTEMPTS} attempts")) };
     match km {
         keymap::Restored::All { macro_bytes } => report.lines.push(format!("keymap restored and read back ({macro_bytes} macro bytes)")),
+        keymap::Restored::MacrosDisabled { macro_bytes } => report.lines.push(format!(
+            "keymap restored and read back ({macro_bytes} macro bytes, disabled as they were: a VIA macro write had been cut short, so none plays until VIA saves them again)"
+        )),
         keymap::Restored::MacrosSkipped { used, room } => {
             report.lines.push(format!(
                 "keymap restored and read back; the macros use {used} bytes and this firmware holds {room}: not restored, they stay in {kept}"

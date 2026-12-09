@@ -66,6 +66,9 @@ final class FirmwareUpdater: ObservableObject {
     @Published var progress = ""
     @Published var notes: [String] = []
     @Published var cancelling = false
+    /// The last update stopped because the macros won't fit the target: the
+    /// sheet offers to go on without them (kept through a reset).
+    @Published var macrosWontFit = false
     /// The furthest step reached: a failure or a hold is shown at it.
     @Published var reached = 0
 
@@ -136,7 +139,7 @@ final class FirmwareUpdater: ObservableObject {
     }
 
     /// Download and check the image, then hand the agent its request.
-    func start(token: String, flavor: String, unknownConfirmed: Bool) {
+    func start(token: String, flavor: String, unknownConfirmed: Bool, macrosDroppedOK: Bool = false) {
         guard let feed, let feedText, let feedSig, let build = feed.builds.first(where: { $0.flavor == flavor }) else {
             step = .failed("The firmware release couldn't be read. Try again later.")
             return
@@ -168,7 +171,8 @@ final class FirmwareUpdater: ObservableObject {
                 let id = "app-\(Int(Date().timeIntervalSince1970))-\(UInt32.random(in: 0...UInt32.max))"
                 let request: [String: Any] = [
                     "id": id, "source_token": token, "location": location, "tag": feed.tag, "flavor": flavor,
-                    "unknown_confirmed": unknownConfirmed, "expires": Int(Date().timeIntervalSince1970) + 600,
+                    "unknown_confirmed": unknownConfirmed, "macros_dropped_ok": macrosDroppedOK,
+                    "expires": Int(Date().timeIntervalSince1970) + 600,
                     "image": image.path, "feed": feedText, "feed_sig": feedSig,
                 ]
                 let inbox = Self.stateDir.appendingPathComponent("requests")
@@ -230,11 +234,7 @@ final class FirmwareUpdater: ObservableObject {
             var text = why.trimmingCharacters(in: .whitespacesAndNewlines)
             // The durable decision wins: a Cancel that took the request's
             // claim is the answer, whatever was published beside it.
-            let decision = (try? String(contentsOf: Self.stateDir.appendingPathComponent("\(id)/decision"), encoding: .utf8))?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if decision == "cancel" && !FileManager.default.fileExists(atPath: Self.stateDir.appendingPathComponent("\(id)/journal.json").path) {
-                text = "cancelled before it started: nothing was opened"
-            }
+            if Self.cancelledBeforeClaim(id) { text = "cancelled before it started: nothing was opened" }
             phase = text.hasPrefix("cancelled") ? "cancelled" : "refused"
             progress = text
             if requestGone { try? FileManager.default.removeItem(at: refusedURL) }
@@ -252,10 +252,29 @@ final class FirmwareUpdater: ObservableObject {
         // The request (or the owner's retry) stays until the agent answers it.
         let retrying = FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(id).retry").path)
         let pending = !requestGone || retrying
-        if ended && !active && !pending {
+        // Never while its own Cancel is still running: its answer may be the
+        // one that stands (F2's eleventh verify).
+        if ended && !active && !pending && !cancelling {
+            // The durable decision, read at the end itself: a Cancel that won
+            // the claim after a busy answer was taken is the answer.
+            if phase == "refused" && Self.cancelledBeforeClaim(id) {
+                phase = "cancelled"
+                progress = "cancelled before it started: nothing was opened"
+            }
+            if phase == "failed" && progress.contains("the macros use") { macrosWontFit = true }
+            if phase == "done" { macrosWontFit = false }
             timer?.invalidate()
             step = .finished(id: id, ok: phase == "done")
         }
+    }
+
+    /// The owner's Cancel took this request's claim: its decision is Cancel,
+    /// and no journal was ever written beside it.
+    static func cancelledBeforeClaim(_ id: String) -> Bool {
+        let dir = stateDir.appendingPathComponent(id)
+        let decision = (try? String(contentsOf: dir.appendingPathComponent("decision"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return decision == "cancel" && !FileManager.default.fileExists(atPath: dir.appendingPathComponent("journal.json").path)
     }
 
     /// Cancel, while the erase isn't decided: the bundled `ak820 firmware
@@ -280,15 +299,11 @@ final class FirmwareUpdater: ObservableObject {
                 fw.cancelling = false
                 if !ok {
                     fw.progress = "Couldn't cancel: " + text.trimmingCharacters(in: .whitespacesAndNewlines)
-                } else if case .finished(let fid, _) = fw.step, fid == id, fw.phase == "refused" {
+                } else if case .finished(let fid, _) = fw.step, fid == id, fw.phase == "refused", Self.cancelledBeforeClaim(id) {
                     // The sheet ended on a busy answer before the Cancel
                     // landed: the durable decision is the answer.
-                    let decision = (try? String(contentsOf: Self.stateDir.appendingPathComponent("\(id)/decision"), encoding: .utf8))?
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if decision == "cancel" {
-                        fw.phase = "cancelled"
-                        fw.progress = "cancelled before it started: nothing was opened"
-                    }
+                    fw.phase = "cancelled"
+                    fw.progress = "cancelled before it started: nothing was opened"
                 }
             }
         }
@@ -398,35 +413,46 @@ final class FirmwareUpdater: ObservableObject {
     /// false, and `body` not run, if it stays taken, or an update is found in
     /// flight under it.
     @discardableResult
-    static func underBoardLock(_ body: () -> Void) -> Bool {
-        // As the agent's writer takes it (radio_lock.rs take_board_waiting):
-        // the reservation first, so new shares stop coming, then the lock.
+    static func underBoardLock(unless check: (() -> Bool)? = nil, _ body: () -> Void) -> Bool {
+        let fd = takeBoardLock()
+        guard fd >= 0 else { return false }
+        defer { releaseBoardLock(fd) }
+        if let check { if check() { return false } } else if busy() { return false }
+        body()
+        return true
+    }
+
+    /// The board lock taken as the agent's writer takes it (radio_lock.rs
+    /// take_board_waiting): the reservation first, so new shares stop coming,
+    /// then the lock, the reservation let go once it's had. Its descriptor,
+    /// or -1 if it wasn't had in 2 s.
+    nonisolated static func takeBoardLock() -> Int32 {
         let wait = openShared("board.wait")
-        guard wait >= 0 else { return false }
+        guard wait >= 0 else { return -1 }
         defer { close(wait) }
         let until = Date().addingTimeInterval(2)
         while flock(wait, LOCK_EX | LOCK_NB) != 0 {
-            if Date() >= until { return false }
+            if Date() >= until { return -1 }
             usleep(50_000)
         }
-        defer { flock(wait, LOCK_UN) }
         let fd = openShared("board.lock")
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
+        guard fd >= 0 else { return -1 }
         while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            if Date() >= until { return false }
+            if Date() >= until { close(fd); return -1 }
             usleep(50_000)
         }
-        defer { flock(fd, LOCK_UN) }
-        if busy() { return false }
-        body()
-        return true
+        return fd
+    }
+
+    nonisolated static func releaseBoardLock(_ fd: Int32) {
+        flock(fd, LOCK_UN)
+        close(fd)
     }
 
     /// A lock file opened as the agent opens it (radio_lock.rs's
     /// `open_or_create`): never through a link; made `0666` in a `1777`
     /// directory only if it isn't there; a regular file. -1 on any failure.
-    static func openShared(_ name: String) -> Int32 {
+    nonisolated static func openShared(_ name: String) -> Int32 {
         let dir = "/Users/Shared/ak820pro", path = dir + "/" + name
         if mkdir(dir, 0o1777) == 0 { chmod(dir, 0o1777) }
         // The directory itself, not a link to one (as the agent checks).

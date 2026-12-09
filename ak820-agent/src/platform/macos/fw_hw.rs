@@ -326,11 +326,36 @@ impl Hardware for MacHw<'_> {
             }
         }
         let jumped_at = Instant::now();
-        // When a Cancel was first seen during this wait.
-        let mut cancel_seen: Option<Instant> = None;
-        while Instant::now() < deadline {
-            // One snapshot: the count and the IDs from the same look.
-            let snap = UsbSnapshot::now()?;
+        // When the wait was first told to end (a Cancel, or its deadline);
+        // and since when the USB look has failed.
+        let mut stop_seen: Option<Instant> = None;
+        let mut failing_since: Option<Instant> = None;
+        // Update mode on its way may still be seen for this long after the
+        // wait is told to end: its device recorded, the keyboard sent back
+        // (F2's ninth to eleventh verifies).
+        const GRACE: Duration = Duration::from_secs(15);
+        loop {
+            let past = Instant::now() >= deadline;
+            // One snapshot: the count and the IDs from the same look. A look
+            // that fails is tried again for a few seconds; nothing is
+            // decided on it (F2's eleventh verify, 4).
+            let snap = match UsbSnapshot::now() {
+                Ok(s) => {
+                    failing_since = None;
+                    s
+                }
+                Err(e) => {
+                    let since = *failing_since.get_or_insert_with(Instant::now);
+                    let ending = stop_seen.is_some_and(|s| s.elapsed() > GRACE);
+                    if since.elapsed() > Duration::from_secs(5) || ending {
+                        return Err(format!(
+                            "the USB devices: {e}; if the keyboard looks off, it's in update mode: the slider to the cable, unplug for 10 s"
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+            };
             let keyboards = &snap.keyboards;
             let source_here = keyboards.iter().any(|(l, id)| l == location && *id == source);
             // Another keyboard at its location: not this one, whatever comes
@@ -365,6 +390,7 @@ impl Hardware for MacHw<'_> {
                     power_age: awake_or_asleep().saturating_sub(read_at),
                     power_at: read_at,
                     id: snap.alone_at(location),
+                    late: past,
                 });
             }
             // A Cancel while update mode may be on its way (the jump sent, or
@@ -373,20 +399,27 @@ impl Hardware for MacHw<'_> {
             // the keyboard sent back; with the keyboard still on its
             // firmware and nothing sent, it ends the wait at once (F2's
             // ninth verify, 1).
+            // The grace runs past the deadline too: a Cancel, or the
+            // deadline itself, in the owner's Fn+Esc splash (F2's eleventh
+            // verify, 4).
             let cancelled = self.cancelled();
-            if cancelled {
-                let since = *cancel_seen.get_or_insert_with(Instant::now);
+            if cancelled || past {
+                let since = *stop_seen.get_or_insert_with(Instant::now);
                 // The owner was asked for Fn+Esc: the firmware shows its
                 // splash for 1.5 s, on USB still, before it resets into update
                 // mode (F2's tenth verify, 2).
                 let on_its_way = sent || prompted || !source_here;
-                if !on_its_way || since.elapsed() > Duration::from_secs(15) {
-                    return Err("cancelled".into());
+                if !on_its_way || since.elapsed() > GRACE {
+                    return Err(if cancelled {
+                        "cancelled".into()
+                    } else {
+                        "update mode didn't appear within 10 minutes; if the keyboard looks off, it's in update mode: the slider to the cable, unplug for 10 s".into()
+                    });
                 }
             }
             // A jump that didn't happen: the owner's turn, never after a
             // Cancel.
-            if !prompted && !cancelled && jumped_at.elapsed() > Duration::from_secs(10) {
+            if !prompted && !cancelled && !past && jumped_at.elapsed() > Duration::from_secs(10) {
                 self.manual_prompt();
                 prompted = true;
             }
@@ -399,7 +432,6 @@ impl Hardware for MacHw<'_> {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        Err("update mode didn't appear within 10 minutes".into())
     }
 
     fn bootloader_id_at(&self, location: &str) -> Result<Option<u64>, String> {

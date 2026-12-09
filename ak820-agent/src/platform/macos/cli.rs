@@ -99,7 +99,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--drop-macros] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -1241,6 +1241,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     use crate::firmware::{finish, pipeline, txn};
     let f = fw_flags(flags, &["--feed", "--sig", "--image", "--flavor"])?;
     let (mut feed, mut sig, mut image, mut flavor, mut confirm) = (None, None, None, "daily".to_string(), false);
+    let mut drop_macros = false;
     let mut it = f.rest.iter();
     while let Some(x) = it.next() {
         let mut val = || it.next().cloned().ok_or_else(|| format!("{x} needs a value"));
@@ -1250,6 +1251,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
             "--image" => image = Some(val()?),
             "--flavor" => flavor = val()?,
             "--confirm-unknown" => confirm = true,
+            "--drop-macros" => drop_macros = true,
             other => return Err(format!("firmware update: unknown flag {other}")),
         }
     }
@@ -1267,6 +1269,10 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     }
     super::fw_hw::flasher_runs(&f.flasher)?;
 
+    // This command's arrival, before it waits for the board: an update that
+    // ran meanwhile, even one ended by the time the lock is had, makes it
+    // busy, as the agent's inbox does (F2's eleventh verify, 1).
+    let arrived = txn::wall_ns();
     // One exclusive guard from recovery to the restore's end, taken before
     // the board's handle is opened and declared before it, so it outlives it.
     let lock = update_guard(f.anyway)?;
@@ -1275,6 +1281,9 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     let standing = recover_cli(&root, &lock, &f.flasher, &f.key)?;
     if !standing.is_empty() {
         return Err("earlier updates stand: settle them first".into());
+    }
+    if let Some(other) = txn::arrived_during(&root, "", arrived)? {
+        return Err(format!("busy: update {other} ran while this one waited; nothing was opened (run it again if you still want it)"));
     }
 
     let (location, dev, token) = the_keyboard()?;
@@ -1289,6 +1298,7 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
         tag: tag.clone(),
         flavor,
         unknown_confirmed: confirm,
+        macros_dropped_ok: drop_macros,
         expires: now + 600,
         image,
     };

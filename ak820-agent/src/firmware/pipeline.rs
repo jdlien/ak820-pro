@@ -82,6 +82,9 @@ pub struct BootloaderSeen {
     pub id: Option<u64>,
     /// When the power was read, on [`Hardware::clock`].
     pub power_at: Duration,
+    /// Seen only in the grace after the wait's end, kept so the keyboard is
+    /// identified and sent back: never erased.
+    pub late: bool,
 }
 
 /// What the update needs from the machine, beyond the board's handle.
@@ -445,6 +448,20 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
     let used = set.keymap.macros.as_deref().map(keymap::macros_used).unwrap_or(&[]);
     let room = build.macro_buffer.saturating_sub(1);
     if used.len() > room && used.iter().any(|&b| b != 0) {
+        // Never by default: the owner agrees first, before anything changes
+        // (F2's eleventh verify; a dev build's jump needs no key press, so a
+        // note alone would come too late).
+        if !t.journal.request.macros_dropped_ok {
+            return stop(
+                &mut t,
+                "backed-up",
+                format!(
+                    "the macros use {} bytes and {} keeps {room}: nothing was changed. To update without them (they stay in the update's backup), start again with \"Update without the macros\"",
+                    used.len(),
+                    release.tag
+                ),
+            );
+        }
         t.journal.notes.push(format!(
             "the macros use {} bytes and {} keeps {room}: they stay in the backup and won't be restored",
             used.len(),
@@ -478,6 +495,8 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
             "{} keyboard(s) and {} in update mode on USB: exactly one in update mode, and no keyboard",
             seen.keyboards, seen.bootloaders
         ))
+    } else if seen.late {
+        Some("update mode appeared after the wait's end".into())
     } else if let Err(e) = seen.power.admitted() {
         Some(e)
     } else if seen.power_age >= POWER_FRESH {
@@ -707,6 +726,7 @@ mod tests {
                     power_age: Duration::from_secs(5),
                     power_at: Duration::from_secs(995),
                     id: Some(7),
+                    late: false,
                 },
                 flashes: Cell::new(0),
                 args: RefCell::new(Vec::new()),
@@ -1012,13 +1032,20 @@ mod tests {
     }
 
     #[test]
-    fn macros_too_big_stay_in_the_backup_with_a_note_and_the_update_goes_on() {
+    fn macros_too_big_stop_before_anything_changes_unless_the_owner_agreed() {
         let mut rig = Rig::new("macros");
         rig.refeed(|f| f.replace(r#""macro_buffer": 18"#, r#""macro_buffer": 8"#));
         let kb = Keyboard::new();
         kb.km.macros.borrow_mut().iter_mut().take(17).for_each(|b| *b = b'x');
         let hw = Hw::good();
-        assert!(matches!(rig.run(&kb, &hw, "m1").outcome, Outcome::HandedOff { .. }));
+        // Not agreed: stopped before the jump, nothing changed.
+        let run = rig.run(&kb, &hw, "m0");
+        assert!(matches!(&run.outcome, Outcome::Stopped(Phase::Failed { why, .. }) if why.contains("the macros use")), "{:?}", run.outcome);
+        assert_eq!(hw.flashes.get(), 0);
+        // Agreed: the update goes on, the macros kept in the backup.
+        let mut r = rig.req("m1", &kb);
+        r.macros_dropped_ok = true;
+        assert!(matches!(rig.run_req(&kb, &hw, r).outcome, Outcome::HandedOff { .. }));
         let j = txn::read_journal(&rig.txn("m1")).unwrap();
         assert!(j.notes.iter().any(|n| n.contains("stay in the backup")), "{:?}", j.notes);
         let set = backup::read(&rig.txn("m1").join("backup")).unwrap();
@@ -1037,6 +1064,9 @@ mod tests {
         expect(refused("latched", Keyboard::new(), latched, |_| {}), "reserve");
         expect(refused("stale", Keyboard::new(), Hw::seeing(|s| s.power_age = Duration::from_secs(90)), |_| {}), "last minute");
         expect(refused("sixty", Keyboard::new(), Hw::seeing(|s| s.power_age = POWER_FRESH), |_| {}), "last minute");
+        // Seen only in the grace after the wait's end: identified, sent
+        // back, never erased.
+        expect(refused("late", Keyboard::new(), Hw::seeing(|s| s.late = true), |_| {}), "after the wait's end");
     }
 
     #[test]
@@ -1831,7 +1861,9 @@ mod tests {
         let before_end = txn::wall_ns();
         t.set(Phase::Cancelled).unwrap();
         let ended = t.journal.ended_ns.expect("stamped");
-        assert!(ended >= before_end, "stamped after the publication, not before");
+        // (Not a proof of the order: both orders pass this; the order is the
+        // code's, and the fallback below covers a stop between.)
+        assert!(ended >= before_end);
         assert_eq!(txn::read_journal(&t.dir).unwrap().ended_ns, Some(ended), "and published");
         // A stop between the two writes: finished, no stamp; the journal's
         // own change time is the end.
@@ -1841,5 +1873,16 @@ mod tests {
         let published = txn::changed_ns(&t.dir.join("journal.json")).unwrap();
         assert_eq!(txn::arrived_during(&root, "b1", published).unwrap(), Some("u1".to_string()));
         assert_eq!(txn::arrived_during(&root, "b1", published + 1).unwrap(), None);
+        // Reopened from there (Restore Again): the unstamped run is kept with
+        // its publication as its end, so the idle gap stays idle.
+        let first = j.claimed_ns.unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let gap = txn::wall_ns();
+        std::thread::sleep(Duration::from_millis(20));
+        let mut t = Txn { dir: t.dir.clone(), journal: j };
+        t.set(Phase::Restoring).unwrap();
+        assert_eq!(t.journal.earlier_runs, vec![(first, published)]);
+        assert_eq!(txn::arrived_during(&root, "b1", gap).unwrap(), None, "the idle gap");
+        assert_eq!(txn::arrived_during(&root, "b1", txn::wall_ns()).unwrap(), Some("u1".to_string()), "the new run");
     }
 }

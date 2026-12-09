@@ -7,6 +7,7 @@ struct FirmwareSheet: View {
     @Binding var shown: Bool
     @State private var flavor = "daily"
     @State private var confirmed = false
+    @State private var dropMacros = false
 
     private var token: String? { model.status.currentBuildToken }
     private var offer: (tag: String, unknown: Bool)? { fw.offer(for: token) }
@@ -46,8 +47,9 @@ struct FirmwareSheet: View {
                 Toggle("Replace the development build with \(offer.tag)", isOn: $confirmed)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("Kept: the keymap and the knob, the macros, the lighting, the settings profiles and the live settings.")
-                Text("Not kept: the Bluetooth slot in use, the saved battery level (it shows \"Charge\" on USB until a full charge or 30 minutes unplugged), and the clock's learned rate (back within minutes on USB).")
+                Text("Kept: the keymap and the knob, the lighting, the settings profiles and the live settings, and the macros if they fit the new firmware (if they don't, the update stops before anything changes and says so).")
+                Text("Not kept: the Bluetooth slot in use, the saved battery level (it shows \"Charge\" on USB until a full charge or 30 minutes unplugged), the clock's learned rate (back within minutes on USB), and the keyboard's battery log.")
+                Text("A copy of everything kept is saved first, in ~/Library/Application Support/ak820pro/firmware.")
             }
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -58,6 +60,10 @@ struct FirmwareSheet: View {
         } else {
             Text(token == nil ? "Connect the keyboard by USB to check its firmware." : "The keyboard's firmware is up to date.")
         }
+        if fw.macrosWontFit, let offer {
+            Toggle("Update without the macros: they don't fit \(offer.tag), and stay in the update's saved copy", isOn: $dropMacros)
+                .font(.callout)
+        }
         if case .failed(let why) = fw.step {
             Label(why, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
@@ -67,9 +73,9 @@ struct FirmwareSheet: View {
             Button("Close") { fw.reset(); shown = false }
                 .keyboardShortcut(.cancelAction)
             if let offer, let token {
-                Button("Update") { fw.start(token: token, flavor: flavor, unknownConfirmed: offer.unknown) }
+                Button("Update") { fw.start(token: token, flavor: flavor, unknownConfirmed: offer.unknown, macrosDroppedOK: fw.macrosWontFit && dropMacros) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(offer.unknown && !confirmed)
+                    .disabled((offer.unknown && !confirmed) || (fw.macrosWontFit && !dropMacros))
             }
         }
     }

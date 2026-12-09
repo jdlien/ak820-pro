@@ -69,6 +69,9 @@ pub enum Restored {
     /// firmware's buffer and were left as the board had them (the Python's
     /// exit 3).
     MacrosSkipped { used: usize, room: usize },
+    /// Everything, read back; the macros as the backup had them, disabled by
+    /// QMK's validity byte (a VIA write cut short): none plays.
+    MacrosDisabled { macro_bytes: usize },
 }
 
 #[derive(Debug)]
@@ -200,13 +203,16 @@ pub fn macros_used(buf: &[u8]) -> &[u8] {
     }
 }
 
-fn write_macros(wire: &impl Wire, used: &[u8], size: usize) -> Result<(), KeymapError> {
+/// The macros written with QMK's validity byte last: `flag` 0 plays them; any
+/// other value leaves them as a backup had them, disabled (a VIA write cut
+/// short), and nothing plays.
+fn write_macros(wire: &impl Wire, used: &[u8], size: usize, flag: u8) -> Result<(), KeymapError> {
     let last = size - 1;
     xfer(wire, &[SET_MACRO_BUFFER, (last >> 8) as u8, last as u8, 1, 0xFF])?;
     let mut data = used.to_vec();
     data.resize(last, 0);
     write_buffer(wire, SET_MACRO_BUFFER, 0, &data)?;
-    xfer(wire, &[SET_MACRO_BUFFER, (last >> 8) as u8, last as u8, 1, 0x00])?;
+    xfer(wire, &[SET_MACRO_BUFFER, (last >> 8) as u8, last as u8, 1, flag])?;
     Ok(())
 }
 
@@ -268,6 +274,10 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
     shape(km, layers)?;
     // The macros, checked before anything is written.
     let mut used: &[u8] = km.macros.as_deref().map(macros_used).unwrap_or(&[]);
+    // The backup's validity byte: set, its macros were disabled on the board
+    // (a VIA write cut short), and they come back disabled, never playing
+    // what was never finished (F2's eleventh verify, 3).
+    let flag = km.macros.as_deref().and_then(|b| b.last().copied()).unwrap_or(0);
     let size = if used.is_empty() { 0 } else { macro_size(wire)? };
     let mut skipped = None;
     if !used.is_empty() && used.len() > size.saturating_sub(1) {
@@ -287,9 +297,9 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
         return Err(KeymapError::ReadBack("the encoders read back differ".into()));
     }
     if !used.is_empty() {
-        write_macros(wire, used, size)?;
+        write_macros(wire, used, size, flag)?;
         let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
-        if &back[..used.len()] != used || back[size - 1] != 0 {
+        if &back[..used.len()] != used || back[size - 1] != flag {
             return Err(KeymapError::ReadBack("the macros read back differ".into()));
         }
     } else if skipped.is_none() && km.macros.is_some() {
@@ -302,14 +312,18 @@ pub fn restore(wire: &impl Wire, km: &Keymap) -> Result<Restored, KeymapError> {
         let size = macro_size(wire)?;
         let board = if size > 0 { read_buffer(wire, GET_MACRO_BUFFER, size)? } else { Vec::new() };
         if size > 0 && (!macros_used(&board).is_empty() || board[size - 1] != 0) {
-            write_macros(wire, &[], size)?;
+            write_macros(wire, &[], size, 0)?;
             let back = read_buffer(wire, GET_MACRO_BUFFER, size)?;
             if !macros_used(&back).is_empty() || back[size - 1] != 0 {
                 return Err(KeymapError::ReadBack("the board's macros, cleared, read back differ".into()));
             }
         }
     }
-    Ok(skipped.unwrap_or(Restored::All { macro_bytes: used.len() }))
+    Ok(skipped.unwrap_or(if flag != 0 && !used.is_empty() {
+        Restored::MacrosDisabled { macro_bytes: used.len() }
+    } else {
+        Restored::All { macro_bytes: used.len() }
+    }))
 }
 
 #[cfg(test)]
@@ -552,5 +566,24 @@ mod tests {
         let mut b = vec![0u8; 40];
         b[30] = 0x5A;
         assert_eq!(macros_used(&b), b"", "a byte past the last macro's NUL is no macro's");
+    }
+
+    #[test]
+    fn macros_disabled_in_the_backup_come_back_disabled() {
+        let src = fake::Board::new(4, 18);
+        {
+            let mut m = src.macros.borrow_mut();
+            m[0] = b'h';
+            m[1] = 0;
+            let n = m.len();
+            m[n - 1] = 0xFF;
+        }
+        let km = dump(&src).unwrap();
+        let dst = fake::Board::new(4, 18);
+        let r = restore(&dst, &km).unwrap();
+        assert!(matches!(r, Restored::MacrosDisabled { macro_bytes: 2 }), "{r:?}");
+        let m = dst.macros.borrow();
+        assert_eq!(m[m.len() - 1], 0xFF, "still disabled: nothing plays");
+        assert_eq!(macros_used(&m), b"h\0");
     }
 }

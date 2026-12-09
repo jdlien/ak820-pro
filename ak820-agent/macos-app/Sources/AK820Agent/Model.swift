@@ -178,7 +178,9 @@ final class Model: ObservableObject {
         // The replacement under the board lock: no update can be claimed
         // while the bundle it would run is swapped (F2's tenth verify, 5).
         var moved: Result<URL, Error>?
-        let ran = FirmwareUpdater.underBoardLock {
+        // Checked again under the lock, as the bundle's users: another
+        // account's update too (F2's eleventh verify, 7).
+        let ran = FirmwareUpdater.underBoardLock(unless: { FirmwareUpdater.bundleBusy() }) {
             moved = Result { try self.replaceInApplications() }
         }
         guard ran, let moved else { wait(); return }
@@ -214,17 +216,27 @@ final class Model: ObservableObject {
     func restartAgent() {
         // Never under a firmware update: the agent runs it.
         if FirmwareUpdater.busy() { return }
-        // Under the board lock, and waited for: the restart lands before any
-        // update can be claimed.
-        FirmwareUpdater.underBoardLock {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            p.arguments = ["kickstart", "-k", "gui/\(getuid())/\(Model.label)"]
-            guard (try? p.run()) != nil else { return }
-            // Bounded: the lock and this thread aren't held past 5 s.
-            let until = Date().addingTimeInterval(5)
-            while p.isRunning && Date() < until { usleep(50_000) }
-            if p.isRunning { p.terminate() }
+        // Under the board lock until launchd has answered: no update can be
+        // claimed before the restart lands (F2's ninth and eleventh verifies).
+        let fd = FirmwareUpdater.takeBoardLock()
+        guard fd >= 0 else { return }
+        if FirmwareUpdater.busy() { FirmwareUpdater.releaseBoardLock(fd); return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = ["kickstart", "-k", "gui/\(getuid())/\(Model.label)"]
+        guard (try? p.run()) != nil else { FirmwareUpdater.releaseBoardLock(fd); return }
+        // This thread waits 5 s at most; past that, the lock is kept, off
+        // this thread, until launchctl ends (its answer known), however long
+        // that is: the keyboard stays the restart's, never an update's.
+        let until = Date().addingTimeInterval(5)
+        while p.isRunning && Date() < until { usleep(50_000) }
+        if !p.isRunning {
+            FirmwareUpdater.releaseBoardLock(fd)
+            return
+        }
+        Thread.detachNewThread {
+            p.waitUntilExit()
+            FirmwareUpdater.releaseBoardLock(fd)
         }
     }
 

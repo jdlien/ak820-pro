@@ -261,11 +261,38 @@ the lock, refuses a linked directory, and bounds a kickstart to 5 s; the
 sheet re-reads the decision when its Cancel finishes; the notes (the
 macros' warning) show while the update runs. **Accepted, with reasons:**
 Sparkle's installer replaces the bundle after the app has quit, beyond any
-lock the app can hold; a claim crossing it finds its flasher gone or
-changed, which ends the attempt untouched (not started, or refused by the
-flasher's own checks), never wrong bytes (the image's digest is the
-flasher's own check). And another account's request whose update ran in
+lock the app can hold; a claim crossing it finds its flasher gone (the spawn
+fails: never started, sent back), the same build (the flash completes with
+the checked bytes), or an incompatible one (refused by its version check, or
+a writer with no evidence: a hold). Never wrong bytes: the image's digest is
+the flasher's own check. (Worded so after the eleventh verify; the tenth's
+record said every crossing ended untouched.) And another account's request whose update ran in
 this account: its agent refuses while this account's marker stands; once
 this update has ended the keyboard is free, verified again by B's own
 claim, with B's own backup.
+
+**Eleventh (NOT READY at `e6c344f`; the tenth's timestamp race fixed; S1
+part two and the white gate's timing ready):** seven must-fixes and three
+should-fixes, taken:
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | A second CLI update waiting on the lock could run after the first ended (an erase) | The CLI takes its arrival before the lock and refuses busy by arrival, as the inbox does |
+| 2 | An unreadable journal was skipped by the arrival scan (an erase) | An unreadable history is an error: no proof the request arrived outside it |
+| 3 | A backup's disabled macros (a VIA write cut short) restored enabled | Restored with the validity byte as the backup had it: still disabled, said in the restore's lines |
+| 4 | A Cancel at the wait's last second, or a failed USB look in the splash, could strand an intact keyboard | The grace outlives the deadline (a late sighting is refused, identified and sent back, never erased); a failed look is retried for 5 s |
+| 5 | Failed reads passed for settled outcomes | Recovery and the send-back keep a failed read (`UNINSPECTABLE`, `NotUntouched::Unknown`, an I/O error reading a journal) apart from a contradiction on disk: owed another look |
+| 6 | `OWED` stayed set once nothing was owed | Cleared, with the app's hands-off rule, when the next look finds nothing |
+| 7 | Move rechecked only this account's busy; a timed-out kickstart released the lock early | Move rechecks `bundleBusy()` under the lock; the kickstart keeps the lock, off the main thread, until launchctl ends |
+
+Should-fixes: a reopened finish whose end was never stamped keeps its run
+(its journal's publication as the end); the sheet resolves a Cancel's
+decision at its end, and never ends while its Cancel runs; macros that
+won't fit the target stop the update before anything changes, and the sheet
+then offers "Update without the macros" (the request's
+`macros_dropped_ok`, the CLI's `--drop-macros`); the sheet says the battery
+log isn't kept and where the saved copy goes. The white procedure's two
+clarifications are in the plan (the kept image replaced, on a build without
+the jump; QMK back and the journal at `flashed` for the pre-restore
+teardown).
 

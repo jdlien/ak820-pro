@@ -191,7 +191,8 @@ enum SendBack {
 fn may_send_back(dir: &Path) -> SendBack {
     let j = match txn::ended_untouched(dir) {
         Ok(j) => j,
-        Err(e) => return SendBack::No(e),
+        Err(txn::NotUntouched::No(e)) => return SendBack::No(e),
+        Err(txn::NotUntouched::Unknown(e)) => return SendBack::Unknown(e),
     };
     let Some(id) = j.bootloader_id else { return SendBack::No("its update-mode device wasn't identified".into()) };
     match fw_hw::bootloader_alone_at(&j.request.location) {
@@ -456,6 +457,17 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
             Some(Job::Recovery)
         } else {
             *QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            // An owed recovery no longer owed (a read that failed now
+            // succeeds, and nothing stands): the board is the agent's again,
+            // and the app's hands-off rule ends with it (F2's eleventh
+            // verify, 6).
+            if OWED.swap(false, Ordering::SeqCst) {
+                if let Some(f) = st.firmware.as_mut() {
+                    f.active = false;
+                    f.progress = "nothing owed".into();
+                }
+                return FirmwareTick::Ended;
+            }
             return FirmwareTick::Idle;
         };
     }

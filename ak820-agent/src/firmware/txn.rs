@@ -64,6 +64,11 @@ pub struct Request {
     /// The owner confirmed updating a build the release doesn't name.
     #[serde(default)]
     pub unknown_confirmed: bool,
+    /// The owner agreed to update though the macros won't fit the target
+    /// (they stay in the update's backup). Without it, such an update stops
+    /// before anything changes.
+    #[serde(default)]
+    pub macros_dropped_ok: bool,
     /// Unix seconds past which the request is refused.
     pub expires: u64,
     /// The staged image.
@@ -255,7 +260,11 @@ pub fn journal_state(dir: &Path) -> Result<JournalState, String> {
             Err(e) => JournalState::Unreadable(format!("{}: {e}", p.display())),
         }),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(JournalState::Missing),
-        Err(e) => Ok(JournalState::Unreadable(io(&p, e))),
+        // Not a regular file in its place, or not text: a contradiction on
+        // disk.
+        Err(e) if e.kind() == ErrorKind::InvalidData => Ok(JournalState::Unreadable(io(&p, e))),
+        // A read that failed: no judgement either way.
+        Err(e) => Err(io(&p, e)),
     }
 }
 
@@ -319,7 +328,11 @@ impl Txn {
     pub fn set(&mut self, phase: Phase) -> Result<(), String> {
         let ending = phase.finished() && self.journal.ended_ns.is_none();
         if !phase.finished() {
-            if let Some(ended) = self.journal.ended_ns.take() {
+            // A finish whose end was never stamped (a stop between its two
+            // writes): its journal's publication is its end (F2's eleventh
+            // verify, should-fix 1).
+            let unstamped = || self.journal.phase.finished().then(|| changed_ns(&self.dir.join("journal.json"))).flatten();
+            if let Some(ended) = self.journal.ended_ns.take().or_else(unstamped) {
                 // Reopened (Restore Again): the run that ended is kept; this
                 // one starts now.
                 if let Some(claimed) = self.journal.claimed_ns {
@@ -462,6 +475,9 @@ pub fn phase_name(p: &Phase) -> &'static str {
 }
 
 const EVIDENCE_BESIDE: &str = "no journal, and evidence beside it: ";
+/// A block that is a failed read, not a contradiction on disk: owed another
+/// look, never taken as settled (F2's eleventh verify, 5).
+pub const UNINSPECTABLE: &str = "couldn't be read: ";
 
 /// The name [`decide`] gives its own unpublished file:
 /// `.decision-<word>-<pid>-ThreadId(<n>)`.
@@ -606,7 +622,7 @@ fn attempts_match(dir: &Path, entries: &[String], journaled: u32, extra_empty_al
 pub fn classify(dir: &Path) -> Result<State, String> {
     let once = || match judge(dir) {
         Ok(s) => s,
-        Err(why) => State::Blocked(why),
+        Err(why) => State::Blocked(format!("{UNINSPECTABLE}{why}")),
     };
     // The app may publish its Cancel while this lists the directory (its
     // private file gone between the listing and the look): that block, and
@@ -858,7 +874,9 @@ pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<S
                 let marked = fs::symlink_metadata(dir.join(RECOVERED)).and_then(|m| m.modified()).map(ns).ok();
                 vec![(made, marked)]
             }
-            JournalState::Unreadable(_) => continue,
+            // Its history can't be read: no proof this request didn't arrive
+            // during it (F2's eleventh verify, 2).
+            JournalState::Unreadable(e) => return Err(format!("{}: {e}", dir.display())),
         };
         if runs.iter().any(|&(c, e)| c <= arrived_ns && e.is_none_or(|e| arrived_ns <= e)) {
             return Ok(Some(other));
@@ -914,12 +932,22 @@ pub fn owner_retry_alone(root: &Path, id: &str, _held: &BoardLock) -> Result<Txn
 /// never blocked), whose attempts (if any) each ended with nothing erased or
 /// programmed: its keyboard, if the update left it in update mode, is
 /// intact. Its journal, or why not (F2's second verify, 4).
-pub fn ended_untouched(dir: &Path) -> Result<Journal, String> {
-    match classify(dir)? {
+/// Why [`ended_untouched`] said no: proved (`No`), or only not proved, for
+/// a failed read (`Unknown`), which a caller keeps pending.
+#[derive(Debug)]
+pub enum NotUntouched {
+    No(String),
+    Unknown(String),
+}
+
+pub fn ended_untouched(dir: &Path) -> Result<Journal, NotUntouched> {
+    use NotUntouched::{No, Unknown};
+    match classify(dir).map_err(Unknown)? {
         State::Finished(Phase::Cancelled | Phase::Failed { .. }) => {}
-        other => return Err(format!("not an ended update recovery accepts: {other:?}")),
+        State::Blocked(why) if why.starts_with(UNINSPECTABLE) => return Err(Unknown(why)),
+        other => return Err(No(format!("not an ended update recovery accepts: {other:?}"))),
     }
-    let j = read_journal(dir)?;
+    let j = read_journal(dir).map_err(Unknown)?;
     for k in 1..=j.attempts {
         let a = dir.join(format!("attempt-{k}"));
         // A flasher that never started (its spawn failed): nothing ran.
@@ -936,7 +964,8 @@ pub fn ended_untouched(dir: &Path) -> Result<Journal, String> {
                     && !r.programmed
                     && r.checksum == "none"
                     && matches!((r.exit, r.stage.as_str()), (1, "open" | "init") | (2, "refused" | "open")) => {}
-            other => return Err(format!("attempt {k} may have changed the keyboard: {other:?}")),
+            Err(e) => return Err(Unknown(format!("attempt {k}'s result: {e}"))),
+            other => return Err(No(format!("attempt {k} may have changed the keyboard: {other:?}"))),
         }
     }
     Ok(j)
@@ -953,7 +982,12 @@ pub fn settled(dir: &Path) -> bool {
 pub fn any_left_in_update_mode(root: &Path) -> bool {
     // A listing that fails can't say there's nothing: looked at again.
     let Ok(dirs) = transaction_dirs(root) else { return true };
-    dirs.iter().any(|(_, d)| read_journal(d).is_ok_and(|j| j.left_in_update_mode && j.phase.finished()))
+    // A journal that can't be read now may say so: looked at again.
+    dirs.iter().any(|(_, d)| match journal_state(d) {
+        Ok(JournalState::Read(j)) => j.left_in_update_mode && j.phase.finished(),
+        Ok(_) => false,
+        Err(_) => true,
+    })
 }
 
 /// Whether [`recover`] has anything to act on: what it settles or resumes,
@@ -963,15 +997,16 @@ pub fn needs_recovery(root: &Path) -> bool {
     // tenth verify, 4).
     let Ok(dirs) = transaction_dirs(root) else { return true };
     dirs.iter().any(|(_, d)| {
-        matches!(
-            classify(d),
+        match classify(d) {
             Ok(State::StoppedUnrecorded(_)
-                | State::Unjournaled { marked: false }
-                | State::BeforeDecision(_)
-                | State::AuthorizedNotStarted(_)
-                | State::Open(_))
-                | Err(_)
-        )
+            | State::Unjournaled { marked: false }
+            | State::BeforeDecision(_)
+            | State::AuthorizedNotStarted(_)
+            | State::Open(_))
+            | Err(_) => true,
+            Ok(State::Blocked(why)) => why.starts_with(UNINSPECTABLE),
+            Ok(_) => false,
+        }
     })
 }
 
@@ -1012,6 +1047,7 @@ pub mod tests {
             tag: "v0.6.1".into(),
             flavor: "daily".into(),
             unknown_confirmed: false,
+            macros_dropped_ok: false,
             expires: 2_000,
             image: PathBuf::from("/nonexistent"),
         }

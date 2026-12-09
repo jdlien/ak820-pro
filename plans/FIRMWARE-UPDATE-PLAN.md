@@ -20,8 +20,8 @@ it waits for an app build with F2's code. **The flasher's fork** is
 `--reboot-only`, `--evidence`, `--not-after`, and the tests'
 `--test-writer` and `--test-flip-byte`.
 **F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first ten verifies NOT READY, every finding taken,
-the eleventh verify running; the fifth to tenth found S1 part two's
+at `7ceb734` and its first eleven verifies NOT READY, every finding taken,
+the twelfth verify running; the fifth to eleventh found S1 part two's
 procedure ready, and the ninth no accidental path to wrong bytes, a wrong
 device, a restore on an unverified result, a reflash in recovery or an
 overwritten backup**
@@ -465,9 +465,18 @@ Bluetooth.
     running on, its result not yet written). Programming went on under the
     replacement only if both hold.
   - The agent killed after the board returns to QMK and before the restore:
-    the restart restores.
+    the restart restores. Accepted only with QMK shown back at the port and
+    the original coordinator's journal still at `flashed` when the teardown
+    is issued (both recorded with the time), and the replacement's
+    `restoring by process PID` note: a teardown after the restore began is
+    another case.
   - A replaced image (same length) and a short one: refused before the
-    erase. A forced checksum failure: no restore, and the board flashed again
+    erase. Run on a build without the raw-HID jump (the daily the first
+    flash puts on white), so the window waits for Fn+Esc; meanwhile the
+    transaction's own kept copy, `firmware/<id>/image.bin` (not the staged
+    download, which was already checked and copied), is replaced. Accepted
+    only with that attempt's result at exit 2, stage `refused`,
+    `erase_started` false, and the keyboard sent back. A forced checksum failure: no restore, and the board flashed again
     from the same verified image. Induced by a debug build's `ak820 firmware
     update --test-flip` (refused by a release build), bound to that one
     update and its first attempt, which passes the fork's `--test-flip-byte
