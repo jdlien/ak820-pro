@@ -129,8 +129,8 @@ final class FirmwareUpdater: ObservableObject {
     /// or, for a build no release names, the latest (the owner picks the
     /// panel and confirms).
     func offer(for token: String?) -> (tag: String, unknown: Bool)? {
-        // Off until the F2 gates pass (codex's seventeenth verify): an update
-        // already under way, queued or to finish is still shown.
+        // Switched off, nothing is offered; an update already under way,
+        // queued or to finish is still shown.
         guard Self.updatesEnabled else { return nil }
         guard let feed, let token else { return nil }
         if let running = release(of: token) {
@@ -140,10 +140,10 @@ final class FirmwareUpdater: ObservableObject {
         return (feed.tag, true)
     }
 
-    /// Firmware updates offered from the app: off unless switched on for
-    /// testing, `defaults write <the app's bundle ID> FirmwareUpdatesEnabled
-    /// -bool YES` (until the F2 hardware gates pass).
-    static var updatesEnabled: Bool { UserDefaults.standard.bool(forKey: "FirmwareUpdatesEnabled") }
+    /// Firmware updates offered from the app: on (the F2 and F3 gates passed
+    /// on white, 12-09) unless switched off, `defaults write <the app's
+    /// bundle ID> FirmwareUpdatesEnabled -bool NO`.
+    static var updatesEnabled: Bool { UserDefaults.standard.object(forKey: "FirmwareUpdatesEnabled") as? Bool ?? true }
 
     /// The keyboard's USB location as the registry has it (`locationID`),
     /// opening nothing: exactly one, or none.
