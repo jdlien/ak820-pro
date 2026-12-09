@@ -15,7 +15,7 @@
 //! - **The board lock** is one exclusive file lock every client that talks to
 //!   the board takes, held from the claim to the restore's end.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -135,7 +135,7 @@ fn io(path: &Path, e: std::io::Error) -> String {
 pub fn sync_dir(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        File::open(dir).and_then(|d| d.sync_all()).map_err(|e| io(dir, e))?;
+        fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| io(dir, e))?;
     }
     #[cfg(not(unix))]
     let _ = dir;
@@ -328,7 +328,7 @@ pub fn stop_before_decision(t: &mut Txn, at: &str, why: impl Into<String>) -> Re
 }
 
 /// The journal's phase as a recovery `at`.
-fn phase_name(p: &Phase) -> &'static str {
+pub fn phase_name(p: &Phase) -> &'static str {
     match p {
         Phase::Claimed => "claimed",
         Phase::Verified => "verified",

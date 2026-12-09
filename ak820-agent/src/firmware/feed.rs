@@ -307,11 +307,11 @@ pub fn check_image(image: &[u8], build: &Build) -> Result<(), String> {
     Ok(())
 }
 
-/// Debug builds only: a release build can't verify, or sign, with this key.
 #[cfg(any(test, debug_assertions))]
 pub mod test_key {
     //! A key of the tests' own, never the update key: RFC 8032's first test
-    //! vector's secret.
+    //! vector's secret. Debug builds only: a release build can't verify, or
+    //! sign, with it.
     use ed25519_dalek::{Signer, SigningKey};
 
     pub const SECRET: [u8; 32] = [

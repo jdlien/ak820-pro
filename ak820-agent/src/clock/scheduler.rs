@@ -293,6 +293,13 @@ impl Scheduler {
         self.was_present
     }
 
+    /// The board left and came back where this loop couldn't see it (a
+    /// firmware update, which pauses the loop): its next sight is a
+    /// re-enumeration.
+    pub fn forget_presence(&mut self) {
+        self.was_present = false;
+    }
+
     pub fn last_sync(&self) -> f64 {
         self.last_sync
     }

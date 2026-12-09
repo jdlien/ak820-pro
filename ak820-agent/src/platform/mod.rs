@@ -146,6 +146,13 @@ pub trait Platform {
         None
     }
 
+    /// A firmware update the app asked for, run on its own thread (macOS).
+    /// While it runs the loop leaves the board alone and keeps only its
+    /// heartbeat; its state goes into `st`.
+    fn firmware_tick(_st: &mut crate::status::Status, _log: &crate::logfile::Log) -> FirmwareTick {
+        FirmwareTick::Idle
+    }
+
     /// The clock over the 2.4G dongle (`plans/RADIO-CLOCK-PLAN.md`, A4): how
     /// long after a clock frame's build instant the board reserves it, in ms,
     /// measured on this platform with `ak820 radio anchor`. `None`: not
@@ -177,3 +184,15 @@ pub use self::windows::{cli_main, daemon_main, Native, SystemHost};
 pub mod macos;
 #[cfg(target_os = "macos")]
 pub use self::macos::{cli_main, daemon_main, Native, SystemHost};
+
+/// Where the agent's firmware update stands, for its loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirmwareTick {
+    /// Nothing runs: the loop goes on as ever.
+    Idle,
+    /// An update runs: the loop leaves the board alone.
+    Busy,
+    /// One just ended: the board is new to the loop (its clock syncs as on a
+    /// re-enumeration).
+    Ended,
+}

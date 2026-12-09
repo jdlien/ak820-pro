@@ -391,6 +391,31 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
         let now = Instant::now();
         let mut worked = false;
 
+        // A firmware update (macOS, the app's request): while it runs, the
+        // board is its alone; only the heartbeat goes on.
+        match P::firmware_tick(&mut st, &log) {
+            crate::platform::FirmwareTick::Busy => {
+                st.updated = logfile::stamp(&P::host());
+                if let Err(e) = status::write(&opts.status, &st) {
+                    log.line(&format!("[warn] status file: {e}"));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            crate::platform::FirmwareTick::Ended => {
+                if let Some(line) = watch.observe(Err(&hid::Error::Absent), now) {
+                    log.line(&format!("{line} (the firmware update)"));
+                }
+                if let Some(c) = clock.as_mut() {
+                    c.sched.forget_presence();
+                }
+                next_media = now;
+                next_clock = now;
+                next_health = now;
+            }
+            crate::platform::FirmwareTick::Idle => {}
+        }
+
         if now < next_media {
             let (latest, health) = worker.latest();
             if expedite(&latest, health.last_poll_ok, publisher.shown(), expedited.as_ref()) {

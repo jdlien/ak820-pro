@@ -64,6 +64,20 @@ pub struct Status {
     /// (never asked). Absent without `--lockchan` and off macOS. AK820
     /// Agent.app shows it; the daemon never asks for it (`plans/MAC-APP-PLAN.md`).
     pub input_monitoring: Option<String>,
+    /// A firmware update the app asked for (macOS): which, where it stands,
+    /// and whether it runs now. While it runs, the app doesn't repair,
+    /// restart or unregister this agent (`plans/FIRMWARE-UPDATE-PLAN.md`).
+    pub firmware: Option<FirmwareStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FirmwareStatus {
+    pub id: String,
+    /// The journal's phase, as a word (`txn::phase_name`).
+    pub phase: String,
+    /// The last progress line.
+    pub progress: String,
+    pub active: bool,
 }
 
 /// The lock-LED channel for the status file (`crate::lockchan::sender`).
@@ -360,6 +374,12 @@ pub fn render(s: &Status) -> String {
             }
         }
     }
+    if let Some(f) = &s.firmware {
+        put("firmware_id", &f.id);
+        put("firmware_phase", &f.phase);
+        put("firmware_progress", &f.progress);
+        put("firmware_active", if f.active { "true" } else { "false" });
+    }
     out
 }
 
@@ -415,6 +435,7 @@ mod tests {
             radio: None,
             lockchan: None,
             input_monitoring: None,
+            firmware: None,
         }
     }
 

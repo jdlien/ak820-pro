@@ -566,6 +566,10 @@ mod tests {
         }
     }
 
+    /// What one started flasher leaves: its result's exit, stage, whether
+    /// the erase started, whether it programmed, its checksum; or no result.
+    type Step = Option<(i32, &'static str, bool, bool, &'static str)>;
+
     struct Hw {
         devices: (usize, usize),
         power: Power,
@@ -577,7 +581,7 @@ mod tests {
         /// F2: what each started flasher leaves (its result, or none), in
         /// order; whether its process still runs; update mode at the
         /// location; the keyboard that comes back (none: it doesn't).
-        script: RefCell<VecDeque<Option<(i32, &'static str, bool, bool, &'static str)>>>,
+        script: RefCell<VecDeque<Step>>,
         alive: Cell<bool>,
         update_mode: Cell<bool>,
         back: RefCell<Option<std::rc::Rc<Keyboard>>>,
@@ -1005,7 +1009,7 @@ mod tests {
 
     /// Handed off, with `script` for the flashers; the keyboard that comes
     /// back is the target's build, its keymap and lighting not yet restored.
-    fn handed_off(rig: &Rig, id: &str, script: Vec<Option<(i32, &'static str, bool, bool, &'static str)>>) -> (Hw, Txn, std::rc::Rc<Keyboard>) {
+    fn handed_off(rig: &Rig, id: &str, script: Vec<Step>) -> (Hw, Txn, std::rc::Rc<Keyboard>) {
         let hw = Hw::good();
         *hw.script.borrow_mut() = script.into();
         let back = std::rc::Rc::new(Keyboard::with_token(0x11111111));
@@ -1017,9 +1021,9 @@ mod tests {
         (hw, t, back)
     }
 
-    const OK: Option<(i32, &str, bool, bool, &str)> = Some((0, "done", true, true, "ok"));
-    const BAD_SUM: Option<(i32, &str, bool, bool, &str)> = Some((1, "verify", true, true, "failed"));
-    const NOT_OPENED: Option<(i32, &str, bool, bool, &str)> = Some((1, "open", false, false, "none"));
+    const OK: Step = Some((0, "done", true, true, "ok"));
+    const BAD_SUM: Step = Some((1, "verify", true, true, "failed"));
+    const NOT_OPENED: Step = Some((1, "open", false, false, "none"));
 
     fn classified(t: &Txn) -> String {
         format!("{:?}", txn::classify(&t.dir).unwrap())

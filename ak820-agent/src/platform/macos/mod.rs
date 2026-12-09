@@ -11,6 +11,7 @@ pub mod cli;
 pub mod daemon;
 pub mod device;
 pub mod discovery;
+pub mod fw_agent;
 pub mod fw_hw;
 pub mod host;
 pub mod install;
@@ -78,6 +79,10 @@ impl crate::platform::Platform for Native {
 
     fn nudge_updater(state_dir: &std::path::Path) -> Option<String> {
         update_nudge::maybe(state_dir)
+    }
+
+    fn firmware_tick(st: &mut crate::status::Status, log: &crate::logfile::Log) -> crate::platform::FirmwareTick {
+        fw_agent::tick(st, log)
     }
 
     /// Measured on Buzz, 12-07: median 6.2 ms over 200 frames, p10-p90
