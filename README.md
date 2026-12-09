@@ -220,6 +220,10 @@ git clone https://github.com/jdlien/ak820-pro && cd ak820-pro
 **From stock, the first time,** put the board in the bootloader by hand (see
 below) and add `--no-backup`, since stock has nothing to back up.
 
+**Later updates, on a Mac:** with the keyboard on USB, AK820 Agent (step 2)
+offers newer releases in its Firmware row. It does the backup, the flash and
+the restore itself, from a signed list of releases, with no clone needed.
+
 Then write the screen's fonts and icons, once, and power-cycle the board
 afterwards (slider to `cable`, unplug ~10 s):
 
