@@ -139,19 +139,21 @@ fn answer_busy(root: &Path, id: &str, why: &str) -> bool {
 
 static RECHECK: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Each worker's run in this agent (its job's ID, start and end, wall-clock
-/// ns), journaled or not: one that ended before its claim leaves no journal,
-/// and a request that arrived while it ran is busy all the same (F2's
-/// sixteenth verify, 3). The last hour's.
-static WORKER_RUNS: Mutex<Vec<(String, u64, u64)>> = Mutex::new(Vec::new());
 
-fn worker_ran_since(id: &str, arrived_ns: u64) -> Option<String> {
-    WORKER_RUNS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(w, _, end)| w != id && *end >= arrived_ns).map(|(w, ..)| w.clone())
-}
 
 /// Recovery owed: an update open or stopped unrecorded, a send-back pending,
 /// or this account's marker still naming an ended (or vanished) update, its
 /// removal failed; a look that fails counts as owed.
+/// A run recorded in the log when dropped (F2's seventeenth verify, 1). A
+/// record that fails is said in the agent's log; the journals still stand.
+pub struct RanGuard(pub String);
+
+impl Drop for RanGuard {
+    fn drop(&mut self) {
+        let _ = txn::record_run(&root(), &self.0, txn::wall_ns());
+    }
+}
+
 fn owed_now() -> bool {
     let stale_marker = match radio_lock::marked_update() {
         Ok(Some(m)) => txn::settled(&m) || matches!(std::fs::symlink_metadata(&m), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
@@ -666,23 +668,13 @@ pub fn tick(st: &mut Status, log: &Log, quiet: bool) -> FirmwareTick {
 }
 
 fn work(job: Job, shared: Arc<Mutex<Shared>>) {
-    let began = txn::wall_ns();
     let job_id = match &job {
         Job::Request(p) => p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).unwrap_or_default().to_string(),
         Job::Retry(id, _) => id.clone(),
-        Job::Recovery => String::new(),
+        Job::Recovery => "recovery".to_string(),
     };
-    // Recorded at the end, however it ends.
-    struct Ran(String, u64);
-    impl Drop for Ran {
-        fn drop(&mut self) {
-            let end = txn::wall_ns();
-            let mut runs = WORKER_RUNS.lock().unwrap_or_else(|e| e.into_inner());
-            runs.retain(|(_, _, e)| end.saturating_sub(*e) < 3_600_000_000_000);
-            runs.push((std::mem::take(&mut self.0), self.1, end));
-        }
-    }
-    let _ran = (!job_id.is_empty()).then(|| Ran(job_id, began));
+    // Its run in the log at the end, however it ends: recovery's too.
+    let _ran = RanGuard(job_id);
     let note = |line: String| shared.lock().unwrap_or_else(|e| e.into_inner()).log.push(line);
     let set_status = |id: &str, phase: &str, progress: &str| {
         shared.lock().unwrap_or_else(|e| e.into_inner()).status =
@@ -874,7 +866,7 @@ fn run_request(
     // Its arrival: the later of its file's modification and status change
     // (a rename into the inbox moves the second, not the first).
     let arrived = txn::changed_ns(path).ok_or_else(|| format!("{}: its time can't be read", path.display()))?;
-    if let Some(other) = txn::arrived_during(&root, id, arrived)?.or_else(|| worker_ran_since(id, arrived)) {
+    if let Some(other) = txn::arrived_during(&root, id, arrived)?.or(txn::ran_since(&root, id, arrived)?) {
         return Err(format!("busy: another keyboard update ({other}) was running when this one was asked for"));
     }
     // Earlier updates standing block it before anything is marked or opened.

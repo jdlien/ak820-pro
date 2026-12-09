@@ -127,6 +127,9 @@ final class FirmwareUpdater: ObservableObject {
     /// or, for a build no release names, the latest (the owner picks the
     /// panel and confirms).
     func offer(for token: String?) -> (tag: String, unknown: Bool)? {
+        // Off until the F2 gates pass (codex's seventeenth verify): an update
+        // already under way, queued or to finish is still shown.
+        guard Self.updatesEnabled else { return nil }
         guard let feed, let token else { return nil }
         if let running = release(of: token) {
             guard Updates.compare(running.tag, feed.tag) < 0, feed.builds.contains(where: { $0.flavor == running.flavor }) else { return nil }
@@ -134,6 +137,11 @@ final class FirmwareUpdater: ObservableObject {
         }
         return (feed.tag, true)
     }
+
+    /// Firmware updates offered from the app: off unless switched on for
+    /// testing, `defaults write <the app's bundle ID> FirmwareUpdatesEnabled
+    /// -bool YES` (until the F2 hardware gates pass).
+    static var updatesEnabled: Bool { UserDefaults.standard.bool(forKey: "FirmwareUpdatesEnabled") }
 
     /// The keyboard's USB location as the registry has it (`locationID`),
     /// opening nothing: exactly one, or none.
@@ -613,7 +621,11 @@ final class FirmwareUpdater: ObservableObject {
             let url = dir.appendingPathComponent("journal.json")
             if let data = try? Data(contentsOf: url), let j = try? JSONDecoder().decode(FirmwareJournal.self, from: data) {
                 out.append((id, j))
-            } else if fm.fileExists(atPath: dir.appendingPathComponent("owner-cancel").path) && !fm.fileExists(atPath: url.path) {
+            } else if !fm.fileExists(atPath: url.path)
+                && (fm.fileExists(atPath: dir.appendingPathComponent("owner-cancel").path)
+                    || fm.fileExists(atPath: dir.appendingPathComponent("recovered").path)) {
+                // No journal, and proved to need none: the owner's Cancel
+                // before any claim, or a bare claim recovery marked settled.
                 continue
             } else {
                 return nil
@@ -631,14 +643,20 @@ final class FirmwareUpdater: ObservableObject {
         return flashedElsewhere(since: since)
     }
 
-    /// The newest app request still in the inbox, not yet answered.
+    /// The app request the agent takes next: the oldest still in the inbox
+    /// and not answered (the agent's own order: modification time, then ID).
     static func queuedRequest() -> String? {
+        let fm = FileManager.default
         let inbox = stateDir.appendingPathComponent("requests")
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: inbox.path) else { return nil }
+        guard let names = try? fm.contentsOfDirectory(atPath: inbox.path) else { return nil }
         return names.filter { $0.hasPrefix("app-") && $0.hasSuffix(".json") }
             .map { String($0.dropLast(5)) }
-            .filter { !FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\($0).refused").path) }
-            .max()
+            .filter { !fm.fileExists(atPath: inbox.appendingPathComponent("\($0).refused").path) }
+            .map { id -> (Date, String) in
+                let m = (try? fm.attributesOfItem(atPath: inbox.appendingPathComponent("\(id).json").path))?[.modificationDate] as? Date ?? .distantPast
+                return (m, id)
+            }
+            .min { $0 < $1 }?.1
     }
 
     static func recoverable() -> String? {

@@ -405,3 +405,27 @@ the BUSY wait keeps the Fn+Esc prompt (`leaving`, apart from `prompted`);
 the window reattaches to a request still in the inbox, so its Cancel is
 there.
 
+**Seventeenth (NOT READY at `d7c1533`; asked for a convergence judgement):**
+four must-fixes and three should-fixes, taken:
+
+| | Finding | The fix |
+|---|---|---|
+| 1 | A CLI command that failed before its claim left no record, so a second one waiting on the lock could run (an erase) | A durable run log (`runs.log` under the state root): every agent worker (recovery's too) and every CLI update, retry and resume records its end; the busy rule reads it beside the journals |
+| 2 | A send-back whose new end couldn't be saved let a second update through (an erase, with a second failure) | A finished update whose send-back is still pending hasn't ended, for the busy rule |
+| 3 | The cross-account flash record wasn't durable through a machine crash | Its directory synced before the writer can start |
+| 4 | Some stops after a BUSY answer still returned before the watch | Every stop, and every unanswered reading, after a BUSY answer goes to the watch's grace, with no prompt |
+
+Should-fixes: the window skips a bare claim that recovery marked settled;
+the window follows the request the agent takes next (the oldest), and the
+main window's "Waiting…" reaches it; a later attempt's failed flash record
+no longer stops it (the first attempt's stands).
+
+Its convergence answer: run S1 part two now; if both teardowns pass, run
+the individually approved flashes on white while the review continues; the
+remaining erase cases need a second update request (or two accounts and a
+machine crash in a narrow interval), not likely enough to block a
+developer approving each step on his own keyboard. Keep the Update button
+hidden in the next public release until the gates pass and the must-fixes
+close. Done: the offer is off by default (`FirmwareUpdatesEnabled`). The
+verify loop is paused here.
+

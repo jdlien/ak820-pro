@@ -1211,6 +1211,8 @@ fn firmware_resume(flags: &[&str]) -> Result<(), String> {
         return Err(format!("firmware resume: unknown flag {x}"));
     }
     let lock = update_guard(f.anyway)?;
+    // Its run in the log whenever it ends (the busy rule).
+    let _ran = super::fw_agent::RanGuard(format!("cli-{}", std::process::id()));
     let standing = recover_cli(&super::daemon::state_dir().join("firmware"), &lock, &f.flasher, &f.key)?;
     if standing.is_empty() {
         println!("nothing stands");
@@ -1230,6 +1232,8 @@ fn firmware_retry(flags: &[&str]) -> Result<(), String> {
         return Err(format!("not an update ID: {id}"));
     }
     let lock = update_guard(f.anyway)?;
+    // Its run in the log whenever it ends (the busy rule).
+    let _ran = super::fw_agent::RanGuard(format!("cli-{}", std::process::id()));
     let root = super::daemon::state_dir().join("firmware");
     recover_cli(&root, &lock, &f.flasher, &f.key)?;
     // Checked under the lock as recovery judges it, marked for every
@@ -1313,7 +1317,11 @@ fn firmware_update(flags: &[&str]) -> Result<(), String> {
     if !standing.is_empty() {
         return Err("earlier updates stand: settle them first".into());
     }
-    if let Some(other) = txn::arrived_during(&root, "", arrived)? {
+    // This command's own run, in the log whenever it ends: a second command
+    // waiting on the lock sees it, journaled or not (F2's seventeenth
+    // verify, 1).
+    let _ran = super::fw_agent::RanGuard(format!("cli-update-{}", std::process::id()));
+    if let Some(other) = txn::arrived_during(&root, "", arrived)?.or(txn::ran_since(&root, "", arrived)?) {
         return Err(format!("busy: update {other} ran while this one waited; nothing was opened (run it again if you still want it)"));
     }
 

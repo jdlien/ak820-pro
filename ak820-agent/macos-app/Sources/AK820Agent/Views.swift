@@ -140,6 +140,10 @@ struct MainView: View {
                         Text(model.firmwareText)
                         if model.firmwareBusy {
                             Button("Updating…") { showFirmware = true }.controlSize(.small)
+                        } else if FirmwareUpdater.queuedRequest() != nil {
+                            // Asked for and not yet taken: its sheet, and its
+                            // Cancel, are reachable.
+                            Button("Waiting…") { showFirmware = true }.controlSize(.small)
                         } else if FirmwareUpdater.recoverable() != nil {
                             Button("Finish…") { showFirmware = true }.controlSize(.small)
                         } else if let offer = FirmwareUpdater.shared.offer(for: model.status.currentBuildToken) {

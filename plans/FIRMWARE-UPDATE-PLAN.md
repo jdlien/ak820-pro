@@ -19,12 +19,19 @@ it waits for an app build with F2's code. **The flasher's fork** is
 `ak820pro.10`), with `--location`, `--registry-id`, `--sha256`/`--length`,
 `--reboot-only`, `--evidence`, `--not-after`, and the tests'
 `--test-writer` and `--test-flip-byte`.
-**F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
-at `7ceb734` and its first sixteen verifies NOT READY, every finding taken,
-the seventeenth verify running; the fifth to sixteenth found S1 part two's
-procedure ready, and the ninth no accidental path to wrong bytes, a wrong
-device, a restore on an unverified result, a reflash in recovery or an
-overwritten backup**
+**F2 BUILT 12-08, not yet flashed on hardware. Codex's review NOT READY
+at `7ceb734` and its seventeen verifies NOT READY, every finding taken
+(the last round's in the commit after `d7c1533`); since the ninth, none has
+found an accidental path to wrong bytes, a wrong device, a restore on an
+unverified result, a reflash in recovery or an overwritten backup, and the
+findings narrowed to timing coincidences round by round. The seventeenth
+answered the question put to it: run S1 part two now, then the white
+flashes, each step approved, while the review continues; keep the Update
+button hidden in public releases until those gates pass and the must-fixes
+close. So the app offers an update only with `defaults write
+com.jdlien.ak820pro.app FirmwareUpdatesEnabled -bool YES` (off by default;
+"Updating…", "Waiting…" and "Finish…" for an update already under way still
+show). The verify loop is paused there for JD's call (02:00 12-09).**
 ([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and

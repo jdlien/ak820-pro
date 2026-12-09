@@ -142,6 +142,54 @@ impl Journal {
     }
 }
 
+/// Every run that held the keyboard, journaled or not (an agent's worker,
+/// recovery's included; a CLI command): `runs.log` under the root, one line
+/// each, "ID END_NS", appended and synced when the run ends. A run that ended
+/// before any claim leaves no journal; this keeps it for the busy rule,
+/// across restarts and for the CLI (F2's sixteenth and seventeenth
+/// verifies). Kept to the last hour's.
+const RUNS: &str = "runs.log";
+
+pub fn record_run(root: &Path, id: &str, end_ns: u64) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|e| io(root, e))?;
+    let p = root.join(RUNS);
+    let hour = 3_600_000_000_000u64;
+    // Pruned now and then: rewritten with the last hour's lines.
+    if fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024) {
+        let kept: String = fs::read_to_string(&p)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.split_whitespace().nth(1).and_then(|e| e.parse::<u64>().ok()).is_some_and(|e| end_ns.saturating_sub(e) < hour))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let tmp = root.join(format!("{RUNS}.tmp"));
+        fs::write(&tmp, kept).and_then(|_| fs::rename(&tmp, &p)).map_err(|e| io(&p, e))?;
+    }
+    let mut f = OpenOptions::new().create(true).append(true).open(&p).map_err(|e| io(&p, e))?;
+    std::io::Write::write_all(&mut f, format!("{id} {end_ns}\n").as_bytes()).map_err(|e| io(&p, e))?;
+    f.sync_all().map_err(|e| io(&p, e))?;
+    sync_dir(root)
+}
+
+/// A run other than `id` that ended at or after `arrived_ns`, by the log. A
+/// log that can't be read is no proof otherwise; none at all is no run.
+pub fn ran_since(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<String>, String> {
+    let p = root.join(RUNS);
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(&p, e)),
+    };
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(who), Some(end)) = (parts.next(), parts.next().and_then(|e| e.parse::<u64>().ok())) else { continue };
+        if who != id && end >= arrived_ns {
+            return Ok(Some(who.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// Now on the wall clock, in Unix seconds.
 pub fn unix_now() -> u64 {
     wall_ns() / 1_000_000_000
@@ -902,6 +950,10 @@ pub fn arrived_during(root: &Path, id: &str, arrived_ns: u64) -> Result<Option<S
                 // Finished, its end not yet stamped (a stop between the two
                 // writes): the journal's publication stands for it.
                 let ended = j.ended_ns.or_else(|| j.phase.finished().then(|| changed_ns(&dir.join("journal.json")).unwrap_or(u64::MAX)));
+                // Its send-back still pending (or one done whose end couldn't
+                // be saved): the keyboard is still its, so it hasn't ended
+                // (F2's seventeenth verify, 2).
+                let ended = if j.left_in_update_mode { None } else { ended };
                 if let Some(c) = j.claimed_ns {
                     runs.push((c, ended));
                 }
@@ -1551,5 +1603,17 @@ pub mod tests {
         // past it.
         let Claim::New(t) = claim(&root, request("a2"), &|| 1_000, Some(u64::MAX)).unwrap() else { panic!() };
         assert!(t.journal.claimed_ns.unwrap() <= wall_ns());
+    }
+
+    #[test]
+    fn the_run_log_keeps_runs_that_never_journaled() {
+        let root = scratch("run-log");
+        let before = wall_ns();
+        assert_eq!(ran_since(&root, "b1", before).unwrap(), None, "no log, no run");
+        record_run(&root, "cli-update-1", wall_ns()).unwrap();
+        assert_eq!(ran_since(&root, "b1", before).unwrap(), Some("cli-update-1".to_string()), "ended after the arrival");
+        assert_eq!(ran_since(&root, "b1", wall_ns()).unwrap(), None, "ended before it");
+        assert_eq!(ran_since(&root, "cli-update-1", before).unwrap(), None, "never its own");
+        assert!(transaction_dirs(&root).unwrap().is_empty(), "the log is no transaction");
     }
 }

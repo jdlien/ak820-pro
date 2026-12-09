@@ -8,6 +8,21 @@ look there for the detail behind anything summarized here.
 
 ## Where things stand
 
+**Firmware updates from AK820 Agent (F2), as of 02:00 12-09.** Built and
+pushed, never yet run on hardware. Codex verified it seventeen times, every
+finding taken; none since the ninth has found a way to flash wrong bytes or
+the wrong keyboard, restore on an unverified flash, reflash in recovery or
+lose a backup, and the last rounds found only timing coincidences needing a
+second update request. Codex's own advice (the seventeenth): run S1 part
+two now, then the white flashes with JD approving each step, while the
+review continues; keep the app's Update button hidden in public releases
+until then. The button is now off unless `defaults write
+com.jdlien.ak820pro.app FirmwareUpdatesEnabled -bool YES`. Waiting on JD:
+S1 part two's go, then each white flash's, and v0.6.1 (it can ship with the
+button hidden). The plan and the review record:
+[`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md),
+[`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md).
+
 **The firmware is feature-complete for JD's board, and released.**
 [v0.5.0](https://github.com/jdlien/ak820-pro/releases/tag/v0.5.0) went out
 on 11-26 from `ak820pro-jdlien` `0d8da8b797`, pinned in `deps.lock`. It is

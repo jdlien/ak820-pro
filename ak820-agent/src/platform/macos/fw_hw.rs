@@ -264,15 +264,11 @@ impl Hardware for MacHw<'_> {
                 None
             }
         };
-        // On a retry (after a BUSY answer), the keyboard may have left on the
-        // owner's own Fn+Esc: then, and on a look that can't tell, the watch
-        // for update mode takes over (its grace, its retried looks), never a
-        // return that leaves it unseen (F2's fourteenth and fifteenth
-        // verifies).
-        let maybe_left = |snap: Result<UsbSnapshot, String>| match snap {
-            Ok(s) => !s.keyboards.iter().any(|(l, id)| l == location && *id == source),
-            Err(_) => true,
-        };
+        // On a retry (after a BUSY answer), the keyboard may be leaving on
+        // the owner's own Fn+Esc, its splash still on USB: every stop and
+        // every unanswered reading from there goes to the watch for update
+        // mode (its grace, its retried looks), never a return that leaves it
+        // unseen (F2's fourteenth to seventeenth verifies).
         loop {
             if let Some(why) = stop_now() {
                 // After a BUSY answer the owner may have pressed Fn+Esc, its
@@ -302,7 +298,10 @@ impl Hardware for MacHw<'_> {
             // (F2's fifteenth verify, 1).
             power = reading;
             read_at = before;
-            if asked && matches!(power, Power::Unknown) && maybe_left(UsbSnapshot::now()) {
+            // No answer on a retry: the keyboard may be in its Fn+Esc splash,
+            // still listed on USB. The watch, whatever USB shows (F2's
+            // seventeenth verify, 4).
+            if asked && matches!(power, Power::Unknown) {
                 leaving = true;
                 break;
             }
@@ -312,8 +311,12 @@ impl Hardware for MacHw<'_> {
             if asked && awake_or_asleep() >= busy_until {
                 // Busy to the end of its minute: the owner's turn, no more
                 // jumps; never after a Cancel.
-                if let Some(why) = stop_now() {
-                    return Err(why);
+                if stop_now().is_some() {
+                    // Stopped after a BUSY answer: the watch's grace, no
+                    // prompt (F2's seventeenth verify, 4).
+                    leaving = true;
+                    prompted = true;
+                    break;
                 }
                 self.manual_prompt();
                 prompted = true;
@@ -342,6 +345,11 @@ impl Hardware for MacHw<'_> {
                 }
                 Jump::Withheld => {
                     if let Some(why) = stop_now() {
+                        if retry {
+                            leaving = true;
+                            prompted = true;
+                            break;
+                        }
                         return Err(why);
                     }
                     self.manual_prompt();
@@ -356,6 +364,11 @@ impl Hardware for MacHw<'_> {
                 }
                 Jump::Unhandled | Jump::Busy(_) | Jump::Failed(_) => {
                     if let Some(why) = stop_now() {
+                        if retry {
+                            leaving = true;
+                            prompted = true;
+                            break;
+                        }
                         return Err(why);
                     }
                     self.manual_prompt();
@@ -505,7 +518,12 @@ impl Hardware for MacHw<'_> {
         // sent back), so no flash ever goes unrecorded (F2's sixteenth
         // verify, 1). A record whose spawn then fails only makes another
         // account's Restore Again refuse where it needn't have.
-        super::radio_lock::record_flash().map_err(|e| format!("this flash couldn't be recorded for other accounts, so it wasn't started: {e}"))?;
+        match super::radio_lock::record_flash() {
+            Ok(()) => {}
+            // The first attempt's record already stands for a later one.
+            Err(_) if !attempt.ends_with("attempt-1") => {}
+            Err(e) => return Err(format!("this flash couldn't be recorded for other accounts, so it wasn't started: {e}")),
+        }
         let args: Vec<std::ffi::OsString> = vec![
             "--vidpid".into(),
             "0c45/7140".into(),
