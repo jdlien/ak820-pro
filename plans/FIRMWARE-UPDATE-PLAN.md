@@ -16,7 +16,9 @@ part two, on the installed app, waits for an app build with F2's code. **The
 flasher's fork** is `jdlien/SonixFlasherC`'s `ak820pro` branch (pinned in
 `deps.lock`), with `--location`, `--sha256`/`--length`, `--reboot-only`
 and `--evidence`.
-**F2 BUILT 12-08 (codex's review running), not yet flashed on hardware**:
+**F2 BUILT 12-08, not yet flashed on hardware; codex's review NOT READY
+at `7ceb734`, its twelve must-fixes taken in `425570f`, verifying**
+([`review-codex-firmware-f2-2026-12-08.md`](review-codex-firmware-f2-2026-12-08.md)):
 `firmware/evidence`, `finish`, `restore`; the Mac's `fw_hw` (registry
 counts, power, the jump, the flasher under `setsid`, liveness by PID and
 start time) and `fw_agent` (the request inbox, the worker thread, recovery
@@ -435,9 +437,11 @@ Bluetooth.
   - A replaced image (same length) and a short one: refused before the
     erase. A forced checksum failure: no restore, and the board flashed again
     from the same verified image.
-  - QMK late to return; a second `0C45:7140` present (refused); the restore
-    interrupted, then Restore Again; a board left in the bootloader with no
-    transaction, taken out by `--reboot-only` with its firmware intact.
+  - QMK late to return (held, then `ak820 firmware retry`); a second
+    `0C45:7140` present (refused); the restore interrupted, then Restore
+    Again; a Cancel in update mode, the transaction's own unerased board sent
+    back by `--reboot-only` with its firmware intact (a board in update mode
+    with no transaction gets the cold exit only, as settled above).
   - After each, a cold restart, then the non-default settings read back from
     the board.
 - **F3, the Mac window, in a signed and installed app under SMAppService:**
