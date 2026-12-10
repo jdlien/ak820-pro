@@ -273,7 +273,7 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
             "Battery",
             &READOUTS,
             view,
-            "What the dashboard shows for the battery on battery power: its percentage, the hours of use left, both, or the icon alone.",
+            "What the dashboard shows when on battery.",
         ));
         let font = if b & BV_SMALL != 0 {
             1
@@ -300,7 +300,13 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
             "Power mode",
             &POWERS,
             rec[PR_POWER],
-            "On battery, when the keyboard dims and sleeps. Always on never sleeps; Balanced sleeps after 7 minutes without a key; Power saver after 3; Lights out keeps the lights off and sleeps after 30 seconds.",
+            // The ladder's own numbers (power.c's `ladders[]`); the window
+            // draws the bold and the line breaks.
+            "How soon the keyboard dims and sleeps on battery.\n\
+             **Always on**: Never dims or sleeps\n\
+             **Balanced**: Dims after 10 minutes, sleeps after 20\n\
+             **Power saver**: Dims after 1 minute, sleeps after 3\n\
+             **Lights out**: Keeps lights off and sleeps after 1 minute",
         ));
     }
 
@@ -703,6 +709,10 @@ mod tests {
         assert_eq!(shown("lock_lights"), "1%");
         assert_eq!(shown("charging_light"), "Off");
         assert_eq!(shown("power"), "Always on");
+        // Its explanation: a line, then a mode a line, for the window's Markdown.
+        let lines: Vec<&str> = find(&d, "power")["explain"].as_str().unwrap().lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[2], "**Balanced**: Dims after 10 minutes, sleeps after 20");
         for f in d["sections"].as_array().unwrap().iter().flat_map(|s| s["fields"].as_array().unwrap()) {
             assert!(!f["explain"].as_str().unwrap().is_empty(), "{f}");
         }

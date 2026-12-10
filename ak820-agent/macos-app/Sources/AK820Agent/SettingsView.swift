@@ -85,7 +85,7 @@ struct SettingRow: View {
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(field.name)
-                Text(field.explain)
+                Text(Self.rich(field.explain))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -95,6 +95,13 @@ struct SettingRow: View {
         .onChange(of: field.raw) { _, raw in
             if !dragging && !settings.busy { local = Double(raw) }
         }
+    }
+
+    /// An explanation's inline Markdown (a mode's name in bold), its line
+    /// breaks kept: the power mode's list.
+    static func rich(_ s: String) -> AttributedString {
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(s)
     }
 
     private var value: Int { Int(local.rounded()) }
