@@ -172,6 +172,9 @@ pub fn describe(rec: &[u8; REC], editable: Result<(), String>) -> Value {
                 "Alphas/Mods lights the modifier keys in a second color, this many degrees around the color wheel from the first.",
             );
             c["value"] = json!(degrees(rec[PR_SPEED]));
+            // The second colour itself, for a swatch: the hue moved by the
+            // offset, as Alphas/Mods renders it (hue + speed, a byte).
+            c["swatch"] = json!(rec[PR_HUE].wrapping_add(rec[PR_SPEED]));
             lighting.push(c);
         } else {
             let mut sp = field(
@@ -463,6 +466,8 @@ mod tests {
         // Alphas/Mods: the speed byte is the second colour's offset.
         assert_eq!(find(&d, "speed")["name"], "Second color");
         assert_eq!(shown("speed"), "+324");
+        // Its swatch is the second colour itself: 177 + 231 wraps to 152.
+        assert_eq!(find(&d, "speed")["swatch"], 152);
         assert_eq!(shown("screen"), "100%");
         assert_eq!(shown("clock"), "12h:ss");
         assert_eq!(shown("music"), "Remaining");

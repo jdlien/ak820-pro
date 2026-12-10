@@ -1,0 +1,157 @@
+import Foundation
+
+/// The keyboard's settings as the agent describes them
+/// (plans/SETTINGS-WINDOW-PLAN.md): the app never opens the keyboard. It asks
+/// the agent over its socket beside the status file, and draws whatever the
+/// agent's field table says.
+struct SettingsDescription: Decodable {
+    let ok: Bool
+    let editable: Bool?
+    let not_editable: String?
+    let sections: [SettingsSection]?
+    let why: String?
+    let busy: Bool?
+}
+
+struct SettingsSection: Decodable, Identifiable {
+    let title: String
+    let fields: [SettingsField]
+    var id: String { title }
+}
+
+struct SettingsField: Decodable, Identifiable {
+    let key: String
+    let name: String
+    /// toggle, choice, percent, hue, hue-offset, level.
+    let kind: String
+    let raw: Int
+    let display: String
+    let explain: String
+    let choices: [SettingsChoice]?
+    let min: Int?
+    let max: Int?
+    /// A hue (0-255) for the field's swatch when it isn't the raw value: the
+    /// second colour's.
+    let swatch: Int?
+    var id: String { key }
+}
+
+struct SettingsChoice: Decodable, Identifiable, Hashable {
+    let value: Int
+    let label: String
+    var id: Int { value }
+}
+
+enum AgentSocket {
+    static var path: String {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ak820pro/settings.sock").path
+    }
+
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// One request line and its answer, off the main thread.
+    static func ask(_ request: String) async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { cont.resume(returning: try askNow(request)) } catch { cont.resume(throwing: error) }
+            }
+        }
+    }
+
+    private static func askNow(_ request: String) throws -> Data {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw Failure(message: "No socket: \(String(cString: strerror(errno)))") }
+        defer { close(fd) }
+        // The agent answers within 10 s (a clock sync in progress is the
+        // longest it waits); a little more here.
+        var tv = timeval(tv_sec: 12, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { throw Failure(message: "The agent's socket path is too long.") }
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            buf.copyBytes(from: bytes)
+            buf[bytes.count] = 0
+        }
+        let connected = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else {
+            throw Failure(message: "AK820 Agent's background agent isn't answering. Is it switched on?")
+        }
+        let line = Array((request + "\n").utf8)
+        guard line.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) == line.count else {
+            throw Failure(message: "The request couldn't be sent.")
+        }
+        var answer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while !answer.contains(0x0A) {
+            let n = read(fd, &chunk, chunk.count)
+            if n <= 0 { break }
+            answer.append(chunk, count: n)
+        }
+        guard let end = answer.firstIndex(of: 0x0A) else {
+            throw Failure(message: "The agent didn't answer in time.")
+        }
+        return answer.prefix(upTo: end)
+    }
+}
+
+@MainActor
+final class KeyboardSettings: ObservableObject {
+    static let shared = KeyboardSettings()
+
+    enum State {
+        case loading
+        case unavailable(String)
+        case loaded(SettingsDescription)
+    }
+
+    @Published var state: State = .loading
+    private var timer: Timer?
+
+    /// Read now, then every few seconds while the window shows: a change made
+    /// on the keyboard itself shows up here too.
+    func start() {
+        refresh()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func refresh() {
+        Task {
+            do {
+                let data = try await AgentSocket.ask(#"{"op":"describe"}"#)
+                let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
+                if d.ok {
+                    state = .loaded(d)
+                } else {
+                    state = .unavailable(Self.sentence(d.why ?? "The keyboard's settings can't be read right now."))
+                }
+            } catch {
+                state = .unavailable(error.localizedDescription)
+            }
+        }
+    }
+
+    /// The agent's reasons begin in lower case, for its log.
+    static func sentence(_ s: String) -> String {
+        guard let first = s.first else { return s }
+        let t = first.uppercased() + s.dropFirst()
+        return t.hasSuffix(".") ? t : t + "."
+    }
+}

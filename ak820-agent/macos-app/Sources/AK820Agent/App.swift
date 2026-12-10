@@ -69,8 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.activate(ignoringOtherApps: true)
                 NSApp.windows.first(where: { $0.isVisible })?.makeKeyAndOrderFront(nil)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                if let w = NSApp.windows.first(where: { $0.isVisible }), let view = w.contentView?.superview,
+            // With --settings, the settings window, once it has read the
+            // keyboard.
+            let settings = args.contains("--settings")
+            DispatchQueue.main.asyncAfter(deadline: .now() + (settings ? 4 : 1.5)) {
+                let shown = NSApp.windows.filter { $0.isVisible }
+                if let w = (settings ? shown.first(where: { $0.title == "Keyboard Settings" }) : nil) ?? shown.first,
+                   let view = w.contentView?.superview,
                    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -98,5 +103,11 @@ struct AK820AgentApp: App {
             FirmwareSheet(model: model)
         }
         .windowResizability(.contentSize)
+        // The keyboard's settings (plans/SETTINGS-WINDOW-PLAN.md), opened
+        // from the Keyboard row.
+        Window("Keyboard Settings", id: "settings") {
+            SettingsWindow()
+        }
+        .defaultSize(width: 480, height: 640)
     }
 }

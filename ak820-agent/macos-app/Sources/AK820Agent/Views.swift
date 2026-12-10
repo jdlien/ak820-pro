@@ -129,7 +129,12 @@ struct MainView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Group {
-                Row("keyboard.fill", .blue, "Keyboard", model.keyboardText)
+                Row(symbol: "keyboard.fill", tint: .blue, label: "Keyboard") {
+                    HStack(spacing: 8) {
+                        Text(model.keyboardText)
+                        Button("Settings…") { openWindow(id: "settings") }.controlSize(.small)
+                    }
+                }
                 Hairline()
                 NowPlayingRow(track: model.nowPlaying)
                 Hairline()
@@ -178,6 +183,8 @@ struct MainView: View {
         }
         .padding(16)
         .frame(width: 360)
+        // --settings: the settings window too, at launch (for a snapshot).
+        .onAppear { if CommandLine.arguments.contains("--settings") { openWindow(id: "settings") } }
     }
 
     private var header: some View {
