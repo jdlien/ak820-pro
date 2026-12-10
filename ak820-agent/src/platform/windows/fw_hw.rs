@@ -297,11 +297,20 @@ pub fn flasher_runs(flasher: &Path) -> Result<(), String> {
 /// whose processes it force-stops when it applies an app update (codex, F4's
 /// third round, 2). The agent's copy, beside it, is outside that folder.
 fn writer_placed(flasher: &Path) -> Result<(), String> {
-    if !flasher.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(FLASHER_EXE)) {
-        return Err(format!("the flasher {} must be named {FLASHER_EXE}: nothing was changed", flasher.display()));
+    // A full path, so the file checked here is the one every launch runs
+    // (a bare name is searched for by Windows when it starts it), judged by
+    // what it resolves to, links and aliases followed (codex, F4's fourth
+    // round, 2).
+    if !flasher.is_absolute() {
+        return Err(format!("give the flasher's full path, not {}: nothing was changed", flasher.display()));
+    }
+    let image = super::identity::final_path(flasher)?;
+    for p in [flasher, image.as_path()] {
+        if !p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(FLASHER_EXE)) {
+            return Err(format!("the flasher {} must be named {FLASHER_EXE}: nothing was changed", p.display()));
+        }
     }
     let roots = super::identity::Roots::get()?;
-    let image = super::identity::final_path(flasher)?;
     if super::identity::is_under(&image, &roots.velopack) {
         return Err(format!(
             "the flasher {} is AK820 Agent's own, which its updates replace and stop: run the agent's copy or a build of your own; nothing was changed",

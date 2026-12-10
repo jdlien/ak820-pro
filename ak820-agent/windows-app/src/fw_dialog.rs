@@ -433,27 +433,29 @@ fn refresh(force_seen: bool) {
     // the keyboard they were made for: another keyboard (another arrival,
     // even of the same build at the same port) gets them back at their
     // defaults on a new page, never inherits them (codex, F4's third round,
-    // 1).
-    if let Some(seen) = with(|d| d.seen.clone()) {
-        let now = on_screen(&fw_update::lock(), &seen);
-        let key = now.as_ref().map(|o| (o.token.clone(), o.keyboard.clone()));
-        let default_flavor = now
+    // 1). The reset, the page and the offer it shows all come from one look
+    // at the model, under one hold of its lock (codex, F4's fourth round, 1).
+    let Some(seen) = with(|d| d.seen.clone()) else { return };
+    let (want, offered, shown) = {
+        let u = fw_update::lock();
+        let offered = on_screen(&u, &seen);
+        let key = offered.as_ref().map(|o| (o.token.clone(), o.keyboard.clone()));
+        let default_flavor = offered
             .as_ref()
             .and_then(|o| fw_update::running(&o.feed.release, &o.token))
             .map_or_else(|| "daily".to_string(), |(_, f)| f);
-        with(|d| {
+        let Some((flavor, drop_macros, shown)) = with(|d| {
             if key.is_some() && d.choices_for != key {
                 d.choices_for = key;
                 d.flavor = default_flavor;
                 d.drop_macros = false;
                 d.shown = None;
             }
-        });
-    }
-    let Some((seen, flavor, drop_macros, shown)) = with(|d| (d.seen.clone(), d.flavor.clone(), d.drop_macros, d.shown.clone())) else { return };
-    let (want, offered) = {
-        let u = fw_update::lock();
-        (spec(&u, &seen, &flavor, drop_macros), on_screen(&u, &seen))
+            (d.flavor.clone(), d.drop_macros, d.shown.clone())
+        }) else {
+            return;
+        };
+        (spec(&u, &seen, &flavor, drop_macros), offered, shown)
     };
     if shown.as_ref().map(|s| s.shape() != want.shape()).unwrap_or(true) {
         let page = build(&want, owner);

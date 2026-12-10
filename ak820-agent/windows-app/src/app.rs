@@ -352,7 +352,10 @@ fn start_for_recovery(say: &dyn Fn(&str)) -> Result<Option<std::time::SystemTime
     } else {
         let _lifecycle = lifecycle::LifecycleLock::take(&names, Duration::from_secs(5)).map_err(refuse)?;
         match lifecycle::check_app_task(&names, &roots).map_err(refuse)? {
-            lifecycle::TaskCheck::Ours { enabled: true, .. } if lifecycle::copy_path(&roots).is_file() => {
+            // Only this version's agent, there and unchanged: an older copy may
+            // start and report and still not recover a Windows update (codex,
+            // F4's fourth round, 4).
+            lifecycle::TaskCheck::Ours { enabled: true, .. } if lifecycle::copy_path(&roots).is_file() && !copy_differs() => {
                 let when = std::time::SystemTime::now();
                 match ak820_agent::platform::windows::task::start(ak820_agent::platform::windows::task::ROOT, &names.app_task) {
                     Ok(()) => Some(when),
@@ -534,7 +537,7 @@ pub fn offer_install(owner: Option<HWND>) {
             // round, 4).
             let r = r.and_then(|file| {
                 let mut waited = 0;
-                while crate::firmware::bundle_busy() {
+                while !crate::firmware::handoff_clear() {
                     if waited == 0 {
                         log::line("update: a keyboard update is running: the installation waits for it to end");
                     }

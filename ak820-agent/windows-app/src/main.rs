@@ -214,7 +214,7 @@ fn weekly_check() {
     // (up to ten minutes; the handoff itself refuses one still running).
     let wait_for_keyboard = || {
         let mut waited = 0;
-        while ak820_agent_app::firmware::bundle_busy() && waited < 600 {
+        while !ak820_agent_app::firmware::handoff_clear() && waited < 600 {
             if waited == 0 {
                 log::line("weekly update: a keyboard update is running: the installation waits for it to end");
             }
@@ -271,7 +271,7 @@ fn hook_uninstall() {
     let lock = lifecycle::LifecycleLock::take(&names, Duration::from_secs(20));
     close_other_instances();
     match (&board, &lock) {
-        (Ok(Some(_)), Ok(lock)) if !ak820_agent_app::firmware::bundle_busy() => {
+        (Ok(Some(_)), Ok(lock)) if !ak820_agent_app::firmware::unfinished_locked() => {
             lifecycle::uninstall_cleanup(lock, &|m| log::line(&format!("uninstall: {m}")));
         }
         (Ok(Some(_)), Ok(_)) => {

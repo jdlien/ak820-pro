@@ -205,7 +205,38 @@ pub fn busy() -> bool {
 /// On and Repair stay possible then, to start the agent that finishes it.
 pub fn off_blocked() -> bool {
     let d = on_disk();
-    busy() || d.running_journal || d.unreadable
+    d.writer || d.running_journal || d.unreadable
+}
+
+/// What holds On, Repair, the flasher's replacement and an app update's
+/// handoff, decided **under the board lock**: only a writer that may still
+/// run. An update's coordinator (the agent's worker, or the CLI) holds that
+/// lock from before its recovery to its restore's end, so with the lock in
+/// hand none is doing board work; an agent waiting to retry (its status
+/// still saying active, a journal it can't read) or an older agent that
+/// can't recover isn't interrupted by being replaced with this version's,
+/// whose own recovery takes the update on. Its status is never the test
+/// here: it can say active for good (codex, F4's fourth round, 3 and 4).
+pub fn busy_locked() -> bool {
+    on_disk().writer
+}
+
+/// [`busy_locked`] and any update's marker, this account's (its agent's or
+/// its CLI's, held from the claim to the end, a hold included) or another's:
+/// what an app update's handoff and the uninstall wait for, under the board
+/// lock.
+pub fn unfinished_locked() -> bool {
+    busy_locked() || own_marker() || other_account_updating()
+}
+
+/// An app update's wait, one look: the board lock taken for it (2 s), and
+/// nothing unfinished under it. Never the agent's status alone, which can
+/// say active for good.
+pub fn handoff_clear() -> bool {
+    match radio_lock::take_board_waiting(Duration::from_secs(2)) {
+        Ok(Some(_lock)) => !unfinished_locked(),
+        _ => false,
+    }
 }
 
 /// An update unfinished on disk with no agent running to finish it, and no
@@ -242,7 +273,7 @@ pub fn bundle_busy() -> bool {
 /// (ordinary board traffic holds its share for milliseconds). `None`, and
 /// `body` not run, if the lock stays taken or an update is found under it.
 pub fn under_board_lock<T>(body: impl FnOnce() -> T) -> Option<T> {
-    under_board_lock_unless(busy, body)
+    under_board_lock_unless(busy_locked, body)
 }
 
 /// [`under_board_lock`] with its own test of what holds it off (Off's is
@@ -270,7 +301,7 @@ pub fn hold_for_handoff() -> Result<radio_lock::BoardLock, String> {
     let lock = radio_lock::take_board_waiting(Duration::from_secs(2))
         .map_err(|e| format!("the keyboard's lock: {e}"))?
         .ok_or("Not now: the keyboard is busy. Try again in a moment.")?;
-    if bundle_busy() {
+    if unfinished_locked() {
         return Err("Not now: the keyboard's firmware is being updated. Install when it's done.".into());
     }
     Ok(lock)
