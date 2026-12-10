@@ -31,3 +31,12 @@ back Flipped; three seconds later `settings set orientation 1`, read back
 Standard. The health counters before and after the pair are the same: no
 blit timeout, never-started, stall, lost IRQ or unknown. Whether the panel
 repainted the right way up each time needs JD's eye (owed).
+
+## 16:06: the jump build of `fc6f70f819` (`0xdd1bd7a1`)
+
+Codex's second round taken: an orientation change keeps each menu page's
+place (`menu_reclear()`). `flash.sh` with the agent paused (`flash3.log`):
+every setting restored and read back. The app and agent from `36741b1`.
+
+Through the socket: a change sent 9 s ago is refused ("came too late to
+apply"), one without its time refused, the screen level unchanged at 100%.
