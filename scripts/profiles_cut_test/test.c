@@ -166,6 +166,7 @@ static uint8_t orient;   /* 12-10: in the readout's byte on the board, beside th
 uint8_t env_orient(void) { return orient; }
 bool    env_flipped(void) { return orient == ENV_ORIENT_FLIPPED; }
 void    env_orient_set(uint8_t o) { if (o <= ENV_ORIENT_FLIPPED && orient != o) { kb_dirty = true; orient = o; } }
+void    env_set_shown(uint8_t field, uint8_t v) { (void)field; (void)v; }
 static const uint8_t fx_mode[3] = {1, 2, 3}, fx_id[3] = {1, 2, 4};
 uint8_t env_effects(void) { return 3; }
 uint8_t env_effect_mode(uint8_t i) { return i < 3 ? fx_mode[i] : 0; }

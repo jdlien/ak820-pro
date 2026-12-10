@@ -1369,6 +1369,7 @@ void    env_orient_set(uint8_t o) {
     fk_orient = o;
     fk_orient_sets++;
 }
+void    env_set_shown(uint8_t field, uint8_t v) { (void)field; (void)v; }
 uint8_t env_font(void) { return fk_font; }
 void env_font_set(uint8_t f) { fk_font = f; fk_font_writes++; }
 void env_text_refont(void) { fk_refonts++; }

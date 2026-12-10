@@ -100,6 +100,10 @@ void    env_orient_set(uint8_t o) {
     call("O");
 }
 void    menu_font_set(uint8_t f) { fk_font_sets++; env_font_set(f); call("F"); }
+/* 12-10: sub 9's change named in the status band: the last field, and how many. */
+static int     fk_shown;
+static uint8_t fk_shown_field;
+void           env_set_shown(uint8_t field, uint8_t v) { (void)v; fk_shown++; fk_shown_field = field; }
 /* The effects: modes 1, 2, 4 with stable ids 1, 2, 4 (a build with Breathing,
  * id 3, disabled). */
 static const uint8_t fx_mode[3] = {1, 2, 3}, fx_id[3] = {1, 2, 4};
@@ -1270,7 +1274,9 @@ static void test_set_field(void) {
     CHECK(hid(9, PSET_LCD, 0) && rpt[6] == PROF_OK && fk_lcd == 0);
     CHECK(hid(9, PSET_LOCKS, 100) && rpt[6] == PROF_OK && fk_ind[0] == 100);
     CHECK(hid(9, PSET_CHARGING, 101) && rpt[6] == PROF_INVALID && fk_ind[1] == 60);
-    CHECK(hid(9, PSET_CLOCK, 6) && rpt[6] == PROF_INVALID && hid(9, PSET_CLOCK, 5) && rpt[6] == PROF_OK && fk_clock == 5);
+    fk_shown = 0;
+    CHECK(hid(9, PSET_CLOCK, 6) && rpt[6] == PROF_INVALID && fk_shown == 0);   /* a refusal names nothing */
+    CHECK(hid(9, PSET_CLOCK, 5) && rpt[6] == PROF_OK && fk_clock == 5 && fk_shown == 1 && fk_shown_field == PSET_CLOCK);
     CHECK(hid(9, PSET_MUSIC, 4) && rpt[6] == PROF_INVALID && hid(9, PSET_MUSIC, 2) && rpt[6] == PROF_OK && fk_music == 2);
     CHECK(hid(9, PSET_READOUT, 0) && rpt[6] == PROF_INVALID && hid(9, PSET_READOUT, 5) && rpt[6] == PROF_INVALID);
     CHECK(hid(9, PSET_READOUT, 4) && rpt[6] == PROF_OK && fk_view == 4);

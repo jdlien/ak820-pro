@@ -60,8 +60,16 @@ const EFFECTS: [(u8, &str); 10] = [
 ];
 const ALPHAS_MODS: u8 = 2;
 
-/// The clock's formats in the menu's order, by `enum display_clock_mode`.
-const CLOCKS: [(u8, &str); 6] = [(0, "24h:ss"), (4, "24h"), (1, "12h:ss"), (5, "12h"), (3, "Date"), (2, "Off")];
+/// The clock's formats in the menu's order, by `enum display_clock_mode`:
+/// named in full, since the window has no preview of each as the menu does.
+const CLOCKS: [(u8, &str); 6] = [
+    (0, "24-hour with seconds"),
+    (4, "24-hour"),
+    (1, "12-hour with seconds"),
+    (5, "12-hour"),
+    (3, "Date"),
+    (2, "Off"),
+];
 const MUSICS: [(u8, &str); 4] = [(0, "Elapsed"), (1, "Remaining"), (2, "Music+clock"), (3, "Off")];
 /// The readout byte (`kb_eeconfig.h`): the view in bits 0-1 (0 reads as
 /// Percent), Icon only in bit 4, the font in bits 2-3.
@@ -172,7 +180,7 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
             "toggle",
             rec[PR_RGB_ON],
             if on { "On" } else { "Off" }.into(),
-            "The keyboard's backlight, on or off. The lights' other settings are kept while they're off.",
+            "Toggle key lighting. Other Lighting settings are preserved while off.",
         );
         lights["value"] = json!(on);
         lighting.push(lights);
@@ -193,7 +201,7 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
             "hue",
             rec[PR_HUE],
             degrees(rec[PR_HUE]).to_string(),
-            "The lighting's color, as a position on the color wheel, in degrees.",
+            "Color as position on a color wheel.",
         );
         h["value"] = json!(degrees(rec[PR_HUE]));
         lighting.push(h);
@@ -203,7 +211,7 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
             "percent",
             rec[PR_SAT],
             format!("{}%", pct(rec[PR_SAT])),
-            "How vivid the color is. At 0% the lights are white.",
+            "How vivid the color is. 0% is white.",
         );
         s["value"] = json!(pct(rec[PR_SAT]));
         lighting.push(s);
@@ -237,7 +245,7 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
 
     let mut screen = Vec::new();
     if has(PF_LCD) {
-        screen.push(level("screen", "Brightness", rec[PR_LCD], "The screen's backlight. Off turns the screen off."));
+        screen.push(level("screen", "Brightness", rec[PR_LCD], "Screen's backlight. 0 is off."));
     }
     if has(PF_CLOCK) {
         let c = rec[PR_CLOCK];
@@ -688,7 +696,7 @@ mod tests {
         // Its swatch is the second colour itself: 177 + 231 wraps to 152.
         assert_eq!(find(&d, "speed")["swatch"], 152);
         assert_eq!(shown("screen"), "100%");
-        assert_eq!(shown("clock"), "12h:ss");
+        assert_eq!(shown("clock"), "12-hour with seconds");
         assert_eq!(shown("music"), "Remaining");
         assert_eq!(shown("readout"), "Both");
         assert_eq!(shown("font"), "10px");
