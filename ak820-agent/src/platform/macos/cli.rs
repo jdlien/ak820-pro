@@ -815,7 +815,8 @@ fn settings_get(json: bool) -> Result<(), String> {
 /// --json` shows it), then the settings as read back.
 fn settings_set(key: &str, value: &str) -> Result<(), String> {
     let v: u8 = value.parse().map_err(|_| format!("{value:?} isn't a byte, 0-255"))?;
-    settings_ask(&serde_json::json!({ "op": "set", "key": key, "value": v }).to_string(), false)
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    settings_ask(&serde_json::json!({ "op": "set", "key": key, "value": v, "at": at }).to_string(), false)
 }
 
 fn settings_ask(request: &str, json: bool) -> Result<(), String> {

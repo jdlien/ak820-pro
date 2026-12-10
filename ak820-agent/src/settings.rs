@@ -360,7 +360,11 @@ fn describe_now(wire: &impl Wire) -> Value {
 pub fn answer(wire: &impl Wire, req: &Request) -> Value {
     match *req {
         Request::Describe => describe_now(wire),
-        Request::Set { field, value } => {
+        Request::Set { field, value, at } => {
+            let now = now_ms();
+            if now.saturating_sub(at) > SET_FRESH_MS || at > now + 2_000 {
+                return refusal("the change came too late to apply (was the agent paused?): not applied", false);
+            }
             match caps(wire) {
                 Ok(c) if c.editable => {}
                 Ok(_) => return refusal(NOT_EDITABLE, false),
@@ -400,8 +404,19 @@ pub fn refusal(why: &str, busy: bool) -> Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Describe,
-    Set { field: u8, value: u8 },
+    /// `at`: when the window sent it, in Unix ms.
+    Set { field: u8, value: u8, at: u64 },
     Flush,
+}
+
+/// A change older than this is refused, never applied: its sender gave up
+/// (the socket's 10 s, the window's 12) and a paused agent (a flash's)
+/// mustn't apply it later over what a restore put back (codex, the code's
+/// second review, 2).
+const SET_FRESH_MS: u64 = 8_000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 pub fn parse(line: &str) -> Result<Request, String> {
@@ -417,7 +432,8 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 .and_then(Value::as_u64)
                 .and_then(|n| u8::try_from(n).ok())
                 .ok_or("a change's value is a byte, 0-255")?;
-            Ok(Request::Set { field, value })
+            let at = v.get("at").and_then(Value::as_u64).ok_or("a change carries when it was sent (\"at\", Unix ms)")?;
+            Ok(Request::Set { field, value, at })
         }
         Some(other) => Err(format!("unknown op {other:?}")),
         None => Err("a request names its op".into()),
@@ -684,8 +700,9 @@ mod tests {
     fn requests_parse_strictly() {
         assert_eq!(parse(r#"{"op":"describe"}"#), Ok(Request::Describe));
         assert_eq!(parse(r#"{"op":"flush"}"#), Ok(Request::Flush));
-        assert_eq!(parse(r#"{"op":"set","key":"hue","value":17}"#), Ok(Request::Set { field: 3, value: 17 }));
-        assert_eq!(parse(r#"{"op":"set","key":"orientation","value":2}"#), Ok(Request::Set { field: 15, value: 2 }));
+        assert_eq!(parse(r#"{"op":"set","key":"hue","value":17,"at":5}"#), Ok(Request::Set { field: 3, value: 17, at: 5 }));
+        assert_eq!(parse(r#"{"op":"set","key":"orientation","value":2,"at":5}"#), Ok(Request::Set { field: 15, value: 2, at: 5 }));
+        assert!(parse(r#"{"op":"set","key":"hue","value":17}"#).is_err(), "a change carries its time");
         assert!(parse(r#"{"op":"set"}"#).is_err());
         assert!(parse(r#"{"op":"set","key":"hue","value":256}"#).is_err());
         assert!(parse(r#"{"op":"set","key":"hue","value":-1}"#).is_err());
@@ -833,14 +850,14 @@ mod tests {
         let d = answer(&kb, &Request::Describe);
         assert_eq!(d["editable"], true);
         assert_eq!(find(&d, "orientation")["display"], "Standard");
-        let d = answer(&kb, &Request::Set { field: 3, value: 17 });
+        let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() });
         assert_eq!(d["ok"], true, "{d}");
         assert_eq!(find(&d, "hue")["raw"], 17);
         assert_eq!(kb.live.borrow()[PR_HUE], 17);
-        let d = answer(&kb, &Request::Set { field: 15, value: 2 });
+        let d = answer(&kb, &Request::Set { field: 15, value: 2, at: now_ms() });
         assert_eq!(find(&d, "orientation")["display"], "Flipped");
         // Refused: out of range; the settings unchanged.
-        let d = answer(&kb, &Request::Set { field: 7, value: 101 });
+        let d = answer(&kb, &Request::Set { field: 7, value: 101, at: now_ms() });
         assert_eq!(d["ok"], false);
         assert!(d["why"].as_str().unwrap().contains("invalid"), "{d}");
         assert_eq!(kb.live.borrow()[PR_LCD], 100);
@@ -851,14 +868,19 @@ mod tests {
         assert_eq!(kb.look.get(), 1);
         // A flip settling: asked again until it's done.
         kb.busy_left.set(3);
-        let d = answer(&kb, &Request::Set { field: 3, value: 40 });
+        let d = answer(&kb, &Request::Set { field: 3, value: 40, at: now_ms() });
         assert_eq!(d["ok"], true, "{d}");
         assert_eq!(kb.live.borrow()[PR_HUE], 40);
         // Still busy past 600 ms: refused as busy, nothing changed.
         kb.busy_left.set(1000);
-        let d = answer(&kb, &Request::Set { field: 3, value: 41 });
+        let d = answer(&kb, &Request::Set { field: 3, value: 41, at: now_ms() });
         assert_eq!((d["ok"].clone(), d["busy"].clone()), (json!(false), json!(true)));
         assert_eq!(kb.live.borrow()[PR_HUE], 40);
+        // A change its sender gave up on (a paused agent): refused, never sent.
+        let sets = kb.sets.get();
+        let d = answer(&kb, &Request::Set { field: 3, value: 42, at: now_ms() - SET_FRESH_MS - 1 });
+        assert_eq!(d["ok"], false);
+        assert_eq!((kb.sets.get(), kb.live.borrow()[PR_HUE]), (sets, 40));
     }
 
     #[test]
@@ -895,7 +917,7 @@ mod tests {
         let d = answer(&kb, &Request::Describe);
         assert_eq!(d["editable"], false);
         assert!(d["sections"].as_array().unwrap().iter().all(|s| s["title"] != "Troubleshooting"));
-        let d = answer(&kb, &Request::Set { field: 3, value: 17 });
+        let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() });
         assert_eq!(d["ok"], false);
         assert_eq!(kb.sets.get(), 0, "sub 9 never sent");
         assert_eq!(kb.live.borrow()[PR_HUE], 0xB1);

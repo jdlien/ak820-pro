@@ -29,7 +29,7 @@ struct SettingsWindow: View {
         .onAppear { settings.start() }
         .onDisappear { settings.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if !settings.busy && settings.dragging == 0 { settings.refresh() }
+            settings.refreshIfQuiet()
         }
     }
 

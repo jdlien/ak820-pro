@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// The keyboard's settings as the agent describes them
 /// (plans/SETTINGS-WINDOW-PLAN.md): the app never opens the keyboard. It asks
@@ -125,6 +125,10 @@ final class KeyboardSettings: ObservableObject {
     /// The window closed with changes made: the keyboard's deferred saves
     /// now, once every change has gone (codex, the code's review, 5).
     private var flushOwed = false
+    /// A change was made since the window opened. Only then does closing it
+    /// flush: a flush cancels an edit open on the knob, which a window that
+    /// only looked must leave alone (codex, the code's second review, 1).
+    private var changed = false
     /// A slider held: the periodic read waits, so it can't move it.
     var dragging = 0
     /// Changes or the closing flush still to go: the app's quit waits for
@@ -138,6 +142,7 @@ final class KeyboardSettings: ObservableObject {
     /// one's cancels it; codex, the code's review, 2). The window reads again
     /// whenever the app comes to the front.
     func start() {
+        changed = false
         refresh()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
@@ -154,7 +159,7 @@ final class KeyboardSettings: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
-        if case .loaded(let d) = state, d.editable == true {
+        if changed {
             flushOwed = true
             pump()
         }
@@ -163,7 +168,15 @@ final class KeyboardSettings: ObservableObject {
     /// One setting changed: queued, and sent when nothing else is in flight.
     func set(_ key: String, _ value: Int) {
         pending[key] = max(0, min(255, value))
+        changed = true
         pump()
+    }
+
+    /// The settings again when the app comes to the front: only from a
+    /// firmware whose read leaves an edit open on the knob alone.
+    func refreshIfQuiet() {
+        guard !busy, dragging == 0, case .loaded(let d) = state, d.editable == true else { return }
+        refresh()
     }
 
     private func pump() {
@@ -172,9 +185,20 @@ final class KeyboardSettings: ObservableObject {
             if flushOwed {
                 inFlight = true
                 Task {
-                    _ = try? await AgentSocket.ask(#"{"op":"flush"}"#)
+                    // A save that failed is said, not swallowed: the change
+                    // would be gone at the keyboard's next start (codex, the
+                    // code's second review, 3).
+                    var why: String?
+                    do {
+                        let data = try await AgentSocket.ask(#"{"op":"flush"}"#)
+                        let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
+                        if !d.ok { why = Self.sentence(d.why ?? "The keyboard couldn't save.") }
+                    } catch {
+                        why = error.localizedDescription
+                    }
                     flushOwed = false
                     inFlight = false
+                    if let why { Self.saveFailed(why) }
                     pump()
                 }
             }
@@ -184,7 +208,10 @@ final class KeyboardSettings: ObservableObject {
         inFlight = true
         Task {
             do {
-                let req = try JSONSerialization.data(withJSONObject: ["op": "set", "key": key, "value": value])
+                // When it was sent: the agent refuses a change older than 8 s,
+                // so one given up on is never applied later.
+                let at = Int(Date().timeIntervalSince1970 * 1000)
+                let req = try JSONSerialization.data(withJSONObject: ["op": "set", "key": key, "value": value, "at": at])
                 let data = try await AgentSocket.ask(String(decoding: req, as: UTF8.self))
                 let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
                 if d.ok {
@@ -215,6 +242,15 @@ final class KeyboardSettings: ObservableObject {
                 state = .unavailable(error.localizedDescription)
             }
         }
+    }
+
+    /// The window is closed by now: an alert of its own.
+    private static func saveFailed(_ why: String) {
+        let a = NSAlert()
+        a.messageText = "The keyboard didn't save your last change"
+        a.informativeText = why + " It may be undone when the keyboard next starts. Open Keyboard Settings to check it."
+        a.alertStyle = .warning
+        a.runModal()
     }
 
     /// The agent's reasons begin in lower case, for its log.
