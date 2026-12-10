@@ -940,7 +940,8 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
     let mut found = Recovery::default();
     for (_, dir) in transaction_dirs(root)? {
         match classify(&dir)? {
-            State::Finished(_) | State::Unjournaled { marked: true } => {}
+            State::Finished(_) => stamp_unstamped_end(&dir)?,
+            State::Unjournaled { marked: true } => {}
             State::StoppedUnrecorded(mut t) => {
                 let at = phase_name(&t.journal.phase);
                 // Stopped before any erase was decided: its own update mode,
@@ -976,6 +977,22 @@ pub fn recover(root: &Path, _held: &BoardLock) -> Result<Recovery, String> {
         }
     }
     Ok(found)
+}
+
+/// A finish whose end was never stamped (its coordinator stopped between
+/// publishing the end and stamping it) gets recovery's own time: later than
+/// the true end, so a request that arrived in between reads as during it
+/// (busy), never as after it. The journal's publication time, the fallback
+/// until recovery, can read earlier than the publication itself on Windows
+/// (codex, F4's first round, 6). Under the board lock, before any request
+/// is taken; a stamped end is left as it is.
+fn stamp_unstamped_end(dir: &Path) -> Result<(), String> {
+    let mut j = read_journal(dir)?;
+    if j.phase.finished() && j.ended_ns.is_none() {
+        j.ended_ns = Some(wall_ns());
+        write_journal(dir, &j)?;
+    }
+    Ok(())
 }
 
 /// Another update that ran at any time from a request's arrival
@@ -1298,6 +1315,34 @@ pub mod tests {
         let Claim::New(t) = claim(&root, request("x2"), &|| 1_000, None).unwrap() else { panic!() };
         fs::write(t.dir.join("decision"), "auth").unwrap();
         assert!(decide(&t.dir, Decision::Cancel).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recovery_stamps_an_unstamped_end_late_so_a_request_before_it_is_busy() {
+        let root = scratch("late-stamp");
+        let Claim::New(mut t) = claim(&root, request("a1"), &|| 1_000, None).unwrap() else { panic!() };
+        stop_before_decision(&mut t, "verified", "the feed's signature doesn't verify").unwrap();
+        // Its coordinator stopped between the two writes: finished, no stamp.
+        let mut j = read_journal(&t.dir).unwrap();
+        assert!(j.ended_ns.is_some());
+        j.ended_ns = None;
+        write_journal(&t.dir, &j).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let in_the_gap = wall_ns();
+        assert_eq!(arrived_during(&root, "b1", in_the_gap).unwrap(), None, "before recovery, the publication is its end");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let before_recovery = wall_ns();
+        let found = recover(&root, &held(&root)).unwrap();
+        assert!(found.open.is_empty() && found.blocked.is_empty(), "{:?}", found.blocked);
+        let stamped = read_journal(&t.dir).unwrap().ended_ns.expect("stamped at recovery");
+        assert!(stamped >= before_recovery);
+        assert_eq!(arrived_during(&root, "b1", in_the_gap).unwrap(), Some("a1".to_string()), "after recovery: busy");
+        assert!(read_journal(&t.dir).unwrap().phase.finished(), "the phase untouched");
+        // Once: a later recovery leaves the stamp as it is.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        recover(&root, &held(&root)).unwrap();
+        assert_eq!(read_journal(&t.dir).unwrap().ended_ns, Some(stamped));
         let _ = fs::remove_dir_all(&root);
     }
 
