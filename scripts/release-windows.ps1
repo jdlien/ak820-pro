@@ -312,9 +312,11 @@ function Build-Flasher {
     # Built from the commit itself, exported clean, with the Makefile named: nothing untracked in
     # the clone (an old GNUmakefile, a stray object) can reach the binary (codex, F4's first round).
     $commit = $head.Trim()
-    $build = Join-Path ([IO.Path]::GetTempPath()) "ak820-flasher-$commit"
+    # A fresh folder each run, never one a run before left (a locked leftover object could survive
+    # a cleanup that failed quietly: codex, F4's second round).
+    $build = Join-Path ([IO.Path]::GetTempPath()) "ak820-flasher-$commit-$([Guid]::NewGuid().ToString('N'))"
     $zip = "$build.zip"
-    Remove-Item -Recurse -Force $build, $zip -ErrorAction SilentlyContinue
+    if ((Test-Path $build) -or (Test-Path $zip)) { throw "$build is already there" }
     git -C $fork archive --format=zip -o $zip $commit
     if ($LASTEXITCODE -ne 0) { throw "git archive of $commit failed" }
     Expand-Archive $zip $build
@@ -331,9 +333,10 @@ function Build-Flasher {
         if ($LASTEXITCODE -ne 0 -or -not $hidapi) { throw "pacman doesn't name the hidapi the flasher links" }
     } finally { $env:MSYSTEM = $was }
     $exe = Join-Path $build "sonixflasher.exe"
-    # Exactly the banner the agent checks (fw_hw.rs expected_banner); --version exits 1, as its usage does.
+    # Exactly the banner and exit status the agent checks (fw_hw.rs is_our_fork): .12 exits 1, as its usage does.
     $said = (& $exe --version 2>&1 | Out-String).Trim()
-    if ($said -cne "sonixflasher $want (hidapi)") { throw "the flasher says '$said', not 'sonixflasher $want (hidapi)'" }
+    $status = $LASTEXITCODE
+    if ($said -cne "sonixflasher $want (hidapi)" -or $status -ne 1) { throw "the flasher says '$said' (exit $status), not 'sonixflasher $want (hidapi)' (exit 1)" }
     Note "flasher: $said, from $commit; $hidapi"
     # Where its source is: the GPL's offer, beside its licence and hidapi's.
     $source = @(

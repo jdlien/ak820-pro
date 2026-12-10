@@ -46,20 +46,45 @@ fn runs(pid: i64, exe: &str) -> bool {
 }
 
 /// The agent the status file names is running (by its PID, not its
-/// heartbeat).
+/// heartbeat), and is the process that wrote it: its creation time is the
+/// status's `pid_created`, when the status has one, so a reused PID isn't
+/// taken for the agent (codex, F4's second round).
 pub fn agent_running(status: &AgentStatus) -> bool {
-    status.get("pid").and_then(|p| p.parse::<i64>().ok()).is_some_and(|p| runs(p, lifecycle::DAEMON_EXE))
+    let Some(pid) = status.get("pid").and_then(|p| p.parse::<i64>().ok()) else { return false };
+    if !runs(pid, lifecycle::DAEMON_EXE) {
+        return false;
+    }
+    let Some(created) = status.get("pid_created").and_then(|c| c.parse::<u64>().ok()) else { return true };
+    match Proc::try_open(pid as u32) {
+        Ok(p) => p.created().is_none_or(|c| c == created),
+        Err(OpenError::Gone) => false,
+        Err(_) => true,
+    }
+}
+
+/// Any process named like our flasher, anyone's: what decides when a
+/// writer's own record can't (a damaged record, or a writer started and not
+/// yet recorded). None running proves no writer runs; one that can't be
+/// looked for counts as running (codex, F4's second round, 3 and 4).
+fn any_flasher_process() -> bool {
+    let Ok(roots) = ak820_agent::platform::windows::identity::Roots::get() else { return true };
+    ak820_agent::platform::windows::identity::find(&[fw_hw::FLASHER_EXE], &roots).map(|found| !found.is_empty()).unwrap_or(true)
 }
 
 /// An attempt's writer may still be running: its record's PID alive under
 /// its own start time, and no result of its own (the same PID and start)
-/// written. A record that can't be read, with no result beside it, can't be
-/// told: it counts (codex, F4's first round, 3).
+/// written. When the record can't say (damaged, or not yet written by a
+/// writer started a moment ago, with no result and no failed start beside
+/// it), any flasher process running at all counts (codex, F4's first and
+/// second rounds).
 fn writer_may_run(attempt: &Path) -> bool {
     let w = match evidence::writer(attempt) {
         Ok(Some(w)) => w,
-        Ok(None) => return false,
-        Err(_) => return definitely_absent(&attempt.join(evidence::RESULT)) || evidence::result(attempt).is_err(),
+        Ok(None) => {
+            let settled = !definitely_absent(&attempt.join(evidence::NOT_STARTED)) || !definitely_absent(&attempt.join(evidence::RESULT));
+            return !settled && any_flasher_process();
+        }
+        Err(_) => return any_flasher_process(),
     };
     if let Ok(Some(r)) = evidence::result(attempt) {
         if r.pid == w.pid && r.start_sec == w.start_sec && r.start_usec == w.start_usec {
@@ -84,30 +109,43 @@ fn on_disk() -> OnDisk {
     let entries = match std::fs::read_dir(&root) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return seen,
-        Err(_) => return OnDisk { running_journal: true, writer: true },
+        Err(_) => return OnDisk { running_journal: true, writer: any_flasher_process() },
     };
     for e in entries {
-        let Ok(e) = e else { return OnDisk { running_journal: true, writer: true } };
+        let Ok(e) = e else { return OnDisk { running_journal: true, writer: any_flasher_process() } };
         let name = e.file_name().to_string_lossy().to_string();
         if !txn::valid_id(&name) {
             continue;
         }
         let dir = root.join(&name);
-        if let Ok(j) = txn::read_journal(&dir) {
-            if RUNNING.contains(&txn::phase_name(&j.phase)) {
-                seen.running_journal = true;
+        match txn::journal_state(&dir) {
+            Ok(txn::JournalState::Read(j)) => {
+                if RUNNING.contains(&txn::phase_name(&j.phase)) {
+                    seen.running_journal = true;
+                }
             }
+            Ok(txn::JournalState::Missing) => {}
+            // A journal that can't be read may be one in flight: Off waits
+            // (the agent's recovery holds it for the owner).
+            _ => seen.running_journal = true,
         }
+        // What can't be listed can't be told: any flasher running decides.
         match std::fs::read_dir(&dir) {
             Ok(attempts) => {
-                for a in attempts.flatten() {
-                    if a.file_name().to_string_lossy().starts_with("attempt-") && writer_may_run(&a.path()) {
-                        seen.writer = true;
+                for a in attempts {
+                    match a {
+                        Ok(a) if a.file_name().to_string_lossy().starts_with("attempt-") => {
+                            if writer_may_run(&a.path()) {
+                                seen.writer = true;
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => seen.writer |= any_flasher_process(),
                     }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::NotADirectory => {}
-            Err(_) => seen.writer = true,
+            Err(_) => seen.writer |= any_flasher_process(),
         }
     }
     seen
@@ -393,11 +431,12 @@ pub fn in_update_mode() -> bool {
     n(fw_hw::SONIX_VID, fw_hw::BOOTLOADER_PID) > 0 && n(fw_hw::KEYBOARD_VID, fw_hw::KEYBOARD_PID) == 0
 }
 
-/// The keyboard's USB location as the device tree has it (its first
-/// location path, as the agent matches it), opening nothing: exactly one
-/// keyboard, or none.
-pub fn keyboard_location() -> Option<String> {
-    match fw_hw::usb_locations(fw_hw::KEYBOARD_VID, fw_hw::KEYBOARD_PID).ok()?.as_slice() {
+/// The keyboard on USB as the device tree has it, opening nothing: its
+/// location (its first location path, as the agent matches it) and its
+/// arrival time (the registry entry the agent checks before the claim).
+/// Exactly one keyboard, or none.
+pub fn the_keyboard() -> Option<(String, u64)> {
+    match fw_hw::usb_devices(fw_hw::KEYBOARD_VID, fw_hw::KEYBOARD_PID).ok()?.as_slice() {
         [one] => Some(one.clone()),
         _ => None,
     }
@@ -454,7 +493,11 @@ mod tests {
         assert!(!writer_may_run(&d), "its own result written");
         std::fs::remove_file(d.join(evidence::RESULT)).unwrap();
         std::fs::write(d.join(evidence::WRITER), "{ not json").unwrap();
-        assert!(writer_may_run(&d), "a record that can't be read, with no result: it can't be told");
+        assert_eq!(writer_may_run(&d), any_flasher_process(), "a record that can't be read: any flasher process decides");
+        std::fs::remove_file(d.join(evidence::WRITER)).unwrap();
+        assert_eq!(writer_may_run(&d), any_flasher_process(), "started, not yet recorded: any flasher process decides");
+        std::fs::write(d.join(evidence::NOT_STARTED), "spawn failed\n").unwrap();
+        assert!(!writer_may_run(&d), "a start that failed ran nothing");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

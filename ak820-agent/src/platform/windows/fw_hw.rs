@@ -153,6 +153,9 @@ pub fn job_limits() -> Result<String, String> {
 /// agent's own folder holds every path it passes (the image, the attempt's
 /// evidence); the flasher is its own.
 pub fn plain_paths(flasher: &Path) -> Result<(), String> {
+    // The longest image path the agent passes: firmware\<a 64-character
+    // ID>\image.bin under its folder.
+    let longest_image = super::default_dir().join("firmware").join("x".repeat(64)).join("image.bin");
     for p in [flasher.to_path_buf(), super::default_dir()] {
         let s = p.to_string_lossy();
         if !s.is_ascii() {
@@ -161,16 +164,34 @@ pub fn plain_paths(flasher: &Path) -> Result<(), String> {
             ));
         }
     }
+    for p in [flasher.to_path_buf(), longest_image] {
+        if p.as_os_str().len() > PATH_MAX {
+            return Err(format!(
+                "the path {} is longer than the flasher can take ({PATH_MAX} characters): firmware updates can't run from this Windows account; nothing was changed",
+                p.display()
+            ));
+        }
+    }
     Ok(())
 }
 
-/// A location the fork takes: its `--location` is a `PCIROOT(` path of at
-/// most 1000 bytes, compared whole with the device's first location path
-/// (and kept whole in its evidence below 256). A port whose path the fork
-/// would refuse is refused here, before the keyboard is sent into update
-/// mode, not after (codex, F4's first round, 4).
+/// The longest location the fork keeps whole in its evidence: `.12`'s
+/// `json_escape` into `loc[256]` stops at 249 plain bytes, and a location
+/// cut there would hold a successful flash before its restore (codex, F4's
+/// second round, 5). Real paths run to about 100.
+const LOCATION_MAX: usize = 200;
+
+/// The longest path the fork's `GetFullPathName` takes into its `MAX_PATH`
+/// buffer (260 with its terminator), with room to spare.
+const PATH_MAX: usize = 240;
+
+/// A location the fork takes: its `--location` is a `PCIROOT(` path,
+/// compared whole with the device's first location path and kept whole in
+/// its evidence ([`LOCATION_MAX`]). A port whose path the fork would refuse
+/// or cut is refused here, before the keyboard is sent into update mode, not
+/// after (codex, F4's first and second rounds).
 fn usable_location(loc: &str) -> Result<(), String> {
-    if !loc.starts_with("PCIROOT(") || loc.len() >= 256 || !loc.is_ascii() {
+    if !loc.starts_with("PCIROOT(") || loc.len() > LOCATION_MAX || !loc.is_ascii() {
         return Err(format!(
             "the keyboard's USB port has a location ({loc}) the flasher can't use: plug the keyboard into another USB port; nothing was changed"
         ));
@@ -273,10 +294,11 @@ pub fn is_our_fork(flasher: &Path) -> Result<(), String> {
         .creation_flags(SPAWN_FLAGS)
         .output()
         .map_err(|e| format!("the flasher {}: {e}", flasher.display()))?;
-    // Its banner exactly, and nothing else (the fork's --version exits 1, as
-    // its usage does, so the exit status isn't the test).
+    // Its banner exactly, and nothing else, with the exit status .12 gives
+    // it (1, as for its usage): anything else is another program (codex,
+    // F4's second round).
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if text.trim() == expected_banner() {
+    if text.trim() == expected_banner() && out.status.code() == Some(1) {
         Ok(())
     } else {
         Err(format!("the flasher {} isn't our fork's {FLASHER_VERSION} (it says {:?})", flasher.display(), text.trim()))
@@ -424,7 +446,9 @@ mod tests {
         assert!(plain_paths(Path::new(r"C:\Users\René\AppData\Local\ak820pro\app\sonixflasher.exe")).is_err());
         assert!(usable_location("PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(6)#USB(4)").is_ok());
         assert!(usable_location("ACPI(_SB_)#ACPI(PCI0)#ACPI(XHC_)#ACPI(RHUB)#ACPI(HS06)").is_err(), "the fork takes PCIROOT( only");
-        assert!(usable_location(&format!("PCIROOT(0)#{}", "USB(1)#".repeat(40))).is_err(), "kept whole in the fork's evidence below 256");
+        assert!(usable_location(&format!("PCIROOT(0)#{}", "USB(1)#".repeat(40))).is_err(), "kept whole in the fork's evidence");
+        assert!(usable_location(&format!("PCIROOT(0)#{}", "U".repeat(240))).is_err(), "250 bytes: past what .12 keeps (249)");
+        assert!(plain_paths(&std::path::PathBuf::from(format!("C:\\{}\\sonixflasher.exe", "a".repeat(240)))).is_err(), "past MAX_PATH's room");
         assert!(usable_location("").is_err());
     }
 }

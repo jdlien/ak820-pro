@@ -57,13 +57,18 @@ pub fn main() -> ExitCode {
         // Firmware updates (plans/FIRMWARE-UPDATE-PLAN.md, F4): the Mac's commands,
         // on the same core (crate::firmware::cli).
         ["firmware", "backup", dir, flags @ ..] => fw::firmware_backup(dir, flags),
-        ["firmware", "restore", dir, flags @ ..] => return fw::firmware_restore_main(dir, flags),
+        // What changes the keyboard never runs from the bundled ak820.exe: Velopack force-stops
+        // processes under its folder when it applies an app update (codex, F4's second round, 2).
+        ["firmware", "restore", dir, flags @ ..] => match refuse_firmware_if_bundled("firmware restore") {
+            Ok(()) => return fw::firmware_restore_main(dir, flags),
+            Err(e) => Err(e),
+        },
         ["firmware", "show", dir] => fw::firmware_show(dir),
-        ["firmware", "update", flags @ ..] => fw::firmware_update(flags),
+        ["firmware", "update", flags @ ..] => refuse_firmware_if_bundled("firmware update").and_then(|_| fw::firmware_update(flags)),
         ["firmware", "status"] => fw::firmware_status(),
         ["firmware", "cancel", id] => fw::firmware_cancel(id),
-        ["firmware", "resume", flags @ ..] => fw::firmware_resume(flags),
-        ["firmware", "retry", flags @ ..] => fw::firmware_retry(flags),
+        ["firmware", "resume", flags @ ..] => refuse_firmware_if_bundled("firmware resume").and_then(|_| fw::firmware_resume(flags)),
+        ["firmware", "retry", flags @ ..] => refuse_firmware_if_bundled("firmware retry").and_then(|_| fw::firmware_retry(flags)),
         ["firmware", "check-feed", feed, sig] => fw::firmware_check_feed(feed, sig, &crate::firmware::feed::UPDATE_KEY),
         #[cfg(debug_assertions)]
         ["firmware", "check-feed", feed, sig, "--test-key"] => fw::firmware_check_feed(feed, sig, &crate::firmware::feed::test_key::public()),
@@ -1161,6 +1166,23 @@ fn refuse_if_bundled(what: &str) -> Result<(), String> {
         return Err(format!(
             "this ak820.exe came with AK820 Agent and is for diagnostics: `{what}` is the AK820 Agent window's job \
              (its switch), or Settings > Apps to remove the app"
+        ));
+    }
+    Ok(())
+}
+
+/// The bundled `ak820.exe` never changes the keyboard's firmware or
+/// settings: Velopack force-stops every process under its folder when it
+/// applies an app update, which would cut a flash or a restore short (codex,
+/// F4's second round, 2). The app's agent, outside that folder, runs updates.
+fn refuse_firmware_if_bundled(what: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("locating ak820.exe: {e}"))?;
+    let image = super::identity::final_path(&exe)?;
+    let roots = super::identity::Roots::get()?;
+    if super::identity::is_under(&image, &roots.velopack) {
+        return Err(format!(
+            "this ak820.exe came with AK820 Agent and is for diagnostics: `{what}` runs from AK820 Agent's window \
+             (the Firmware row), which hands it to the agent"
         ));
     }
     Ok(())

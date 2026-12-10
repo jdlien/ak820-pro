@@ -93,12 +93,15 @@ pub struct Seen {
     /// The agent runs and reports: it's what updates the keyboard.
     pub agent: bool,
     pub token: Option<String>,
+    /// The one keyboard on USB: its location and arrival, the request's
+    /// source.
+    pub keyboard: Option<(String, u64)>,
 }
 
 pub fn seen_now() -> Seen {
     let s = AgentStatus::read();
     let live = firmware::agent_running(&s) && s.modified.and_then(|m| m.elapsed().ok()).is_some_and(|a| a < Duration::from_secs(60));
-    Seen { agent: live, token: if live { s.current_build_token().map(String::from) } else { None } }
+    Seen { agent: live, token: if live { s.current_build_token().map(String::from) } else { None }, keyboard: firmware::the_keyboard() }
 }
 
 /// The steps as lines: done, under way, to come, or where it stopped.
@@ -129,13 +132,22 @@ fn step_lines(u: &Updater) -> String {
 
 /// The offer the first page shows, if it shows one: the keyboard's build and
 /// the feed it was judged by.
-fn on_screen(u: &Updater, seen: &Seen) -> Option<(String, fw_update::FeedCopy)> {
+fn on_screen(u: &Updater, seen: &Seen) -> Option<Offered> {
     if !matches!(u.step, Step::Idle | Step::Failed(_)) || !firmware::updates_enabled() {
         return None;
     }
     let (token, feed) = (seen.token.as_ref()?, u.feed.as_ref()?);
     fw_update::offer_for(&feed.release, token)?;
-    Some((token.clone(), feed.clone()))
+    Some(Offered { token: token.clone(), feed: feed.clone(), keyboard: seen.keyboard.clone() })
+}
+
+/// The offer a page shows: the keyboard's build, the feed it was judged
+/// by, and the keyboard itself (its port and arrival).
+#[derive(Clone)]
+struct Offered {
+    token: String,
+    feed: fw_update::FeedCopy,
+    keyboard: Option<(String, u64)>,
 }
 
 /// The page for the model as it stands.
@@ -370,7 +382,7 @@ struct Dialog {
     seen_at: Instant,
     /// The offer the page shows (the keyboard's build and the feed as it
     /// was): what Update installs, never the feed as it is at the click.
-    offered: Option<(String, fw_update::FeedCopy)>,
+    offered: Option<Offered>,
     polled_at: Instant,
 }
 
@@ -504,14 +516,22 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: TASKDIALOG_NOTIFICATIONS, wp
                 UPDATE => {
                     // What the page shows, as it showed it.
                     let Some((flavor, drop_macros, offered)) = with(|d| (d.flavor.clone(), d.drop_macros, d.offered.clone())) else { return S_FALSE };
-                    if let Some((token, feed)) = offered {
+                    if let Some(Offered { token, feed, keyboard }) = offered {
                         if let Some(o) = fw_update::offer_for(&feed.release, &token) {
                             // The running build's flavour for a released one;
                             // the owner's pick for a dev build.
                             let flavor = if o.unknown { flavor } else { fw_update::running(&feed.release, &token).map_or("daily".into(), |(_, f)| f) };
                             let macros_ok = drop_macros
                                 && fw_update::lock().macros_wont_fit_for.as_deref() == Some(fw_update::offer_key(&token, &o.tag, &flavor).as_str());
-                            fw_update::start(&fw_update::Chosen { token, feed, flavor, unknown_confirmed: o.unknown, macros_dropped_ok: macros_ok });
+                            fw_update::start(&fw_update::Chosen {
+                                token,
+                                feed,
+                                keyboard,
+                                flavor,
+                                unknown_confirmed: o.unknown,
+                                macros_dropped_ok: macros_ok,
+                                clicked: ak820_agent::firmware::txn::unix_now(),
+                            });
                         }
                     }
                     refresh(true);
@@ -614,7 +634,7 @@ mod tests {
     }
 
     fn seen(token: Option<&str>) -> Seen {
-        Seen { agent: true, token: token.map(String::from) }
+        Seen { agent: true, token: token.map(String::from), keyboard: None }
     }
 
     #[test]
@@ -648,7 +668,7 @@ mod tests {
         let s = spec(&updater(Step::Idle), &seen(None), "daily", false);
         assert_eq!(s.heading, "Connect the keyboard by USB to check its firmware");
         assert!(s.buttons.is_empty());
-        let off = spec(&updater(Step::Idle), &Seen { agent: false, token: None }, "daily", false);
+        let off = spec(&updater(Step::Idle), &Seen { agent: false, token: None, keyboard: None }, "daily", false);
         assert_eq!(off.heading, "Switch AK820 Agent on to update the keyboard");
         let mut u = updater(Step::Idle);
         u.feed = None;

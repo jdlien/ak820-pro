@@ -312,7 +312,13 @@ fn watch_installation(log: std::path::PathBuf, names: lifecycle::Names, image: s
             if absent() {
                 std::thread::sleep(Duration::from_secs(60));
                 if absent() {
-                    if let Ok(_lock) = lifecycle::LifecycleLock::take(&names, Duration::from_secs(2)) {
+                    // The board lock first (refused while this agent's own
+                    // update holds it), then the lifecycle lock, then the
+                    // last look: nothing can claim an update between that
+                    // look and the tasks' removal (codex, F4's second round, 1).
+                    let board = super::radio_lock::take_board_waiting(Duration::from_secs(2));
+                    let lifecycle_lock = lifecycle::LifecycleLock::take(&names, Duration::from_secs(2));
+                    if let (Ok(Some(_board)), Ok(_lock)) = (board, lifecycle_lock) {
                         if absent() && !updating() {
                             let l = Log::at(&log);
                             l.line("AK820 Agent is no longer installed (its uninstall entry is gone): removing this agent's tasks and stopping");

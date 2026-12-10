@@ -31,6 +31,9 @@ pub struct Snapshot {
     pub copy_current: Option<bool>,
     /// The keyboard's firmware updates, as seen on disk and on USB.
     pub fw: FwSeen,
+    /// This version carries a flasher and the one beside the agent isn't
+    /// it (missing, or another): firmware updates need Repair.
+    pub flasher_stale: bool,
 }
 
 /// What the Firmware row needs to know of updates (the Mac's
@@ -50,6 +53,8 @@ pub struct FwSeen {
     pub finishable: bool,
     /// A request published and not yet taken.
     pub queued: bool,
+    /// An update's result the owner hasn't seen.
+    pub unseen: bool,
 }
 
 fn fw_seen(status: &AgentStatus) -> FwSeen {
@@ -63,6 +68,7 @@ fn fw_seen(status: &AgentStatus) -> FwSeen {
         claimed: update_mode && fw::claimed(),
         finishable: !active && fw::recoverable().is_some(),
         queued: fw::queued_request().is_some(),
+        unseen: crate::fw_update::unseen_result(),
     }
 }
 
@@ -156,7 +162,8 @@ fn observe() -> Snapshot {
         _ => None,
     };
     let fw = fw_seen(&status);
-    Snapshot { status, observed, observe_error, findings, copy_current, fw }
+    let flasher_stale = matches!(&observed, Some(o) if o.task.is_some()) && matches!(installed_root(), Ok(true)) && flasher_differs();
+    Snapshot { status, observed, observe_error, findings, copy_current, fw, flasher_stale }
 }
 
 /// The observer: every two seconds, then a poke. The firmware feed is read
@@ -322,19 +329,46 @@ fn install_flasher(say: &dyn Fn(&str)) -> Result<(), String> {
     })
 }
 
-/// The agent's task started as it is, for its recovery to finish an
-/// unfinished update: nothing copied or replaced.
-fn start_for_recovery(say: &dyn Fn(&str)) -> Result<(), Failure> {
+/// For an unfinished update with no agent and no writer running (proved
+/// under the board lock): the agent's task started as it is, under the
+/// lifecycle lock, nothing copied or replaced; `Ok(true)`. A task that's
+/// missing or switched off can't be started: the ordinary On puts it back
+/// (nothing runs under the update to replace); `Ok(false)` (codex, F4's
+/// second round, 3).
+fn start_for_recovery(say: &dyn Fn(&str)) -> Result<bool, Failure> {
     let refuse = |e: String| Failure::Refused(vec![e]);
     let (roots, names) = (Roots::get().map_err(refuse)?, Names::get().map_err(refuse)?);
-    match lifecycle::check_app_task(&names, &roots).map_err(refuse)? {
-        lifecycle::TaskCheck::Ours { .. } => {
-            ak820_agent::platform::windows::task::start(ak820_agent::platform::windows::task::ROOT, &names.app_task).map_err(refuse)?;
-            say("a keyboard update is unfinished: started the agent as it is, to finish it");
-            Ok(())
+    let started = {
+        let _lifecycle = lifecycle::LifecycleLock::take(&names, Duration::from_secs(5)).map_err(refuse)?;
+        match lifecycle::check_app_task(&names, &roots).map_err(refuse)? {
+            lifecycle::TaskCheck::Ours { enabled: true, .. } => {
+                ak820_agent::platform::windows::task::start(ak820_agent::platform::windows::task::ROOT, &names.app_task).map_err(refuse)?;
+                true
+            }
+            lifecycle::TaskCheck::Foreign(why) => return Err(refuse(why)),
+            _ => false,
         }
-        _ => Err(refuse("A keyboard update is unfinished and the agent's task isn't there to finish it: see the log.".into())),
+    };
+    if started {
+        say("a keyboard update is unfinished: started the agent as it is, to finish it");
+        return Ok(true);
     }
+    say("a keyboard update is unfinished and the agent's task is missing or off: putting it back");
+    lifecycle::switch_on(&daemon_source(), &verify, say)?;
+    install_flasher(say).map_err(|e| Failure::Refused(vec![e]))?;
+    Ok(false)
+}
+
+/// The agent started for recovery, proved running within 20 s (a task's
+/// start only dispatches it).
+fn await_recovery_agent() -> Result<(), Failure> {
+    for _ in 0..40 {
+        if crate::firmware::agent_running(&AgentStatus::read()) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(Failure::Refused(vec!["The agent was started to finish a keyboard update, but it isn't running: see the log.".into()]))
 }
 
 /// Switch on (or Repair) or off, on a worker.
@@ -356,20 +390,30 @@ pub fn switch(on: bool) {
         // Never under a keyboard update: both stop the agent that runs it.
         // Under the board lock, so none can be claimed meanwhile (the Mac's
         // rule, F2's ninth verify, 4).
-        let result = if on && crate::firmware::needs_recovery_start() {
-            // An update unfinished with no agent to finish it: the agent
-            // started as it is, nothing replaced under the update (codex,
-            // F4's first round, 3).
-            start_for_recovery(&say)
-        } else if on {
-            crate::firmware::under_board_lock(|| {
-                let r = lifecycle::switch_on(&daemon_source(), &verify, &say).map(|_| ());
-                match r {
-                    Ok(()) => install_flasher(&say).map_err(|e| Failure::Refused(vec![e])),
-                    Err(e) => Err(e),
+        let result = if on {
+            // Decided under the board lock (a coordinator holding it, the
+            // CLI's or another's, refuses this), with no writer running
+            // (busy() under the lock): an update unfinished with no agent to
+            // finish it starts the agent as it is, nothing replaced under it;
+            // anything else is the ordinary On (codex, F4's first and second
+            // rounds, 3).
+            let r = crate::firmware::under_board_lock(|| {
+                if crate::firmware::needs_recovery_start() {
+                    start_for_recovery(&say).map(|started| (started, true))
+                } else {
+                    lifecycle::switch_on(&daemon_source(), &verify, &say)
+                        .and_then(|_| install_flasher(&say).map_err(|e| Failure::Refused(vec![e])))
+                        .map(|_| (false, false))
                 }
             })
-            .unwrap_or_else(|| Err(Failure::Refused(vec![crate::firmware::HELD.into()])))
+            .unwrap_or_else(|| Err(Failure::Refused(vec![crate::firmware::HELD.into()])));
+            // A start is only a dispatch: proved by the agent running, waited
+            // for outside the lock (its recovery takes it).
+            match r {
+                Ok((true, _)) => await_recovery_agent(),
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            }
         } else {
             // Off also waits for an update unfinished with its agent gone:
             // Off would remove the task that finishes it.
@@ -462,15 +506,26 @@ pub fn offer_install(owner: Option<HWND>) {
             // Never under a keyboard update, this account's or another's: the
             // handoff replaces the app's files and ends its processes. The
             // installation waits for it to end (the Mac's Sparkle rule).
-            let r = r.inspect(|_| {
-                let mut said = false;
+            // Waited for up to ten minutes, then given back with its reason:
+            // an update held for the owner keeps its marker, and an endless
+            // wait would hold the switch and Repair too (codex, F4's second
+            // round, 4).
+            let r = r.and_then(|file| {
+                let mut waited = 0;
                 while crate::firmware::bundle_busy() {
-                    if !said {
+                    if waited == 0 {
                         log::line("update: a keyboard update is running: the installation waits for it to end");
-                        said = true;
+                    }
+                    if waited >= 600 {
+                        return Err(
+                            "Not installed: a keyboard firmware update is still running or unfinished. Finish it from the Firmware row, then install."
+                                .to_string(),
+                        );
                     }
                     std::thread::sleep(Duration::from_secs(2));
+                    waited += 2;
                 }
+                Ok(file)
             });
             match r.and_then(|file| update::hand_off(&offer, &file).map(|_| ())) {
                 Ok(()) => {}
@@ -521,6 +576,9 @@ pub fn view() -> View {
     if stale_copy {
         warnings.push("The agent running isn't this version's: Repair puts this version's in place.".into());
     }
+    if on && snap.flasher_stale && !stale_copy {
+        warnings.push("Keyboard firmware updates need this version's flasher beside the agent: Repair puts it in place.".into());
+    }
     if let Some(n) = &s.proof_note {
         warnings.push(n.clone());
     }
@@ -568,7 +626,7 @@ pub fn view() -> View {
         status,
         on,
         toggle_enabled,
-        repair: installed && !busy && snap.observed.is_some() && !o.foreign && (clean.is_none() || stale_copy || not_reporting),
+        repair: installed && !busy && snap.observed.is_some() && !o.foreign && (clean.is_none() || stale_copy || not_reporting || (on && snap.flasher_stale)),
         warnings,
         keyboard: t.keyboard,
         now_playing: t.now_playing,
@@ -613,6 +671,10 @@ fn firmware_row(snap: &Snapshot, fresh: bool, build: String) -> (String, Option<
         Some("Waiting…".into())
     } else if fw.finishable {
         Some("Finish…".into())
+    } else if fw.unseen {
+        // How the last update ended, not yet seen (closed before its end,
+        // or the app restarted since).
+        Some("Result…".into())
     } else if fresh {
         crate::fw_update::offer(snap.status.current_build_token())
             .map(|o| if o.unknown { "Update…".to_string() } else { format!("Update to {}…", o.tag) })

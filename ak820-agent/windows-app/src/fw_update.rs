@@ -106,6 +106,9 @@ pub struct Updater {
     /// passes, since the agent takes the request before it reopens the
     /// journal.
     retry_sent: Option<(String, usize, SystemTime)>,
+    /// The journal as the window last showed it (its phase and notes'
+    /// count): what Try Again confirms, never what's on disk at the click.
+    seen_journal: Option<(String, usize)>,
     /// Polled by the window's timer.
     pub following: bool,
 }
@@ -334,9 +337,14 @@ fn previewing() -> bool {
 pub struct Chosen {
     pub token: String,
     pub feed: FeedCopy,
+    /// The keyboard the page showed: its USB location and arrival.
+    pub keyboard: Option<(String, u64)>,
     pub flavor: String,
     pub unknown_confirmed: bool,
     pub macros_dropped_ok: bool,
+    /// When the owner clicked (Unix seconds): the request's ten minutes run
+    /// from here.
+    pub clicked: u64,
 }
 
 /// The last request this app published, kept until its result is seen
@@ -363,6 +371,17 @@ fn known(id: &str) -> bool {
         forget_last_request(id);
     }
     there
+}
+
+/// An update's result the owner hasn't seen: ended in this app's model, or
+/// the last request's, still there to read after a relaunch. The Firmware
+/// row offers it ("Result…"), so it's never out of reach once the offer
+/// itself is gone (codex, F4's second round, 6).
+pub fn unseen_result() -> bool {
+    if matches!(lock().step, Step::Finished(..)) {
+        return true;
+    }
+    last_request().is_some_and(|id| known(&id))
 }
 
 fn forget_last_request(id: &str) {
@@ -400,10 +419,18 @@ pub fn start(chosen: &Chosen) {
         u.step = Step::Failed(format!("This update can't be installed from the app: {why}."));
         return;
     }
-    let Some(location) = firmware::keyboard_location() else {
+    // The keyboard the page showed, still alone there: its port and its
+    // arrival, both carried in the request for the agent's own check before
+    // its claim (codex, F4's second round).
+    let Some((location, arrival)) = chosen.keyboard.clone() else {
         u.step = Step::Failed("Connect exactly one AK820 Pro by USB, then try again.".into());
         return;
     };
+    if firmware::the_keyboard() != Some((location.clone(), arrival)) {
+        u.step = Step::Failed("The keyboard on USB changed since this page was shown. Look again, then update.".into());
+        return;
+    }
+    let expires = chosen.clicked + 600;
     let tag = f.release.tag.clone();
     u.started_for = Some(offer_key(token, &tag, flavor));
     u.tag = tag.clone();
@@ -412,6 +439,7 @@ pub fn start(chosen: &Chosen) {
     u.phase.clear();
     u.cancel_note = None;
     u.reached = 0;
+    u.seen_journal = None;
     u.progress = format!("Downloading {tag}…");
     drop(u);
     let (token, flavor) = (token.to_string(), flavor.to_string());
@@ -428,10 +456,12 @@ pub fn start(chosen: &Chosen) {
             let image = staged.join(format!("{tag}-{flavor}.bin"));
             write_then_rename(&staged.join(format!(".{tag}-{flavor}.bin.tmp")), &image, &data)?;
             let id = new_id();
+            // Ten minutes from the click, not from the download's end.
             let request = serde_json::json!({
-                "id": id, "source_token": token, "location": location, "tag": tag, "flavor": flavor,
+                "id": id, "source_token": token, "location": location, "source_id": arrival,
+                "tag": tag, "flavor": flavor,
                 "unknown_confirmed": unknown_confirmed, "macros_dropped_ok": macros_dropped_ok,
-                "expires": txn::unix_now() + 600,
+                "expires": expires,
                 "image": image, "feed": f.text, "feed_sig": f.sig,
             });
             let inbox = firmware::inbox();
@@ -442,7 +472,7 @@ pub fn start(chosen: &Chosen) {
             let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
             // Kept before it's published: a relaunch finds its result.
             if let Some(p) = last_request_path() {
-                let _ = write_then_rename(&staged.join(".last-request.tmp"), &p, id.as_bytes());
+                write_then_rename(&staged.join(".last-request.tmp"), &p, id.as_bytes())?;
             }
             write_then_rename(&inbox.join(format!(".{id}.json.tmp")), &inbox.join(format!("{id}.json")), &body)?;
             log::line(&format!("firmware: asked the agent for {tag} ({flavor}) as {id}"));
@@ -486,6 +516,7 @@ impl Updater {
             started_for: None,
             reached: 0,
             retry_sent: None,
+            seen_journal: None,
             following: false,
         }
     }
@@ -509,6 +540,7 @@ impl Updater {
         let mut macros_skipped = false;
         if let Ok(j) = txn::read_journal(&state_dir().join(&id)) {
             journal_read = true;
+            self.seen_journal = Some((txn::phase_name(&j.phase).to_string(), j.notes.len()));
             macros_skipped = j.macros_partial();
             self.notes = j.notes.clone();
             // The offer it ran, from its own record: kept after a relaunch,
@@ -586,13 +618,11 @@ impl Updater {
                 self.macros_wont_fit_for = None;
             }
             self.following = false;
-            // The answer beside the request is removed only now, its request
-            // gone and the window ending on it: a look that returns early
-            // (a heartbeat, a pending retry, a Cancel running) never loses it
-            // (codex, F4's first round, 8).
-            if answered && request_gone {
-                let _ = std::fs::remove_file(&refused);
-            }
+            // The answer beside the request stays until the owner has seen
+            // it (reset, when the window closes on it): the observer may end
+            // the update here with no window open (codex, F4's second round,
+            // 6).
+            let _ = answered;
             if self.phase == "done" && macros_skipped {
                 self.progress = format!("Updated to {}, but your macros couldn't be restored. They're in the backup.", self.tag);
             }
@@ -630,10 +660,19 @@ impl Updater {
     /// began).
     pub fn reset(&mut self) {
         // An ended update's result seen (the window closed on it): a
-        // relaunch no longer brings it back.
+        // relaunch no longer brings it back, and its answer beside the
+        // request goes, once the request itself is gone (never before: the
+        // agent must never run an answered one). Never in a preview.
         if let Step::Finished(id, _) = &self.step {
-            forget_last_request(id);
+            if !previewing() {
+                let inbox = firmware::inbox();
+                if firmware::definitely_absent(&inbox.join(format!("{id}.json"))) {
+                    let _ = std::fs::remove_file(inbox.join(format!("{id}.refused")));
+                }
+                forget_last_request(id);
+            }
         }
+        self.seen_journal = None;
         self.following = false;
         self.tag.clear();
         self.started_for = None;
@@ -700,6 +739,9 @@ impl Updater {
 /// Before the claim too: it makes the update's directory with the Cancel in
 /// it, and the agent answers it cancelled. A Cancel that didn't take is said.
 pub fn cancel() {
+    if previewing() {
+        return;
+    }
     let id = {
         let mut u = lock();
         let Step::Waiting(id) = &u.step else { return };
@@ -750,7 +792,8 @@ pub fn cancel() {
 /// a failed restore, so Try Again and Restore Again stay reachable.
 pub fn reattach(status: &AgentStatus) {
     let mut u = lock();
-    if u.step != Step::Idle {
+    // A preview reaches no real update (codex, F4's second round, 8).
+    if u.step != Step::Idle || previewing() {
         return;
     }
     // The newest update stopped on the macros (a relaunch since): its offer
@@ -819,6 +862,17 @@ pub fn retry() {
         }
     };
     let (phase, notes) = (txn::phase_name(&j.phase).to_string(), j.notes.len());
+    // The journal the page showed, and no other: one that moved since (a
+    // retry from elsewhere, a second hold) is shown first, and asks for a
+    // fresh click (codex, F4's second round, 7).
+    if u.seen_journal.as_ref() != Some(&(phase.clone(), notes)) {
+        u.cancel_note = Some("The update changed since this page was shown: look at it again before trying again.".into());
+        u.step = Step::Waiting(id);
+        u.following = true;
+        u.retry_sent = None;
+        u.poll();
+        return;
+    }
     let seen = serde_json::json!({ "phase": phase, "notes": notes });
     let published = std::fs::create_dir_all(&inbox).map_err(|e| e.to_string()).and_then(|_| {
         write_then_rename(&inbox.join(format!(".{id}.retry.tmp")), &inbox.join(format!("{id}.retry")), seen.to_string().as_bytes())

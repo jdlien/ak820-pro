@@ -259,30 +259,27 @@ fn hook_uninstall() {
             return;
         }
     };
-    let lock = match lifecycle::LifecycleLock::take(&names, Duration::from_secs(40)) {
-        Ok(l) => l,
-        Err(e) => {
-            log::line(&format!("uninstall: {e}; nothing cleaned up (the agent cleans up after itself, or `ak820 uninstall --app-leftovers`)"));
-            return;
-        }
-    };
+    // The board lock first, then the lifecycle lock, as the window's switch
+    // takes them: no update can be claimed between the last look and the
+    // cleanup, and none runs under it (codex, F4's second round, 1). Within
+    // Velopack's hook budget (about 60 s, W1): up to 20 s for the board, 30 s
+    // for a switch under way. Without both, or with an update unfinished,
+    // the agent, its task and its flasher are left: the agent's own cleanup
+    // removes them once no update is its to finish.
+    let board = ak820_agent::platform::windows::radio_lock::take_board_waiting(Duration::from_secs(20));
+    let lock = lifecycle::LifecycleLock::take(&names, Duration::from_secs(30));
     close_other_instances();
-    // Never under a keyboard update: the agent and its task are what finish
-    // it. Waited for (up to five minutes); one still running then keeps the
-    // agent, its task and its flasher, and the agent's own cleanup removes
-    // them once the app is gone (codex, F4's first round, 2).
-    let mut waited = 0;
-    while ak820_agent_app::firmware::bundle_busy() && waited < 300 {
-        if waited == 0 {
-            log::line("uninstall: a keyboard update is running: waiting for it to end");
+    match (&board, &lock) {
+        (Ok(Some(_)), Ok(lock)) if !ak820_agent_app::firmware::bundle_busy() => {
+            lifecycle::uninstall_cleanup(lock, &|m| log::line(&format!("uninstall: {m}")));
         }
-        std::thread::sleep(Duration::from_secs(2));
-        waited += 2;
-    }
-    if ak820_agent_app::firmware::bundle_busy() {
-        log::line("uninstall: a keyboard update is still running: the agent, its task and its flasher are left to finish it");
-    } else {
-        lifecycle::uninstall_cleanup(&lock, &|m| log::line(&format!("uninstall: {m}")));
+        (Ok(Some(_)), Ok(_)) => {
+            log::line("uninstall: a keyboard update is unfinished: the agent, its task and its flasher are left to finish it")
+        }
+        (Ok(None), _) => log::line("uninstall: the keyboard stayed busy: the agent, its task and its flasher are left (the agent cleans up after itself)"),
+        (Err(e), _) | (_, Err(e)) => log::line(&format!(
+            "uninstall: {e}; the agent, its task and its flasher are left (the agent cleans up after itself, or `ak820 uninstall --app-leftovers`)"
+        )),
     }
     // the app's own files, only under a root that resolves where it reads
     if let Ok(r) = Roots::get() {
