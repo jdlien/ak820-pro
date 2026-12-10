@@ -50,9 +50,13 @@ Hutch's decisions (below).
   - **That was the fourth round, Hutch's limit.** Each round has found
     less: round four's findings were a race between two reads, a relative
     path, and two recovery edge cases. **JD (12-10 08:20): more rounds only
-    while they find serious issues.** A fifth, narrow round on `260fe30`
-    reports only a realistic path to wrong bytes, a wrong device or a lost
-    backup; obscure edge cases go to the deferred list.
+    while they find serious issues.**
+  - **Round five (`plans/review-codex-firmware-f4-windows-r5-raw.md`,
+    12-10 morning): READY for Windows v0.6.2, no must-fixes.** It was narrow,
+    on `260fe30`, counting only a realistic path to wrong bytes, a wrong
+    device or a lost backup. All four round-four items AGREED. It found no
+    finding serious enough for another round. Its two should-fixes are
+    deferred (below).
 - **The morning's two `Fn`+`Esc` presses passed** (12-10 08:20-08:22,
   `history/firmware-f4-fnesc-20261210/`):
   1. J's cold read-back: black, on v0.6.0's daily build, sent back from
@@ -120,6 +124,18 @@ Hutch's decisions (below).
    - A release build through `Fn`+`Esc` waits for the next firmware release.
 
 ## Owed, and not blocking
+
+- Codex round five's should-fixes:
+  - Repair's start-only branch should need the agent copy's hash
+    positively equal to the bundled one; `copy_differs()` says "same" when
+    the bundled source can't be read (`windows-app/src/app.rs`).
+  - The installer's ten-minute wait for a keyboard update should be
+    measured in elapsed time. Each lock attempt adds up to 2 s beyond the
+    counted sleep, so it can stretch toward twenty minutes (`app.rs`
+    `offer_install`, `main.rs` `weekly_check`).
+- Round four's should-fixes: read the status file's contents and mtime from
+  one handle for the recovery proof; record the ended page as shown only
+  after its navigation succeeds.
 
 - The clean-Windows install (Windows Sandbox is off on gremlin), as for
   every release since v0.3.0.

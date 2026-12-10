@@ -1,0 +1,25 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+This is a fifth, narrow round on the Windows layer of firmware updates (F4 of plans/FIRMWARE-UPDATE-PLAN.md), for a v0.6.2 release today. Your round four is plans/review-codex-firmware-f4-windows-r4-raw.md (NOT READY, four must-fixes; its prompt is plans/review-prompt-firmware-f4-windows-verify3.txt). Its fixes are in 260fe30: git show it. Nothing else in the Windows layer has changed since.
+
+JD's instruction for this round: more rounds only while they find serious issues. Report a must-fix only when it has BOTH:
+- a harm: flashing the wrong device, flashing unverified bytes, losing a backup, leaving a keyboard erased with no way back, killing or orphaning a writer mid-programming, or a lock held or the app's hands held off with no way out; and
+- a realistic trigger: a sequence a user of the app can reach in ordinary use (an update, a crash or power loss, a reboot, an app update arriving mid-update, a second account, a second keyboard, the CLI beside the app), stated step by step. Not one that needs a local attacker, someone deliberately changing ACLs on our own files, or a millisecond race that no ordinary sequence repeats.
+Anything else, however correct, goes under should-fix (after the release) with a one-line reason why it's unlikely or harmless. An empty must-fix list is an acceptable answer.
+
+What 260fe30 did for your round four's must-fixes:
+1. fw_dialog.rs refresh(): the offer, the choices' reset (choices_for), the page's spec and the offer it shows all come from one fw_update::lock() held across them.
+2. fw_hw.rs writer_placed(): the flasher must be an absolute path (a bare name is refused before anything starts); both the given path's and the resolved image's (identity::final_path) file names must be sonixflasher.exe; the resolved image must not be under Velopack's root. The banner probe and the launch both use that same absolute path.
+3. firmware.rs: under the board lock, what holds On, Repair, the flasher's replacement, an app update's handoff and the uninstall is busy_locked() = a writer that may still run (writer_may_run), never the agent's status. Every coordinator (the agent's worker, the CLI) holds the board lock from before its recovery to its restore's end, so with the lock in hand none is doing board work. The handoff and uninstall also wait for any update's marker (unfinished_locked). App updates (offer_install, the weekly check) wait on handoff_clear(), the same look taken under the lock. off_blocked() is a writer, a running journal, or an unreadable journal.
+4. app.rs start_for_recovery(): the start-only branch also needs !copy_differs(), so an older agent copy is never started; it goes to the verified switch_on and install_flasher under the board lock.
+
+The morning's hardware runs passed (history/firmware-f4-fnesc-20261210/README.md, run.log, update.log):
+- Step 1: black on v0.6.0's daily build, JD's Fn+Esc with no update running, --reboot-only (nothing erased, a cold start), then a fresh backup at 0xd9f6c353 identical to J's own backup.
+- Step 2: the debug CLI updated black from the daily build to its dev build through JD's Fn+Esc, exit 0, restored and read back; then a hands-free cold restart and a fresh backup at 0x265f9aef identical to that transaction's backup.
+
+What I want:
+1. Each of the four items above: AGREED or NOT, with why. NOT only if the remaining hole meets the bar above.
+2. New must-fixes in 260fe30's changed code that meet the bar above, with file:line and the step-by-step trigger. Pay particular attention to item 3: with the agent's status no longer consulted under the lock, can On, Repair, the flasher's replacement, an app update or the uninstall now interrupt a coordinator that is doing board work, or replace a flasher a writer is running?
+3. The verdict for the Windows release today (with the pin, versions and the Mac's re-test aligned; the clean install doesn't gate it, JD's call): READY or NOT READY.
+
+Be concrete. Cite the code.
