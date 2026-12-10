@@ -169,5 +169,22 @@ if [ "$UPLOAD" = 1 ]; then
   for _ in $(seq 1 90); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 10; done
   gh release view "$TAG" >/dev/null 2>&1 || die "no release $TAG after 15 min (did the tag push run the release workflow?)"
   gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
+  # The bundled flasher's sources, as its licences ask and SOURCES.txt in the
+  # app promises: our fork (GPLv3) at deps.lock's pin, and the libusb (LGPL
+  # 2.1) linked into it, Homebrew's own source tarball, checked against its
+  # formula's SHA-256 by `brew fetch`.
+  echo "==> the flasher's sources to $TAG"
+  SRC="$(mktemp -d)"
+  SFPIN="$(awk '$1 == "SonixFlasherC" {print $4}' "$ROOT/deps.lock")"
+  SFVER="$(git -C "$ROOT/SonixFlasherC" show "$SFPIN:sonixflasher.c" | sed -n 's/^#define PROJECT_VER "2.0.8-\(.*\)"$/\1/p')"
+  [ -n "$SFVER" ] || die "the fork at $SFPIN names no version"
+  git -C "$ROOT/SonixFlasherC" archive --format=tar.gz --prefix="SonixFlasherC-$SFVER/" "$SFPIN" > "$SRC/SonixFlasherC-$SFVER-${SFPIN:0:7}.tar.gz"
+  LIBUSB_VERSION="$(pkg-config --modversion libusb-1.0)"
+  brew fetch --build-from-source libusb >/dev/null || die "couldn't fetch libusb's source (brew fetch -s libusb)"
+  [ "$(brew info --json=v2 libusb | python3 -c 'import json,sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])')" = "$LIBUSB_VERSION" ] \
+    || die "Homebrew's libusb formula isn't the $LIBUSB_VERSION linked into the flasher"
+  cp "$(brew --cache --build-from-source libusb)" "$SRC/libusb-$LIBUSB_VERSION.tar.bz2"
+  gh release upload "$TAG" "$SRC/SonixFlasherC-$SFVER-${SFPIN:0:7}.tar.gz" "$SRC/libusb-$LIBUSB_VERSION.tar.bz2" --clobber
+  rm -rf "$SRC"
 fi
 echo "==> done. Now commit site/appcast.xml on main, push, and run: $0 $TAG --check-feed"

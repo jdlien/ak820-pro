@@ -31,7 +31,10 @@ the first with both apps) and in `CLAUDE.md`, "Releasing". In short:
   tag, in a Terminal that can read the notarization profile
   (`photoblaze-notary`) and Sparkle's key from the login keychain (a sandboxed
   agent shell can't); then commit `site/appcast.xml` on main, push, and
-  `--check-feed`.
+  `--check-feed`. Beside the disk image it uploads the bundled flasher's
+  sources, as their licences ask: our fork at `deps.lock`'s pin, and the
+  libusb source release linked into it (Homebrew's, checked by `brew
+  fetch`).
 
 ## The downloads page
 
