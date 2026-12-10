@@ -40,7 +40,9 @@ keyboard's own menu (next to the other screen settings).
   back to the unreadable side.
 
 Then a release ships one file, a first install needs at most one change in
-the menu, and the app never asks.
+the menu, and the app never asks. **To go out with the settings window**
+("A settings window in AK820 Agent", below), where the orientation is one
+plain choice instead of a menu read upside down.
 
 The cost:
 - **The firmware:** the display's init at run time, the menu item, and the
@@ -81,7 +83,7 @@ protocol in the agent avoids it. Assets (`flash_assets.bin`, unchanged since
 v0.2.0) stay out unless a release changes them. **Size:** a few days for the
 Rust core and the Mac window; Windows' window after, on the same core.
 
-## A settings window in AK820 Agent (2026-12-08) -- an idea, after v0.6.0; not built
+## A settings window in AK820 Agent (2026-12-08) -- an idea, wanted by JD (12-10) with the screen's orientation in it; not built
 
 **The point:** a window on the computer that shows and explains each of the
 keyboard's settings, with room to say what each one does, not a 12-character
@@ -96,6 +98,21 @@ level, the indicators, the clock format and Music, the readout and the font,
 the power mode. Apply defers the EEPROM write until the flush, so a slider
 can apply as it moves. The profiles are a block on subs 0-3 and 7.
 
+**Since 12-10, partly in place** (from the firmware updater):
+- **The live record and the profiles in Rust:** `firmware/profiles.rs`,
+  with `ak820profiles.py`'s parity corpus and its older-firmware
+  fallbacks.
+- **An app-to-agent channel:** the update's request inbox, its answers
+  and the agent's status file. Settings changes could travel the same way,
+  or over a socket where a slider needs speed.
+
+**The screen's orientation belongs in it** (JD, 12-10; "One firmware for
+both screens", above). It's the one setting the on-board menu serves
+badly: an owner with the wrong one is reading an upside-down, inverted
+screen. In the window it's one plain choice. The firmware side (the
+setting, read at boot, kept in the live record, out of profiles and Reset
+settings) is the same either way, so the two go out together.
+
 **What it takes:**
 - **The app asks the agent.** The agent holds the keyboard's raw HID
   (exclusively on the Mac) and is the one clock owner, so the window sends
@@ -107,7 +124,7 @@ can apply as it moves. The profiles are a block on subs 0-3 and 7.
   `plans/MENU-TEXT.md` and Help's text), which both windows draw from, so a
   new setting is a firmware change and a row, not two UIs.
 
-**Mostly moot on this board:** most of its settings are about the screen,
+**Less moot than it looked (12-08):** most of its settings are about the screen,
 and the screen is where their effect shows, so the on-board menu with its
 previews is the right place for them. The window's real case is a board
 with no screen (a port of this firmware to the non-Pro AK820, if its
