@@ -1283,9 +1283,21 @@ static void test_set_field(void) {
     CHECK(hid(9, 0, 0) && rpt[6] == PROF_BAD && hid(9, PSET_ORIENT + 1, 0) && rpt[6] == PROF_BAD);
     int ext = fk_external[ME_DOM_RGB];
     CHECK(hid(9, PSET_VAL, 5) && rpt[6] == PROF_OK && fk_rgb.v == 5 && fk_external[ME_DOM_RGB] == ext + 1);
+    /* Sub 4's look (the window's) leaves an open preview; a backup's read cancels it. */
+    CHECK(hid(4, 1, 0) && rpt[31] == PROF_OK && rpt[4 + PR_HUE] == 17 && fk_external[ME_DOM_RGB] == ext + 1);
+    CHECK(hid(4, 0, 0) && rpt[31] == PROF_OK && fk_external[ME_DOM_RGB] == ext + 2);
     fk_recovering = true;
     CHECK(hid(9, PSET_HUE, 1) && rpt[6] == PROF_BUSY && fk_rgb.h == 17);
     fk_recovering = false;
+    /* Busy while a flip of the Win/Mac switch settles: the side left's
+     * settings are still live (codex, the code's review, 1). */
+    prof_switch(false);
+    ticks(3);
+    CHECK(hid(9, PSET_HUE, 2) && rpt[6] == PROF_OK && fk_rgb.h == 2);
+    prof_switch(true);
+    CHECK(hid(9, PSET_HUE, 3) && rpt[6] == PROF_BUSY && fk_rgb.h == 2);
+    ticks(3);
+    CHECK(hid(9, PSET_HUE, 3) && rpt[6] == PROF_OK && fk_rgb.h == 3);
     prof_test_reset();
 }
 

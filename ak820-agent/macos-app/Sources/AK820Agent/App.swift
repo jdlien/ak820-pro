@@ -12,15 +12,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// app waits for the update to end, then quits. Another account's update
     /// holds the quit only when Sparkle would replace the shared bundle.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let hold: () -> Bool = {
+        let firmware: () -> Bool = {
             MainActor.assumeIsolated {
                 FirmwareUpdater.busy() || Model.restartsPending > 0 || (Updates.shared.pendingInstall && FirmwareUpdater.bundleBusy())
             }
         }
-        guard hold() else { return .terminateNow }
+        // The settings window's last change and its flush (12-10): moments,
+        // each bounded by the socket's 12 s.
+        let settings: () -> Bool = { MainActor.assumeIsolated { KeyboardSettings.shared.busy } }
+        guard firmware() || settings() else { return .terminateNow }
         Task { @MainActor in
-            while hold() {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            while true {
+                if firmware() {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                } else if settings() {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                } else {
+                    break
+                }
             }
             NSApp.reply(toApplicationShouldTerminate: true)
         }

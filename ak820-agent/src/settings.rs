@@ -326,11 +326,30 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
     out
 }
 
-/// The keyboard's settings now: sub 7, then the live record.
+/// The live record as sub 4's look takes it (`[4]` 1, 12-10): an edit open
+/// on the keyboard's knob is left alone, where a backup's read cancels it
+/// (codex, the code's review, 2). Only a firmware with sub 9 has the look; an
+/// older one ignores `[4]` and cancels, so the window doesn't poll it.
+fn read_look(wire: &impl Wire) -> Result<[u8; REC], ProfilesError> {
+    let r = profiles::xfer(wire, 4, &[1], &[])?;
+    if r[31] != profiles::ST_OK {
+        return Err(ProfilesError::Refused(format!("the live read was refused: {}", profiles::status_name(r[31]))));
+    }
+    let mut live = [0u8; REC];
+    live.copy_from_slice(&r[4..4 + REC]);
+    if !profiles::rec_ok(&live) {
+        return Err(ProfilesError::Refused("the board's live record failed its own crc".into()));
+    }
+    Ok(live)
+}
+
+/// The keyboard's settings now: sub 7, then the live record (a look where
+/// the firmware has one).
 fn describe_now(wire: &impl Wire) -> Value {
     let read = || -> Result<Value, ProfilesError> {
         let c = caps(wire)?;
-        Ok(describe(&profiles::read_live(wire)?, c))
+        let rec = if c.editable { read_look(wire)? } else { profiles::read_live(wire)? };
+        Ok(describe(&rec, c))
     };
     read().unwrap_or_else(|e| refusal(&format!("the keyboard's settings couldn't be read: {e}"), false))
 }
@@ -347,7 +366,15 @@ pub fn answer(wire: &impl Wire, req: &Request) -> Value {
                 Ok(_) => return refusal(NOT_EDITABLE, false),
                 Err(e) => return refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
             }
-            match profiles::xfer(wire, 9, &[field, value], &[4, 5]) {
+            // Busy while a flip of the Win/Mac switch settles (200-300 ms)
+            // or a wake's recovery runs: asked again for up to 600 ms.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+            let mut sent = profiles::xfer(wire, 9, &[field, value], &[4, 5]);
+            while matches!(&sent, Ok(r) if r[6] == profiles::ST_BUSY) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                sent = profiles::xfer(wire, 9, &[field, value], &[4, 5]);
+            }
+            match sent {
                 Ok(r) if r[6] == profiles::ST_OK => describe_now(wire),
                 Ok(r) => refusal(&format!("the keyboard refused it: {}", profiles::status_name(r[6])), r[6] == profiles::ST_BUSY),
                 Err(e) => refusal(&format!("the change may not have reached the keyboard: {e}"), false),
@@ -415,7 +442,16 @@ impl Pending {
 pub struct Server {
     queue: std::sync::mpsc::Receiver<Pending>,
     wake: std::sync::mpsc::Receiver<()>,
+    /// [`Server::none`]'s senders, kept so its channels never disconnect.
+    _keep: Option<(std::sync::mpsc::Sender<Pending>, std::sync::mpsc::Sender<()>)>,
+    /// A pass stopped at [`SERVE_MAX`] with requests left: the next wait
+    /// doesn't sleep.
+    backlog: std::cell::Cell<bool>,
 }
+
+/// Requests a pass answers at most, so a busy client can't hold the loop
+/// from its clock and its text (codex, the code's review, 4).
+const SERVE_MAX: usize = 4;
 
 /// How long the socket's thread waits for the loop's answer: the loop serves
 /// requests at its next pass, which a request wakes; a clock transaction in
@@ -427,9 +463,9 @@ impl Server {
     /// A server that never hears anything (no socket, or one that couldn't be
     /// made).
     pub fn none() -> Server {
-        let (_qt, queue) = std::sync::mpsc::channel();
-        let (_wt, wake) = std::sync::mpsc::channel();
-        Server { queue, wake }
+        let (qt, queue) = std::sync::mpsc::channel();
+        let (wt, wake) = std::sync::mpsc::channel();
+        Server { queue, wake, _keep: Some((qt, wt)), backlog: Default::default() }
     }
 
     /// The socket at `path` (per user, mode 0600), its listener on a thread
@@ -482,7 +518,7 @@ impl Server {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Server { queue, wake })
+        Ok(Server { queue, wake, _keep: None, backlog: Default::default() })
     }
 
     #[cfg(not(unix))]
@@ -490,20 +526,31 @@ impl Server {
         Ok(Server::none())
     }
 
-    /// The requests waiting, each answered by `answer` (the loop's own
-    /// pass: it opens the board as its clock and text do).
+    /// The requests waiting, up to [`SERVE_MAX`], each answered by `answer`
+    /// (the loop's own pass: it opens the board as its clock and text do).
     pub fn serve(&self, mut answer: impl FnMut(&Result<Request, String>) -> Value) {
-        while let Ok(p) = self.queue.try_recv() {
+        self.backlog.set(false);
+        for _ in 0..SERVE_MAX {
+            let Ok(p) = self.queue.try_recv() else { return };
             let v = answer(&p.request);
             p.answer(v);
         }
+        self.backlog.set(true);
     }
 
-    /// The loop's sleep, cut short by a request.
+    /// The loop's sleep, cut short by a request; none after a pass that left
+    /// some. A channel whose sender is gone (the listener's thread ended)
+    /// still sleeps: `recv_timeout` would return at once, and the loop spin
+    /// (codex, the code's review, 3).
     pub fn wait(&self, d: std::time::Duration) {
-        if self.wake.recv_timeout(d).is_ok() {
+        if self.backlog.get() {
+            return;
+        }
+        match self.wake.recv_timeout(d) {
             // Coalesced: one pass serves every request that woke it.
-            while self.wake.try_recv().is_ok() {}
+            Ok(()) => while self.wake.try_recv().is_ok() {},
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(d),
         }
     }
 }
@@ -620,6 +667,20 @@ mod tests {
     }
 
     #[test]
+    fn a_server_without_a_socket_still_sleeps() {
+        let s = Server::none();
+        let t = std::time::Instant::now();
+        s.wait(std::time::Duration::from_millis(60));
+        assert!(t.elapsed() >= std::time::Duration::from_millis(50), "{:?}", t.elapsed());
+        let mut n = 0;
+        s.serve(|_| {
+            n += 1;
+            refusal("", false)
+        });
+        assert_eq!(n, 0);
+    }
+
+    #[test]
     fn requests_parse_strictly() {
         assert_eq!(parse(r#"{"op":"describe"}"#), Ok(Request::Describe));
         assert_eq!(parse(r#"{"op":"flush"}"#), Ok(Request::Flush));
@@ -665,6 +726,7 @@ mod tests {
             describe(&white(), Caps::default())
         });
         assert_eq!(seen, 1);
+        assert!(!server.backlog.get());
         let line = client.join().unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["ok"], true);
@@ -688,6 +750,10 @@ mod tests {
         sub9: bool,
         sets: std::cell::Cell<u32>,
         flushes: std::cell::Cell<u32>,
+        /// Sub 9 answers busy this many times first (a flip settling).
+        busy_left: std::cell::Cell<u32>,
+        /// Sub 4's `[4]` as last asked: 1 a look.
+        look: std::cell::Cell<u8>,
         queue: std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>,
     }
 
@@ -699,6 +765,8 @@ mod tests {
                 sub9,
                 sets: Default::default(),
                 flushes: Default::default(),
+                busy_left: Default::default(),
+                look: Default::default(),
                 queue: Default::default(),
             }
         }
@@ -710,6 +778,7 @@ mod tests {
             let crc = |l: &mut [u8; REC]| l[26] = crate::firmware::profiles::crc8(&l[1..26]);
             match r[3] {
                 4 => {
+                    self.look.set(r[4]);
                     r[4..4 + REC].copy_from_slice(&*self.live.borrow());
                     r[31] = 0;
                 }
@@ -719,6 +788,10 @@ mod tests {
                 }
                 7 => {
                     r[4..12].copy_from_slice(&[8, 27, 9, 26, 0xA4, 2, 0x80 | if self.sub9 { 8 } else { 0 }, self.orient.get()]);
+                }
+                9 if self.sub9 && self.busy_left.get() > 0 => {
+                    self.busy_left.set(self.busy_left.get() - 1);
+                    r[6] = profiles::ST_BUSY;
                 }
                 9 if self.sub9 => {
                     self.sets.set(self.sets.get() + 1);
@@ -773,6 +846,47 @@ mod tests {
         assert_eq!(kb.live.borrow()[PR_LCD], 100);
         assert_eq!(answer(&kb, &Request::Flush)["ok"], true);
         assert_eq!(kb.flushes.get(), 1);
+        // The window's read is a look: an edit open on the knob is left alone.
+        answer(&kb, &Request::Describe);
+        assert_eq!(kb.look.get(), 1);
+        // A flip settling: asked again until it's done.
+        kb.busy_left.set(3);
+        let d = answer(&kb, &Request::Set { field: 3, value: 40 });
+        assert_eq!(d["ok"], true, "{d}");
+        assert_eq!(kb.live.borrow()[PR_HUE], 40);
+        // Still busy past 600 ms: refused as busy, nothing changed.
+        kb.busy_left.set(1000);
+        let d = answer(&kb, &Request::Set { field: 3, value: 41 });
+        assert_eq!((d["ok"].clone(), d["busy"].clone()), (json!(false), json!(true)));
+        assert_eq!(kb.live.borrow()[PR_HUE], 40);
+    }
+
+    #[test]
+    fn a_pass_answers_four_and_the_next_wait_doesnt_sleep() {
+        let (qt, queue) = std::sync::mpsc::channel();
+        let (wt, wake) = std::sync::mpsc::channel();
+        let s = Server { queue, wake, _keep: Some((qt.clone(), wt)), backlog: Default::default() };
+        let mut replies = Vec::new();
+        for _ in 0..6 {
+            let (rt, rr) = std::sync::mpsc::channel();
+            qt.send(Pending { request: Ok(Request::Flush), reply: rt }).unwrap();
+            replies.push(rr);
+        }
+        let mut n = 0;
+        s.serve(|_| {
+            n += 1;
+            json!({ "ok": true })
+        });
+        assert_eq!(n, SERVE_MAX);
+        let t = std::time::Instant::now();
+        s.wait(std::time::Duration::from_secs(2));
+        assert!(t.elapsed() < std::time::Duration::from_millis(100), "a backlog doesn't sleep");
+        s.serve(|_| {
+            n += 1;
+            json!({ "ok": true })
+        });
+        assert_eq!(n, 6);
+        assert!(replies.iter().all(|r| r.try_recv().is_ok()), "every request answered");
     }
 
     #[test]

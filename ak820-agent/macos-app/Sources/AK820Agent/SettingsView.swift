@@ -28,6 +28,9 @@ struct SettingsWindow: View {
         .frame(minWidth: 460, idealWidth: 480, minHeight: 420, idealHeight: 640)
         .onAppear { settings.start() }
         .onDisappear { settings.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !settings.busy && settings.dragging == 0 { settings.refresh() }
+        }
     }
 
     private func form(_ d: SettingsDescription) -> some View {

@@ -122,31 +122,41 @@ final class KeyboardSettings: ObservableObject {
     /// it's at when the keyboard is ready for more.
     private var pending: [String: Int] = [:]
     private var inFlight = false
+    /// The window closed with changes made: the keyboard's deferred saves
+    /// now, once every change has gone (codex, the code's review, 5).
+    private var flushOwed = false
     /// A slider held: the periodic read waits, so it can't move it.
     var dragging = 0
-    var busy: Bool { inFlight || !pending.isEmpty }
+    /// Changes or the closing flush still to go: the app's quit waits for
+    /// them (AppDelegate).
+    var busy: Bool { inFlight || !pending.isEmpty || flushOwed }
     private var timer: Timer?
 
-    /// Read now, then every few seconds while the window shows: a change made
-    /// on the keyboard itself shows up here too.
+    /// Read now, then every few seconds while the window shows, so a change
+    /// made on the keyboard shows up here too: only from a firmware that takes
+    /// changes, whose read leaves an edit open on the knob alone (an older
+    /// one's cancels it; codex, the code's review, 2). The window reads again
+    /// whenever the app comes to the front.
     func start() {
         refresh()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.busy, self.dragging == 0 else { return }
+                guard case .loaded(let d) = self.state, d.editable == true else { return }
                 self.refresh()
             }
         }
     }
 
     /// The window closed: the keyboard's deferred saves now, not in a second
-    /// or five.
+    /// or five, after the last change has gone.
     func stop() {
         timer?.invalidate()
         timer = nil
         if case .loaded(let d) = state, d.editable == true {
-            Task { _ = try? await AgentSocket.ask(#"{"op":"flush"}"#) }
+            flushOwed = true
+            pump()
         }
     }
 
@@ -157,7 +167,19 @@ final class KeyboardSettings: ObservableObject {
     }
 
     private func pump() {
-        guard !inFlight, let (key, value) = pending.first else { return }
+        guard !inFlight else { return }
+        guard let (key, value) = pending.first else {
+            if flushOwed {
+                inFlight = true
+                Task {
+                    _ = try? await AgentSocket.ask(#"{"op":"flush"}"#)
+                    flushOwed = false
+                    inFlight = false
+                    pump()
+                }
+            }
+            return
+        }
         pending[key] = nil
         inFlight = true
         Task {
