@@ -1,0 +1,32 @@
+08:18:46.712 before: health_build_token=0xd9f6c353; J is app-1796879505-3798120714 at its port
+08:18:46.734 Stop-ScheduledTask AK820Agent-app-S-1-5-21-2704070109-798789957-3530068021-1001
+08:18:50.446 PRESS Fn+Esc NOW (1 of 2)
+08:20:14.288 update mode at the keyboard's location, arrival 134413860140997362
+Returning the device 0x0c45/0x7140 at PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to user mode; nothing is erased.
+
+
+Opening device...
+
+Device opened successfully...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0x0000 Received: 0xFFFF.
+Updating Code Option Table from 0x0000 to 0xFFFF
+Device failed to init, re-trying in 3 seconds. Attempt 1 of 5...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0xFFFF Received: 0xFFFF.
+
+Flashing done. Rebooting.
+Device returned to user mode.
+08:20:19.929 the keyboard is back on its firmware, at its location
+08:20:24.290 STEP 1 PASSED: keymap, lighting and profiles after a cold start identical to J's own backup (app-1796879505-3798120714)
+08:20:24.348 Start-ScheduledTask AK820Agent-app-S-1-5-21-2704070109-798789957-3530068021-1001

@@ -1,0 +1,34 @@
+08:20:35.825 Stop-ScheduledTask AK820Agent-app-S-1-5-21-2704070109-798789957-3530068021-1001
+08:20:40.414 the update asks: Put the keyboard in update mode: press Fn+Esc, or press Fn and click the knob, then choose Diagnostics > Bootloader. The keyboard will look off until the update finishes.
+08:20:40.443 PRESS Fn+Esc NOW (2 of 2)
+08:21:38.904 the update (cli-1796912439-268487000): EXIT 0
+jump sent: no reply, so the board is resetting into its bootloader
+08:21:42.485 bootloader at PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4), arrival 134413861018741542
+Returning the device 0x0c45/0x7140 at PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4) to user mode; nothing is erased.
+
+
+Opening device...
+
+Device opened successfully...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0x0000 Received: 0xFFFF.
+Updating Code Option Table from 0x0000 to 0xFFFF
+Device failed to init, re-trying in 3 seconds. Attempt 1 of 5...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0xFFFF Received: 0xFFFF.
+
+Flashing done. Rebooting.
+Device returned to user mode.
+08:21:47.590 QMK back
+08:21:51.829 STEP 2 PASSED: updated through Fn+Esc to 0x265f9aef (cli-1796912439-268487000); after a cold start identical to its own backup
+08:21:51.849 Start-ScheduledTask AK820Agent-app-S-1-5-21-2704070109-798789957-3530068021-1001

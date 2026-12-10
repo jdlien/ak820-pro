@@ -47,25 +47,29 @@ Hutch's decisions (below).
     - Repair never starts a stale agent copy.
 
     The morning's scripts now pass only on their own evidence.
-  - **That was the fourth round, Hutch's limit. A fifth, narrow check of
-    `260fe30` is JD's call.** Each round has found less: round four's
-    findings were a race between two reads, a relative path, and two
-    recovery edge cases.
-- **Black now runs v0.6.0's daily release build** (`0xd9f6c353`), with its
-  settings.
-- **The morning's two `Fn`+`Esc` presses**, one at a time
-  (`history/firmware-f4-fnesc-20261210/run.sh 1`, then `run.sh 2`):
-  1. J's cold read-back: black sent back from update mode with nothing
-     erased, then its settings compared with the window's run's backup.
-  2. A release build through `Fn`+`Esc` on Windows, back to dev through the
-     debug CLI, then a hands-free cold restart and read-back.
+  - **That was the fourth round, Hutch's limit.** Each round has found
+    less: round four's findings were a race between two reads, a relative
+    path, and two recovery edge cases. **JD (12-10 08:20): more rounds only
+    while they find serious issues.** A fifth, narrow round on `260fe30`
+    reports only a realistic path to wrong bytes, a wrong device or a lost
+    backup; obscure edge cases go to the deferred list.
+- **The morning's two `Fn`+`Esc` presses passed** (12-10 08:20-08:22,
+  `history/firmware-f4-fnesc-20261210/`):
+  1. J's cold read-back: black, on v0.6.0's daily build, sent back from
+     update mode with nothing erased; its settings after the cold start
+     identical to the window's run's backup.
+  2. A release build through `Fn`+`Esc` on Windows: the debug CLI updated
+     black back to its dev build (exit 0, restored and read back), then a
+     hands-free cold restart; its settings identical to that update's backup.
+- **Black runs its dev build again** (`0x265f9aef`), with its settings and
+  the clock synced.
 
 ## Decisions for JD and Hutch
 
 1. **The version.** v0.6.1 is tagged (`976ce5e`, the Mac's release). Its
    GitHub release so far has only CI's zip: no firmware feed and no DMG.
    - Windows can't release from that tag: F4 came after it.
-   - Proposed: **v0.6.2 for both apps**, from main. The Mac app's code
+   - **JD (12-10 08:19): v0.6.2.** Proposed for both apps, from main. The Mac app's code
      changed only by the shared move (Hutch verified it, 768 tests) and
      `737f377` (Windows-only behaviour).
    - Or: Windows only at v0.6.2. The Mac stays 0.6.1, and its appcast item
@@ -90,7 +94,7 @@ Hutch's decisions (below).
      it, the Mac's requests are checked by build and port, as before.
 5. **The clean standard-user install** (F4's gate) needs Windows Sandbox,
    which is off on gremlin. It has been owed for every release since v0.3.0.
-   JD decides whether it gates this one.
+   **JD (12-10 08:19): it doesn't gate this one.** Still owed.
 
 ## The day (if v0.6.2 for both)
 
