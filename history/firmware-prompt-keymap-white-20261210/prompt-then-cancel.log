@@ -1,0 +1,6 @@
+09:19:24   (a debug build's test key: not the release's)
+09:19:25 updating build 0xd9f6c353 at USB location 51589632 to v0.6.99 (cli-1796915965-021771000)
+09:19:25   Press Fn+Esc on the keyboard to continue. (Or press Fn and click the knob, then choose Diagnostics > Bootloader.)
+09:19:42   note: cancelled; the update would have stopped anyway: cancelled
+09:19:42 error: not flashed: Stopped(Cancelled)
+EXIT  09:19:42

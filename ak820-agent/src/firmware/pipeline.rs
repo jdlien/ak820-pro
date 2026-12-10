@@ -98,6 +98,9 @@ pub trait Hardware {
     /// side makes itself (a dev build's): `power_age` is the age of the last
     /// reading taken in QMK when the bootloader appeared.
     fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String>;
+    /// The update's own backup of the keymap, before the wait for update
+    /// mode: the prompt for update mode is worded by its Fn+Esc.
+    fn keymap_backed_up(&self, _keymap: &keymap::Keymap) {}
     /// The registry's entry for update mode at `location` now, when it is
     /// alone: exactly one update mode on USB, there, and no keyboard.
     fn bootloader_id_at(&self, location: &str) -> Result<Option<u64>, String>;
@@ -482,6 +485,7 @@ fn run_locked_keyed(board: &impl Board, hw: &impl Hardware, req: Request, inp: &
         return stop(&mut t, "backed-up", e);
     }
     t.journal.backup = Some(dir);
+    hw.keymap_backed_up(&set.keymap);
     t.set(Phase::BackedUp)?;
     if let Some(run) = cancelled(&mut t)? {
         return Ok(run);
@@ -737,6 +741,10 @@ mod tests {
         start_fails: Cell<bool>,
         /// Each started flasher's deadline.
         not_after: RefCell<Vec<Duration>>,
+        /// The keymap handed over for the prompt, and whether it came before
+        /// the wait for update mode.
+        keymap_seen: RefCell<Option<Vec<u8>>>,
+        keymap_before_wait: Cell<bool>,
     }
 
     impl Hw {
@@ -767,6 +775,8 @@ mod tests {
                 now: Cell::new(Duration::from_secs(1000)),
                 start_fails: Cell::new(false),
                 not_after: RefCell::new(Vec::new()),
+                keymap_seen: RefCell::new(None),
+                keymap_before_wait: Cell::new(false),
             }
         }
         fn seeing(f: impl FnOnce(&mut BootloaderSeen)) -> Hw {
@@ -783,7 +793,11 @@ mod tests {
         fn power(&self) -> Power {
             self.power
         }
+        fn keymap_backed_up(&self, keymap: &keymap::Keymap) {
+            *self.keymap_seen.borrow_mut() = Some(keymap.keymap.clone());
+        }
         fn await_bootloader(&self, location: &str, deadline: Instant) -> Result<BootloaderSeen, String> {
+            self.keymap_before_wait.set(self.keymap_seen.borrow().is_some());
             assert_eq!(location, HERE, "waits at the keyboard's location");
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(left > Duration::from_secs(590) && left <= Duration::from_secs(600), "a ten-minute wait: {left:?}");
@@ -973,6 +987,10 @@ mod tests {
         let set = backup::read(&rig.txn("u1").join("backup")).unwrap();
         assert_eq!(set.keymap.keymap, *kb.km.keymap.borrow());
         assert_eq!(set.set.source_token, "0xd9f6c353", "the token read over the board's own handle");
+        // The prompt for update mode is worded by the update's own backup,
+        // handed over before the wait.
+        assert_eq!(hw.keymap_seen.borrow().as_deref(), Some(&set.keymap.keymap[..]));
+        assert!(hw.keymap_before_wait.get());
 
         // While the caller holds the lock: the same ID gets its record,
         // another ID is busy.

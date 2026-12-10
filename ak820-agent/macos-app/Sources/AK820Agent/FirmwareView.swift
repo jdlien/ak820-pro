@@ -169,10 +169,11 @@ struct FirmwareSheet: View {
         case "", "claimed", "verified": return "Checking the firmware…"
         case "backed-up": return "Backing up your settings…"
         case "awaiting-bootloader":
-            // A build without the jump: the agent asks for the keys.
-            if fw.progress.contains("Fn+Esc") {
-                return "Press Fn+Esc on the keyboard to continue. (Or press Fn and click the knob, then choose Diagnostics > Bootloader.)"
-            }
+            // A build without the jump: the agent's own words, worded for the
+            // firmware the keyboard runs (where its menu keeps Bootloader)
+            // and for its keymap (Fn+Esc may be remapped). Every one names
+            // Fn+Esc.
+            if fw.progress.contains("Fn+Esc") { return fw.progress }
             return "Putting the keyboard in update mode…"
         case "authorized", "flashing": return "Installing \(tag). Don't unplug the keyboard."
         case "flashed": return "Waiting for the keyboard to restart…"

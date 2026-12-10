@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::firmware::finish::{Finish, Liveness};
+use crate::firmware::keymap::FnEsc;
 use crate::firmware::pipeline::{self, BootloaderSeen, Hardware, Jump, Power, POWER_FRESH};
 use crate::firmware::txn::{self, Decision};
 use crate::platform::fw as plat;
@@ -58,24 +59,36 @@ pub fn bootloader_alone_at(location: &str) -> Result<Option<u64>, String> {
     Ok(UsbSnapshot::now()?.alone_at(location))
 }
 
-/// The owner's words for update mode, for the firmware the keyboard runs:
-/// v0.6.0 and later have Bootloader under Diagnostics, v0.2.0 to v0.5.0 at
-/// the top of the menu's second page, anything else Fn+Esc alone.
-pub fn update_mode_prompt(source_tag: Option<&str>) -> String {
+/// The owner's words for update mode, for the firmware the keyboard runs
+/// and its keymap: v0.6.0 and later have Bootloader under Diagnostics, v0.2.0
+/// to v0.5.0 at the top of the menu's second page, anything else Fn+Esc
+/// alone. A keymap whose Fn+Esc no longer enters update mode leads with the
+/// menu (or the side of the Win/Mac switch that still has it). Every variant
+/// names Fn+Esc: the windows show this text as it is.
+pub fn update_mode_prompt(source_tag: Option<&str>, fn_esc: Option<FnEsc>) -> String {
     let v = source_tag.and_then(|t| {
         let mut p = t.trim_start_matches('v').split('.').map(|x| x.parse::<u32>().ok());
         Some((p.next()??, p.next()??, p.next()??))
     });
     let menu = match v {
-        Some(v) if v >= (0, 6, 0) => Some("or press Fn and click the knob, then choose Diagnostics > Bootloader"),
-        Some(v) if v >= (0, 2, 0) => Some("or press Fn and click the knob, then choose Bootloader at the top of the menu's second page"),
+        Some(v) if v >= (0, 6, 0) => Some("press Fn and click the knob, then choose Diagnostics > Bootloader"),
+        Some(v) if v >= (0, 2, 0) => Some("press Fn and click the knob, then choose Bootloader at the top of the menu's second page"),
         _ => None,
     };
-    let how = match menu {
-        Some(m) => format!("press Fn+Esc, {m}"),
-        None => "press Fn+Esc".into(),
-    };
-    format!("Put the keyboard in update mode: {how}. The keyboard will look off until the update finishes.")
+    let or_menu = menu.map(|m| format!(" (Or {m}.)")).unwrap_or_default();
+    match fn_esc {
+        Some(FnEsc { win: false, mac: false }) => match menu {
+            Some(m) => format!("Your keymap uses Fn+Esc for something else. To continue, {m}."),
+            None => "Your keymap uses Fn+Esc for something else. To continue, put the keyboard in update mode with the key your keymap gives it.".into(),
+        },
+        Some(FnEsc { win: true, mac: false }) => {
+            format!("Press Fn+Esc on the keyboard to continue, with the Win/Mac switch on Win (the Mac side's Fn+Esc is remapped).{or_menu}")
+        }
+        Some(FnEsc { win: false, mac: true }) => {
+            format!("Press Fn+Esc on the keyboard to continue, with the Win/Mac switch on Mac (the Win side's Fn+Esc is remapped).{or_menu}")
+        }
+        _ => format!("Press Fn+Esc on the keyboard to continue.{or_menu}"),
+    }
 }
 
 pub struct Hw<'a> {
@@ -88,8 +101,10 @@ pub struct Hw<'a> {
     pub txn_dir: Option<PathBuf>,
     /// Progress for the window or the terminal.
     pub say: &'a dyn Fn(&str),
-    /// The words for update mode, for the firmware the keyboard runs.
-    pub prompt: String,
+    /// The release the keyboard runs, for the words for update mode.
+    pub source_tag: Option<String>,
+    /// Fn+Esc in the update's own backup of the keymap, once it is taken.
+    pub fn_esc: Cell<Option<FnEsc>>,
     /// The board's handle is gone (it left for update mode).
     pub left: Cell<bool>,
     /// The F2 gate's forced checksum failure on this update's first attempt
@@ -107,11 +122,15 @@ impl Hw<'_> {
     }
 
     fn manual_prompt(&self) {
-        (self.say)(&self.prompt);
+        (self.say)(&update_mode_prompt(self.source_tag.as_deref(), self.fn_esc.get()));
     }
 }
 
 impl Hardware for Hw<'_> {
+    fn keymap_backed_up(&self, keymap: &crate::firmware::keymap::Keymap) {
+        self.fn_esc.set(crate::firmware::keymap::fn_esc(keymap));
+    }
+
     fn devices(&self) -> Result<(usize, usize), String> {
         let (k, b) = usb_now()?;
         Ok((k.len(), b.len()))
@@ -523,9 +542,37 @@ mod tests {
 
     #[test]
     fn the_update_mode_prompt_is_worded_for_the_running_firmware() {
-        assert!(update_mode_prompt(Some("v0.6.0")).contains("Diagnostics > Bootloader"));
-        assert!(update_mode_prompt(Some("v0.3.1")).contains("top of the menu's second page"));
-        let plain = update_mode_prompt(None);
+        let both = Some(FnEsc { win: true, mac: true });
+        assert_eq!(
+            update_mode_prompt(Some("v0.6.0"), both),
+            "Press Fn+Esc on the keyboard to continue. (Or press Fn and click the knob, then choose Diagnostics > Bootloader.)"
+        );
+        assert!(update_mode_prompt(Some("v0.3.1"), both).contains("top of the menu's second page"));
+        let plain = update_mode_prompt(None, None);
         assert!(plain.contains("Fn+Esc") && !plain.contains("knob"));
+        // An unknown keymap reads as the default one.
+        assert_eq!(update_mode_prompt(Some("v0.6.0"), None), update_mode_prompt(Some("v0.6.0"), both));
+    }
+
+    #[test]
+    fn a_remapped_fn_esc_leads_with_the_menu_or_the_side_that_keeps_it() {
+        let neither = Some(FnEsc { win: false, mac: false });
+        assert_eq!(
+            update_mode_prompt(Some("v0.6.0"), neither),
+            "Your keymap uses Fn+Esc for something else. To continue, press Fn and click the knob, then choose Diagnostics > Bootloader."
+        );
+        assert!(update_mode_prompt(Some("v0.5.0"), neither).ends_with("Bootloader at the top of the menu's second page."));
+        assert!(!update_mode_prompt(None, neither).contains("knob"));
+        let mac_only = update_mode_prompt(Some("v0.6.0"), Some(FnEsc { win: false, mac: true }));
+        assert!(mac_only.starts_with("Press Fn+Esc on the keyboard to continue, with the Win/Mac switch on Mac"));
+        assert!(mac_only.ends_with("(Or press Fn and click the knob, then choose Diagnostics > Bootloader.)"));
+        let win_only = update_mode_prompt(Some("v0.6.0"), Some(FnEsc { win: true, mac: false }));
+        assert!(win_only.contains("switch on Win"));
+        // Every variant names Fn+Esc: the windows key on it.
+        for f in [None, neither, Some(FnEsc { win: true, mac: false }), Some(FnEsc { win: false, mac: true })] {
+            for tag in [None, Some("v0.3.1"), Some("v0.6.0")] {
+                assert!(update_mode_prompt(tag, f).contains("Fn+Esc"), "{tag:?} {f:?}");
+            }
+        }
     }
 }

@@ -810,7 +810,7 @@ fn run(
             note(format!("{tid}: {m}"));
             set_status(&tid, "resuming", m);
         };
-        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false, source_id: None };
+        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, source_tag: None, fn_esc: Default::default(), left: std::cell::Cell::new(true), test_flip: false, source_id: None };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m))?;
         settle(&t.dir, &flasher, &say);
         note(format!("{tid}: {}", txn::phase_name(&p)));
@@ -851,7 +851,7 @@ fn run(
             note(format!("{rid}: {m}"));
             set_status(rid, "retrying", m);
         };
-        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false, source_id: None };
+        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, source_tag: None, fn_esc: Default::default(), left: std::cell::Cell::new(true), test_flip: false, source_id: None };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m));
         settle(&t.dir, &flasher, &say);
         return p.map(|p| format!("{rid}: {}", txn::phase_name(&p)));
@@ -951,9 +951,8 @@ fn run_request(
         flasher: flasher.clone(),
         txn_dir: Some(root.join(id)),
         say: &say,
-        prompt: hw::update_mode_prompt(
-            source.and_then(|tok| feed::tag_of(tok, app.feed.as_bytes(), app.feed_sig.trim(), &feed::UPDATE_KEY)).as_deref(),
-        ),
+        source_tag: source.and_then(|tok| feed::tag_of(tok, app.feed.as_bytes(), app.feed_sig.trim(), &feed::UPDATE_KEY)),
+        fn_esc: Default::default(),
         left: std::cell::Cell::new(false),
         test_flip: false,
         source_id: app.request.source_id,

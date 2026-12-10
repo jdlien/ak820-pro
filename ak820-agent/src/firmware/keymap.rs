@@ -60,6 +60,33 @@ pub struct Keymap {
     pub macros: Option<Vec<u8>>,
 }
 
+/// QMK's bootloader keycode (`QK_BOOT`, `quantum/keycodes.h`).
+pub const QK_BOOT: u16 = 0x7C00;
+
+/// Whether `Fn`+`Esc` still enters update mode, on each side of the Win/Mac
+/// switch: `QK_BOOT` at row 0, column 0 (Esc) of the Fn layers, 1 (Windows)
+/// and 3 (Mac), where the board's default keymap puts it. A remapped one
+/// sends the owner to the menu instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FnEsc {
+    pub win: bool,
+    pub mac: bool,
+}
+
+/// `None` where the keymap isn't this board's shape (fewer than four layers,
+/// or a buffer too short to hold them): the prompt then says Fn+Esc, as
+/// before.
+pub fn fn_esc(k: &Keymap) -> Option<FnEsc> {
+    if k.layers < 4 || k.rows == 0 || k.cols == 0 {
+        return None;
+    }
+    let at = |layer: usize| {
+        let i = layer * usize::from(k.rows) * usize::from(k.cols) * 2;
+        k.keymap.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) == QK_BOOT)
+    };
+    Some(FnEsc { win: at(1)?, mac: at(3)? })
+}
+
 /// How a restore ended, short of an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Restored {
@@ -634,5 +661,34 @@ mod tests {
         let dst = fake::Board::new(4, 18);
         restore(&dst, &km).unwrap();
         assert_eq!(dst.macros.borrow()[17], 0xFF);
+    }
+
+    #[test]
+    fn fn_esc_reads_qk_boot_on_both_fn_layers() {
+        // 4 layers of 2 x 2; Esc (0x29) at (0,0) of the base layers.
+        let km = |win: u16, mac: u16| {
+            // Layer by layer, row 0 column 0 first, the other three keys 0.
+            let keys: Vec<u16> = [0x29, win, 0x29, mac].iter().flat_map(|&k| [k, 0, 0, 0]).collect();
+            Keymap {
+                protocol: 12,
+                layers: 4,
+                rows: 2,
+                cols: 2,
+                keymap: keys.iter().flat_map(|k| k.to_be_bytes()).collect(),
+                encoders: vec![],
+                macros: None,
+            }
+        };
+        assert_eq!(fn_esc(&km(QK_BOOT, QK_BOOT)), Some(FnEsc { win: true, mac: true }));
+        assert_eq!(fn_esc(&km(0x29, QK_BOOT)), Some(FnEsc { win: false, mac: true }));
+        assert_eq!(fn_esc(&km(QK_BOOT, 0x3a)), Some(FnEsc { win: true, mac: false }));
+        assert_eq!(fn_esc(&km(0x29, 0x29)), Some(FnEsc { win: false, mac: false }));
+        // Not this board's shape, or cut short: unknown.
+        let mut short = km(QK_BOOT, QK_BOOT);
+        short.layers = 3;
+        assert_eq!(fn_esc(&short), None);
+        let mut cut = km(QK_BOOT, QK_BOOT);
+        cut.keymap.truncate(3 * 4 * 2);
+        assert_eq!(fn_esc(&cut), None);
     }
 }
