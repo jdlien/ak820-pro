@@ -4,6 +4,37 @@
     <title>AK820 Agent</title>
     <link>https://github.com/jdlien/ak820-pro</link>
     <item>
+      <title>AK820 Agent 0.6.2</title>
+      <pubDate>Thu, 10 Dec 2026 14:49:10 GMT</pubDate>
+      <sparkle:version>602</sparkle:version>
+      <sparkle:shortVersionString>0.6.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px -apple-system, BlinkMacSystemFont, sans-serif; line-height: 1.45; margin: 12px 16px; }
+  h3 { font-size: 13px; margin: 14px 0 4px; }
+  ul { margin: 4px 0; padding-left: 18px; }
+  li { margin: 3px 0; }
+  .note { opacity: 0.75; font-size: 12px; margin-top: 12px; }
+</style>
+<h3>Update your keyboard's firmware from the app</h3>
+<ul>
+  <li>When your keyboard's firmware is older than the latest release, the Firmware row offers the update. Your settings and keymap are backed up and restored after it.</li>
+  <li>Every download is checked against a signed list of releases before anything is written to the keyboard.</li>
+</ul>
+<h3>Also</h3>
+<ul>
+  <li>The window shows the app's version beside its name.</li>
+  <li>After an update, the app restarts its background agent, so the new one runs straight away.</li>
+</ul>
+<p class="note">Keep the keyboard plugged in by USB until a firmware update finishes.</p>
+      ]]></description>
+      <sparkle:fullReleaseNotesLink>https://github.com/jdlien/ak820-pro/releases/tag/v0.6.2</sparkle:fullReleaseNotesLink>
+      <ak820:minimumFirmware>v0.6.0</ak820:minimumFirmware>
+      <enclosure url="https://github.com/jdlien/ak820-pro/releases/download/v0.6.2/AK820Agent-0.6.2.dmg" type="application/octet-stream" sparkle:edSignature="gQCrgSKCF75X0R4oWlgPh+R0wNJpKeF1pXDKgWXEDZJXkQhaBnKcx1Myno5xy3VgG2gZD//PEaWa5+N4l3pyCA==" length="6269082"/>
+    </item>
+    <item>
       <title>AK820 Agent 0.6.0</title>
       <pubDate>Tue, 08 Dec 2026 20:39:35 GMT</pubDate>
       <sparkle:version>600</sparkle:version>
