@@ -113,13 +113,25 @@ const FIELDS: [(&str, u8); 15] = [
 pub struct Caps {
     pub editable: bool,
     pub orient: u8,
+    /// Sub 10, a profile's load (`[10]` bit 4), with the block's generation
+    /// (`[12]`) and the side the profiles go by (`[9]`: 1 Windows, 2 the Mac).
+    pub load: bool,
+    pub gen: u8,
+    pub side: u8,
 }
 
 pub fn caps(wire: &impl Wire) -> Result<Caps, ProfilesError> {
     match profiles::xfer(wire, 7, &[], &[]) {
         Ok(r) => {
             let editable = r[10] & 0x80 != 0 && r[10] & 0x08 != 0;
-            Ok(Caps { editable, orient: if editable { r[11] } else { 0 } })
+            let load = editable && r[10] & 0x10 != 0;
+            Ok(Caps {
+                editable,
+                orient: if editable { r[11] } else { 0 },
+                load,
+                gen: if load { r[12] } else { 0 },
+                side: r[9],
+            })
         }
         Err(ProfilesError::Unhandled) => Ok(Caps::default()),
         Err(e) => Err(e),
@@ -166,10 +178,99 @@ fn section(title: &str, fields: Vec<Value>) -> Option<Value> {
     (!fields.is_empty()).then(|| json!({ "title": title, "fields": fields }))
 }
 
+/// The profiles' block as last read, by its generation (sub 7's `[12]`): read
+/// again when that moves, or after 30 s (another keyboard plugged in with the
+/// same generation), not at every one of the window's reads (nine pages).
+#[derive(Default)]
+pub struct ProfileCache {
+    read: Option<(u8, std::time::Instant, Vec<u8>)>,
+}
+
+impl ProfileCache {
+    fn block(&mut self, wire: &impl Wire, c: Caps) -> Result<&[u8], ProfilesError> {
+        let fresh = matches!(&self.read, Some((g, t, _)) if *g == c.gen && t.elapsed() < std::time::Duration::from_secs(30));
+        if !fresh {
+            let g = profiles::geometry(wire)?;
+            self.read = Some((c.gen, std::time::Instant::now(), profiles::read_block(wire, &g)?));
+        }
+        Ok(&self.read.as_ref().expect("just read").2)
+    }
+}
+
+/// The profiles a keyboard keeps (the menu's seven), the one each side of the
+/// Win/Mac switch uses, and the menu's `*`: the live settings differ from it
+/// in a field it holds (`profiles.c`'s `prof_differs()`, the orientation never
+/// compared).
+fn differs(live: &[u8; REC], p: &[u8]) -> bool {
+    let f = p[PR_FIELDS] & 0x7F;
+    if f & PF_LIGHTING != 0 && live[PR_RGB_ON..=PR_SPEED] != p[PR_RGB_ON..=PR_SPEED] {
+        return true;
+    }
+    for (bit, at) in [(PF_LCD, PR_LCD), (PF_LOCKS, PR_LOCKS), (PF_CHARGING, PR_CHARGING), (PF_CLOCK, PR_CLOCK)] {
+        if f & bit != 0 && live[at] != p[at] {
+            return true;
+        }
+    }
+    f & PF_BVIEW != 0 && (live[PR_BVIEW] ^ p[PR_BVIEW]) & !0x60 != 0
+}
+
+fn profiles_section(block: &[u8], live: &[u8; REC], c: Caps) -> Value {
+    const USER: usize = 7;
+    let paired = matches!(block.first(), Some(0xA3) | Some(0xA4));
+    let active = match (block.get(1), c.side) {
+        (Some(&a), 1) if paired => a & 0x0F,
+        (Some(&a), 2) if paired => a >> 4,
+        (Some(&a), _) if !paired => a,
+        _ => 0xFF,
+    };
+    let mut fields = Vec::new();
+    for slot in 0..USER {
+        let Some(r) = block.get(2 + slot * REC..2 + (slot + 1) * REC) else { break };
+        if r[PR_STATE] != PS_SAVED_V1 || !profiles::rec_ok(r) {
+            continue;
+        }
+        let name = if r[PR_FIELDS] & 0x40 != 0 && r[14] != 0 {
+            String::from_utf8_lossy(r[14..26].split(|&b| b == 0).next().unwrap_or_default()).into_owned()
+        } else {
+            format!("Profile {}", slot + 1)
+        };
+        let summary = if r[PR_FIELDS] & PF_LIGHTING == 0 {
+            String::new()
+        } else if r[PR_RGB_ON] == 0 {
+            "Lights off".into()
+        } else {
+            let effect = EFFECTS.iter().find(|&&(id, _)| id == r[PR_EFFECT]).map_or(format!("Effect {}", r[PR_EFFECT]), |&(_, n)| n.into());
+            format!("{effect}, {}%", pct(r[PR_VAL]))
+        };
+        let is_active = usize::from(active) == slot;
+        let mut f = field(&format!("profile-{slot}"), &name, "profile", slot as u8, String::new(), &summary);
+        f["active"] = json!(is_active);
+        f["modified"] = json!(is_active && differs(live, r));
+        fields.push(f);
+    }
+    let side = match c.side {
+        1 => "Windows",
+        2 => "Mac",
+        _ => "this",
+    };
+    let note = if fields.is_empty() {
+        "No profiles saved yet: save them in the keyboard's menu (Fn and a knob click, then Profiles).".to_string()
+    } else {
+        format!("The checked one is the {side} side's. A * means its settings have changed since; Load puts them back. Save, rename and delete in the keyboard's menu.")
+    };
+    json!({ "title": "Profiles", "fields": fields, "note": note })
+}
+
 /// The live record, described: sections of fields, each with its raw byte,
 /// the menu's display of it, its choices or range, and a sentence or two of
 /// explanation; and whether the keyboard takes changes (sub 9).
 pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
+    describe_with(rec, caps, None)
+}
+
+/// The same with the profiles' block, where the firmware loads (sub 10): a
+/// Profiles section first.
+pub fn describe_with(rec: &[u8; REC], caps: Caps, block: Option<&[u8]>) -> Value {
     let f = rec[PR_FIELDS];
     let has = |bit: u8| rec[PR_STATE] == PS_SAVED_V1 && f & bit != 0;
     let mut lighting = Vec::new();
@@ -318,7 +419,9 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
         ));
     }
 
+    let profiles = block.filter(|_| caps.load).map(|b| profiles_section(b, rec, caps));
     let sections: Vec<Value> = [
+        profiles,
         section("Lighting", lighting),
         section("Screen", screen),
         section("Indicators", indicators),
@@ -353,12 +456,13 @@ fn read_look(wire: &impl Wire) -> Result<[u8; REC], ProfilesError> {
 }
 
 /// The keyboard's settings now: sub 7, then the live record (a look where
-/// the firmware has one).
-fn describe_now(wire: &impl Wire) -> Value {
-    let read = || -> Result<Value, ProfilesError> {
+/// the firmware has one), and the profiles where it loads them.
+fn describe_now(wire: &impl Wire, cache: &mut ProfileCache) -> Value {
+    let mut read = || -> Result<Value, ProfilesError> {
         let c = caps(wire)?;
         let rec = if c.editable { read_look(wire)? } else { profiles::read_live(wire)? };
-        Ok(describe(&rec, c))
+        let block = if c.load { Some(cache.block(wire, c)?.to_vec()) } else { None };
+        Ok(describe_with(&rec, c, block.as_deref()))
     };
     read().unwrap_or_else(|e| refusal(&format!("the keyboard's settings couldn't be read: {e}"), false))
 }
@@ -381,7 +485,7 @@ fn has_look(wire: &impl Wire) -> Result<bool, Value> {
 /// A request answered on the board's handle: the loop's, between its own
 /// transactions. A change is one field, merged by the firmware into what it
 /// has now (sub 9), and its answer is the settings read back after it.
-pub fn answer(wire: &impl Wire, req: &Request) -> Value {
+pub fn answer(wire: &impl Wire, req: &Request, cache: &mut ProfileCache) -> Value {
     match *req {
         Request::Describe { look } => {
             if look {
@@ -391,7 +495,7 @@ pub fn answer(wire: &impl Wire, req: &Request) -> Value {
                     Err(v) => return v,
                 }
             }
-            describe_now(wire)
+            describe_now(wire, cache)
         }
         Request::Set { field, value, at } => {
             if !fresh(at) {
@@ -415,9 +519,33 @@ pub fn answer(wire: &impl Wire, req: &Request) -> Value {
                 sent = profiles::xfer(wire, 9, &[field, value], &[4, 5]);
             }
             match sent {
-                Ok(r) if r[6] == profiles::ST_OK => describe_now(wire),
+                Ok(r) if r[6] == profiles::ST_OK => describe_now(wire, cache),
                 Ok(r) => refusal(&format!("the keyboard refused it: {}", profiles::status_name(r[6])), r[6] == profiles::ST_BUSY),
                 Err(e) => refusal(&format!("the change may not have reached the keyboard: {e}"), false),
+            }
+        }
+        Request::Load { slot, at } => {
+            if !fresh(at) {
+                return refusal("the load came too late to apply (was the agent paused?): not applied", false);
+            }
+            match caps(wire) {
+                Ok(c) if c.load => {}
+                Ok(_) => return refusal("this keyboard's firmware can't load a profile from the app", false),
+                Err(e) => return refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+            let mut sent = profiles::xfer(wire, 10, &[slot], &[4]);
+            while matches!(&sent, Ok(r) if r[5] == profiles::ST_BUSY) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if !fresh(at) {
+                    return refusal("the load came too late to apply: not applied", false);
+                }
+                sent = profiles::xfer(wire, 10, &[slot], &[4]);
+            }
+            match sent {
+                Ok(r) if r[5] == profiles::ST_OK || r[5] == profiles::ST_OK_EFFECT_SKIPPED => describe_now(wire, cache),
+                Ok(r) => refusal(&format!("the keyboard didn't load it: {}", profiles::status_name(r[5])), r[5] == profiles::ST_BUSY),
+                Err(e) => refusal(&format!("the load may not have reached the keyboard: {e}"), false),
             }
         }
         Request::Flush { look } => {
@@ -463,6 +591,8 @@ pub enum Request {
     /// look (a keyboard swapped in since the change: a flush there would
     /// cancel its knob edit; codex, the code's third review, 1).
     Flush { look: bool },
+    /// A saved profile loaded (sub 10), `at` as a change's.
+    Load { slot: u8, at: u64 },
 }
 
 /// A change older than this is refused, never applied: its sender gave up
@@ -481,6 +611,11 @@ pub fn parse(line: &str) -> Result<Request, String> {
     match v.get("op").and_then(Value::as_str) {
         Some("describe") => Ok(Request::Describe { look }),
         Some("flush") => Ok(Request::Flush { look }),
+        Some("load") => {
+            let slot = v.get("slot").and_then(Value::as_u64).filter(|&n| n < 7).ok_or("a load names its slot, 0-6")? as u8;
+            let at = v.get("at").and_then(Value::as_u64).ok_or("a load carries when it was sent (\"at\", Unix ms)")?;
+            Ok(Request::Load { slot, at })
+        }
         Some("set") => {
             let key = v.get("key").and_then(Value::as_str).ok_or("a change names its key")?;
             let field = FIELDS.iter().find(|&&(k, _)| k == key).map(|&(_, f)| f).ok_or_else(|| format!("no setting {key:?}"))?;
@@ -653,7 +788,12 @@ pub fn lines(d: &Value) -> Vec<String> {
     for s in d["sections"].as_array().into_iter().flatten() {
         out.push(s["title"].as_str().unwrap_or("?").to_string());
         for f in s["fields"].as_array().into_iter().flatten() {
-            out.push(format!("  {:<16} {}", f["name"].as_str().unwrap_or("?"), f["display"].as_str().unwrap_or("?")));
+            if f["kind"] == "profile" {
+                let mark = if f["active"] == true { if f["modified"] == true { "*" } else { "<" } } else { " " };
+                out.push(format!("  {} {:<14} {}", mark, f["name"].as_str().unwrap_or("?"), f["explain"].as_str().unwrap_or("")));
+            } else {
+                out.push(format!("  {:<16} {}", f["name"].as_str().unwrap_or("?"), f["display"].as_str().unwrap_or("?")));
+            }
         }
     }
     if let Some(why) = d["not_editable"].as_str() {
@@ -720,7 +860,7 @@ mod tests {
         r[PR_SPEED] = 128;
         r[PR_BVIEW] = BV_ICON | BV_SMALL;
         r[PR_CLOCK] = 0x07; // out of range
-        let d = describe(&r, Caps { editable: true, orient: 2 });
+        let d = describe(&r, Caps { editable: true, orient: 2, ..Caps::default() });
         assert_eq!(d["editable"], true);
         assert_eq!(find(&d, "orientation")["display"], "Flipped");
         assert!(d.get("not_editable").is_none());
@@ -833,6 +973,12 @@ mod tests {
         /// Sub 4's `[4]` as last asked: 1 a look; and the sub 4s asked.
         look: std::cell::Cell<u8>,
         reads: std::cell::Cell<u32>,
+        /// The profiles' block (0xA4, the switch on the Mac), its generation,
+        /// and the pages read; `load` false a firmware before sub 10.
+        block: std::cell::RefCell<Vec<u8>>,
+        gen: std::cell::Cell<u8>,
+        pages: std::cell::Cell<u32>,
+        load: bool,
         queue: std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>,
     }
 
@@ -847,8 +993,33 @@ mod tests {
                 busy_left: Default::default(),
                 look: Default::default(),
                 reads: Default::default(),
+                block: std::cell::RefCell::new(Self::block()),
+                gen: Default::default(),
+                pages: Default::default(),
+                load: sub9,
                 queue: Default::default(),
             }
+        }
+    }
+
+    impl Kb {
+        /// Slot 0 "Purple/Blue", white's live settings; slot 1 unnamed, hue 0;
+        /// the Mac's side on slot 0, Windows' on slot 1.
+        fn block() -> Vec<u8> {
+            let mut b = vec![0u8; 2 + 8 * REC];
+            b[0] = 0xA4;
+            b[1] = 0x01;
+            let mut r0 = white();
+            r0[PR_FIELDS] = 0x7F;
+            r0[14..25].copy_from_slice(b"Purple/Blue");
+            r0[26] = crate::firmware::profiles::crc8(&r0[1..26]);
+            b[2..2 + REC].copy_from_slice(&r0);
+            let mut r1 = white();
+            r1[PR_FIELDS] = 0x3F;
+            r1[PR_HUE] = 0;
+            r1[26] = crate::firmware::profiles::crc8(&r1[1..26]);
+            b[2 + REC..2 + 2 * REC].copy_from_slice(&r1);
+            b
         }
     }
 
@@ -868,7 +1039,25 @@ mod tests {
                     r[4] = 0;
                 }
                 7 => {
-                    r[4..12].copy_from_slice(&[8, 27, 9, 26, 0xA4, 2, 0x80 | if self.sub9 { 8 } else { 0 }, self.orient.get()]);
+                    let flags = 0x80 | if self.sub9 { 8 } else { 0 } | if self.load { 0x10 } else { 0 };
+                    r[4..13].copy_from_slice(&[8, 27, 9, 26, 0xA4, 2, flags, self.orient.get(), self.gen.get()]);
+                }
+                0 => {
+                    self.pages.set(self.pages.get() + 1);
+                    let (b, p) = (self.block.borrow(), usize::from(r[4]));
+                    let n = 26.min(b.len() - p * 26);
+                    r[5] = 0;
+                    r[6..6 + n].copy_from_slice(&b[p * 26..p * 26 + n]);
+                }
+                10 if self.load => {
+                    let slot = usize::from(r[4]);
+                    let rec: Vec<u8> = self.block.borrow()[2 + slot * REC..2 + (slot + 1) * REC].to_vec();
+                    let mut l = self.live.borrow_mut();
+                    l[PR_RGB_ON..=PR_BVIEW].copy_from_slice(&rec[PR_RGB_ON..=PR_BVIEW]);
+                    l[26] = crate::firmware::profiles::crc8(&l[1..26]);
+                    self.block.borrow_mut()[1] = (slot as u8) << 4 | 0x01;
+                    self.gen.set(self.gen.get() + 1);
+                    r[5] = 0;
                 }
                 9 if self.sub9 && self.busy_left.get() > 0 => {
                     self.busy_left.set(self.busy_left.get() - 1);
@@ -911,38 +1100,38 @@ mod tests {
     #[test]
     fn a_change_is_one_field_and_answers_with_the_settings_read_back() {
         let kb = Kb::new(true);
-        let d = answer(&kb, &Request::Describe { look: false });
+        let d = answer(&kb, &Request::Describe { look: false }, &mut ProfileCache::default());
         assert_eq!(d["editable"], true);
         assert_eq!(find(&d, "orientation")["display"], "Standard");
-        let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() });
+        let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() }, &mut ProfileCache::default());
         assert_eq!(d["ok"], true, "{d}");
         assert_eq!(find(&d, "hue")["raw"], 17);
         assert_eq!(kb.live.borrow()[PR_HUE], 17);
-        let d = answer(&kb, &Request::Set { field: 15, value: 2, at: now_ms() });
+        let d = answer(&kb, &Request::Set { field: 15, value: 2, at: now_ms() }, &mut ProfileCache::default());
         assert_eq!(find(&d, "orientation")["display"], "Flipped");
         // Refused: out of range; the settings unchanged.
-        let d = answer(&kb, &Request::Set { field: 7, value: 101, at: now_ms() });
+        let d = answer(&kb, &Request::Set { field: 7, value: 101, at: now_ms() }, &mut ProfileCache::default());
         assert_eq!(d["ok"], false);
         assert!(d["why"].as_str().unwrap().contains("invalid"), "{d}");
         assert_eq!(kb.live.borrow()[PR_LCD], 100);
-        assert_eq!(answer(&kb, &Request::Flush { look: false })["ok"], true);
+        assert_eq!(answer(&kb, &Request::Flush { look: false }, &mut ProfileCache::default())["ok"], true);
         assert_eq!(kb.flushes.get(), 1);
         // The window's read is a look: an edit open on the knob is left alone.
-        answer(&kb, &Request::Describe { look: false });
+        answer(&kb, &Request::Describe { look: false }, &mut ProfileCache::default());
         assert_eq!(kb.look.get(), 1);
         // A flip settling: asked again until it's done.
         kb.busy_left.set(3);
-        let d = answer(&kb, &Request::Set { field: 3, value: 40, at: now_ms() });
+        let d = answer(&kb, &Request::Set { field: 3, value: 40, at: now_ms() }, &mut ProfileCache::default());
         assert_eq!(d["ok"], true, "{d}");
         assert_eq!(kb.live.borrow()[PR_HUE], 40);
         // Still busy past 600 ms: refused as busy, nothing changed.
         kb.busy_left.set(1000);
-        let d = answer(&kb, &Request::Set { field: 3, value: 41, at: now_ms() });
+        let d = answer(&kb, &Request::Set { field: 3, value: 41, at: now_ms() }, &mut ProfileCache::default());
         assert_eq!((d["ok"].clone(), d["busy"].clone()), (json!(false), json!(true)));
         assert_eq!(kb.live.borrow()[PR_HUE], 40);
         // A change its sender gave up on (a paused agent): refused, never sent.
         let sets = kb.sets.get();
-        let d = answer(&kb, &Request::Set { field: 3, value: 42, at: now_ms() - SET_FRESH_MS - 1 });
+        let d = answer(&kb, &Request::Set { field: 3, value: 42, at: now_ms() - SET_FRESH_MS - 1 }, &mut ProfileCache::default());
         assert_eq!(d["ok"], false);
         assert_eq!((kb.sets.get(), kb.live.borrow()[PR_HUE]), (sets, 40));
     }
@@ -978,18 +1167,53 @@ mod tests {
     #[test]
     fn an_older_firmware_is_read_only_and_never_sent_a_change() {
         let kb = Kb::new(false);
-        let d = answer(&kb, &Request::Describe { look: false });
+        let d = answer(&kb, &Request::Describe { look: false }, &mut ProfileCache::default());
         assert_eq!(d["editable"], false);
         assert!(d["sections"].as_array().unwrap().iter().all(|s| s["title"] != "Troubleshooting"));
         // The window's looks and its closing save: skipped, nothing read or
         // written (sub 4 would cancel an edit on the knob, sub 6 too).
         let reads = kb.reads.get();
-        assert_eq!(answer(&kb, &Request::Describe { look: true })["skipped"], true);
-        assert_eq!(answer(&kb, &Request::Flush { look: true })["skipped"], true);
+        assert_eq!(answer(&kb, &Request::Describe { look: true }, &mut ProfileCache::default())["skipped"], true);
+        assert_eq!(answer(&kb, &Request::Flush { look: true }, &mut ProfileCache::default())["skipped"], true);
         assert_eq!((kb.flushes.get(), kb.reads.get()), (0, reads));
-        let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() });
+        let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() }, &mut ProfileCache::default());
         assert_eq!(d["ok"], false);
         assert_eq!(kb.sets.get(), 0, "sub 9 never sent");
         assert_eq!(kb.live.borrow()[PR_HUE], 0xB1);
+    }
+
+    fn section<'a>(d: &'a Value, title: &str) -> &'a Value {
+        d["sections"].as_array().unwrap().iter().find(|s| s["title"] == title).unwrap()
+    }
+
+    #[test]
+    fn the_profiles_show_their_side_and_star_and_load() {
+        let kb = Kb::new(true);
+        let mut cache = ProfileCache::default();
+        let d = answer(&kb, &Request::Describe { look: true }, &mut cache);
+        assert_eq!(d["sections"][0]["title"], "Profiles", "first");
+        let p = &section(&d, "Profiles")["fields"];
+        assert_eq!((p[0]["name"].clone(), p[0]["active"].clone(), p[0]["modified"].clone()), (json!("Purple/Blue"), json!(true), json!(false)));
+        assert_eq!((p[1]["name"].clone(), p[1]["active"].clone()), (json!("Profile 2"), json!(false)));
+        assert_eq!(p[0]["explain"], "Alphas/Mods, 13%");
+        assert!(section(&d, "Profiles")["note"].as_str().unwrap().contains("Mac side"));
+        // Read once: the same generation reads no pages again.
+        let pages = kb.pages.get();
+        assert_eq!(pages, 9);
+        let d = answer(&kb, &Request::Set { field: 3, value: 5, at: now_ms() }, &mut cache);
+        assert_eq!(kb.pages.get(), pages, "no re-read without a new generation");
+        assert_eq!(section(&d, "Profiles")["fields"][0]["modified"], true, "the *");
+        // A load: its slot checked, the settings its, the block read again.
+        let d = answer(&kb, &Request::Load { slot: 1, at: now_ms() }, &mut cache);
+        assert_eq!(d["ok"], true, "{d}");
+        let p = &section(&d, "Profiles")["fields"];
+        assert_eq!((p[0]["active"].clone(), p[1]["active"].clone(), p[1]["modified"].clone()), (json!(false), json!(true), json!(false)));
+        assert_eq!(kb.live.borrow()[PR_HUE], 0);
+        assert_eq!(kb.pages.get(), pages + 9);
+        // Too late: refused, nothing loaded.
+        let d = answer(&kb, &Request::Load { slot: 0, at: now_ms() - SET_FRESH_MS - 1 }, &mut cache);
+        assert_eq!(d["ok"], false);
+        assert_eq!(kb.live.borrow()[PR_HUE], 0);
+        assert!(parse(r#"{"op":"load","slot":7,"at":1}"#).is_err(), "the eighth record isn't a profile");
     }
 }

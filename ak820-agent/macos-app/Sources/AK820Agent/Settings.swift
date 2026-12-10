@@ -18,6 +18,8 @@ struct SettingsDescription: Decodable {
 struct SettingsSection: Decodable, Identifiable {
     let title: String
     let fields: [SettingsField]
+    /// A line under the section (the profiles').
+    let note: String?
     var id: String { title }
 }
 
@@ -35,6 +37,9 @@ struct SettingsField: Decodable, Identifiable {
     /// A hue (0-255) for the field's swatch when it isn't the raw value: the
     /// second colour's.
     let swatch: Int?
+    /// A profile's: the switch's side uses it, and its settings changed since.
+    let active: Bool?
+    let modified: Bool?
     var id: String { key }
 }
 
@@ -181,6 +186,14 @@ final class KeyboardSettings: ObservableObject {
         pump()
     }
 
+    /// A saved profile loaded, queued as a change (its own key, so a second
+    /// click replaces a first still waiting).
+    func load(_ slot: Int) {
+        pending["\u{0}load"] = (slot, Int(Date().timeIntervalSince1970 * 1000))
+        changed = true
+        pump()
+    }
+
     /// The settings again when the app comes to the front: only from a
     /// firmware whose read leaves an edit open on the knob alone.
     func refreshIfQuiet() {
@@ -219,7 +232,10 @@ final class KeyboardSettings: ObservableObject {
         inFlight = true
         Task {
             do {
-                let req = try JSONSerialization.data(withJSONObject: ["op": "set", "key": key, "value": change.value, "at": change.at])
+                let body: [String: Any] = key == "\u{0}load"
+                    ? ["op": "load", "slot": change.value, "at": change.at]
+                    : ["op": "set", "key": key, "value": change.value, "at": change.at]
+                let req = try JSONSerialization.data(withJSONObject: body)
                 let data = try await AgentSocket.ask(String(decoding: req, as: UTF8.self))
                 let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
                 if d.ok {

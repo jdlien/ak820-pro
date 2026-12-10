@@ -65,14 +65,56 @@ struct SettingsWindow: View {
                 }
             }
             ForEach(d.sections ?? []) { s in
-                Section(s.title) {
+                Section {
                     ForEach(s.fields) { f in
-                        SettingRow(field: f, editable: d.editable == true)
+                        if f.kind == "profile" {
+                            ProfileRow(field: f)
+                        } else {
+                            SettingRow(field: f, editable: d.editable == true)
+                        }
+                    }
+                } header: {
+                    Text(s.title)
+                } footer: {
+                    if let note = s.note {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// A saved profile: a check on the one the Win/Mac switch's side uses, a `*`
+/// when its settings have changed since (the menu's), what it holds, and Load
+/// (Reload for the one in use with a `*`: it puts the profile back).
+struct ProfileRow: View {
+    let field: SettingsField
+    @ObservedObject var settings = KeyboardSettings.shared
+
+    var body: some View {
+        let active = field.active == true, modified = field.modified == true
+        LabeledContent {
+            if active && !modified {
+                Text("In use").foregroundStyle(.secondary)
+            } else {
+                Button(active ? "Reload" : "Load") { settings.load(field.raw) }
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "checkmark")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .opacity(active ? 1 : 0)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(field.name + (modified ? "*" : ""))
+                    if !field.explain.isEmpty {
+                        Text(field.explain).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 }
 

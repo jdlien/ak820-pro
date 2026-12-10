@@ -386,6 +386,7 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
     // The settings window's socket, beside the status file
     // (plans/SETTINGS-WINDOW-PLAN.md): its requests are served here, between
     // the loop's own transactions, never from the socket's thread.
+    let mut profile_cache = crate::settings::ProfileCache::default();
     let settings = match opts.status.parent().filter(|_| !opts.once) {
         Some(dir) => match crate::settings::Server::start(&dir.join("settings.sock")) {
             Ok(s) => s,
@@ -453,7 +454,7 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
         settings.serve(|r| match r {
             Err(e) => crate::settings::refusal(e, false),
             Ok(req) => match open_noting::<P>() {
-                Ok(dev) => crate::settings::answer(&dev, req),
+                Ok(dev) => crate::settings::answer(&dev, req, &mut profile_cache),
                 Err(hid::Error::Absent) => crate::settings::refusal("connect the keyboard by USB to see its settings", false),
                 Err(e) => crate::settings::refusal(&format!("the keyboard is busy: {e}"), true),
             },
