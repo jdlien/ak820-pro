@@ -79,3 +79,15 @@ restored. Through the agent: `settings get` lists Purple/Blue (the Mac's,
 starred: its brightness 208 against the profile's 125), Rainbow Slow, Bright
 White; `settings load 1` loaded Purple/Blue, the * gone and the brightness
 125; `settings set brightness 208` put JD's back, the * back. No blit stall.
+
+## 17:38: `770ba1e5d1` (`0xb9c86337`)
+
+Codex's P1 review taken: sub 10 refuses a load for a side the switch has
+left; the agent checks the block's first page before trusting its cache
+(two keyboards fresh from a boot share generation 0); a block without a
+known header lists no profiles; the window's queue keeps the order of the
+user's actions. JD's look: the section titled by the switch's side
+("Profiles (Mac)"), "(modified)" in grey for the menu's `*`, the other
+side's profile tagged, no note. `flash8.log`: every setting restored. The
+agent read: Bright White the Mac's (modified, JD's own use), Rainbow Slow
+tagged Windows.

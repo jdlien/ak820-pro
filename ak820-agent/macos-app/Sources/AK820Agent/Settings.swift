@@ -13,6 +13,8 @@ struct SettingsDescription: Decodable {
     let busy: Bool?
     /// A look asked of a firmware without one: nothing was read.
     let skipped: Bool?
+    /// The Win/Mac switch's side: 1 Windows, 2 the Mac.
+    let side: Int?
 }
 
 struct SettingsSection: Decodable, Identifiable {
@@ -40,6 +42,8 @@ struct SettingsField: Decodable, Identifiable {
     /// A profile's: the switch's side uses it, and its settings changed since.
     let active: Bool?
     let modified: Bool?
+    /// The other side of the switch uses this profile: its name.
+    let other_side: String?
     var id: String { key }
 }
 
@@ -127,7 +131,17 @@ final class KeyboardSettings: ObservableObject {
     /// Changes waiting to go: the latest value of each setting. One request
     /// is in flight at a time, so a slider dragged quickly sends only what
     /// it's at when the keyboard is ready for more.
-    private var pending: [String: (value: Int, at: Int)] = [:]
+    /// In the order of the user's actions, a setting moved to the end when
+    /// it changes again: a slider's last value still waiting can't be sent
+    /// after a Load and undo part of it (codex, P1's review, 3).
+    private var pending: [(key: String, value: Int, at: Int)] = []
+    private func queue(_ key: String, _ value: Int) {
+        pending.removeAll { $0.key == key }
+        pending.append((key, value, Int(Date().timeIntervalSince1970 * 1000)))
+    }
+    /// The switch's side the window last saw, sent with a load: the keyboard
+    /// refuses one for a side it has left (codex, P1's review, 1).
+    private var side = 0
     private var inFlight = false
     /// The window closed with changes made: the keyboard's deferred saves
     /// now, once every change has gone (codex, the code's review, 5).
@@ -181,7 +195,7 @@ final class KeyboardSettings: ObservableObject {
     /// refuses one older than 8 s, so a change made before a pause (a flash's)
     /// never lands after it (codex, the code's third review, 2).
     func set(_ key: String, _ value: Int) {
-        pending[key] = (max(0, min(255, value)), Int(Date().timeIntervalSince1970 * 1000))
+        queue(key, max(0, min(255, value)))
         changed = true
         pump()
     }
@@ -189,7 +203,7 @@ final class KeyboardSettings: ObservableObject {
     /// A saved profile loaded, queued as a change (its own key, so a second
     /// click replaces a first still waiting).
     func load(_ slot: Int) {
-        pending["\u{0}load"] = (slot, Int(Date().timeIntervalSince1970 * 1000))
+        queue("\u{0}load", slot)
         changed = true
         pump()
     }
@@ -203,7 +217,7 @@ final class KeyboardSettings: ObservableObject {
 
     private func pump() {
         guard !inFlight else { return }
-        guard let (key, change) = pending.first else {
+        guard let change = pending.first else {
             if flushOwed {
                 inFlight = true
                 Task {
@@ -228,18 +242,20 @@ final class KeyboardSettings: ObservableObject {
             }
             return
         }
-        pending[key] = nil
+        pending.removeFirst()
+        let key = change.key
         inFlight = true
         Task {
             do {
                 let body: [String: Any] = key == "\u{0}load"
-                    ? ["op": "load", "slot": change.value, "at": change.at]
+                    ? ["op": "load", "slot": change.value, "side": side, "at": change.at]
                     : ["op": "set", "key": key, "value": change.value, "at": change.at]
                 let req = try JSONSerialization.data(withJSONObject: body)
                 let data = try await AgentSocket.ask(String(decoding: req, as: UTF8.self))
                 let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
                 if d.ok {
                     state = .loaded(d)
+                    side = d.side ?? 0
                     lastError = nil
                 } else {
                     lastError = Self.sentence(d.why ?? "The keyboard didn't take the change.")
@@ -263,6 +279,7 @@ final class KeyboardSettings: ObservableObject {
                 if d.skipped == true { return }
                 if d.ok {
                     state = .loaded(d)
+                    side = d.side ?? 0
                 } else {
                     state = .unavailable(Self.sentence(d.why ?? "The keyboard's settings can't be read right now."))
                 }

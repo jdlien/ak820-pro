@@ -188,7 +188,17 @@ pub struct ProfileCache {
 
 impl ProfileCache {
     fn block(&mut self, wire: &impl Wire, c: Caps) -> Result<&[u8], ProfilesError> {
-        let fresh = matches!(&self.read, Some((g, t, _)) if *g == c.gen && t.elapsed() < std::time::Duration::from_secs(30));
+        // The first page as well, every time (one request): two keyboards
+        // fresh from a boot can share a generation of 0, and a swap would
+        // otherwise show the first one's names over the second's slots
+        // (codex, P1's review, 2).
+        let fresh = match &self.read {
+            Some((g, t, b)) if *g == c.gen && t.elapsed() < std::time::Duration::from_secs(30) => {
+                let r = profiles::xfer(wire, 0, &[0], &[4])?;
+                r[5] == profiles::ST_OK && b.get(..profiles::PAGE) == Some(&r[6..6 + profiles::PAGE])
+            }
+            _ => false,
+        };
         if !fresh {
             let g = profiles::geometry(wire)?;
             self.read = Some((c.gen, std::time::Instant::now(), profiles::read_block(wire, &g)?));
@@ -216,12 +226,24 @@ fn differs(live: &[u8; REC], p: &[u8]) -> bool {
 
 fn profiles_section(block: &[u8], live: &[u8; REC], c: Caps) -> Value {
     const USER: usize = 7;
+    // Without a known header the keyboard treats the block as empty (a
+    // restore cut before its commit leaves the records under a cleared one):
+    // so does the list, or it would offer loads the keyboard refuses (codex,
+    // P1's review, 5).
+    let block = if matches!(block.first(), Some(0xA1..=0xA4)) { block } else { &[][..] };
     let paired = matches!(block.first(), Some(0xA3) | Some(0xA4));
     let active = match (block.get(1), c.side) {
         (Some(&a), 1) if paired => a & 0x0F,
         (Some(&a), 2) if paired => a >> 4,
         (Some(&a), _) if !paired => a,
         _ => 0xFF,
+    };
+    // The other side's profile, tagged on its row (JD: both sides' choices at
+    // a glance, the check the live one's).
+    let (other, other_name) = match (block.get(1), c.side) {
+        (Some(&a), 1) if paired => (a >> 4, "Mac"),
+        (Some(&a), 2) if paired => (a & 0x0F, "Windows"),
+        _ => (0xFF, ""),
     };
     let mut fields = Vec::new();
     for slot in 0..USER {
@@ -246,19 +268,26 @@ fn profiles_section(block: &[u8], live: &[u8; REC], c: Caps) -> Value {
         let mut f = field(&format!("profile-{slot}"), &name, "profile", slot as u8, String::new(), &summary);
         f["active"] = json!(is_active);
         f["modified"] = json!(is_active && differs(live, r));
+        if usize::from(other) == slot {
+            f["other_side"] = json!(other_name);
+        }
         fields.push(f);
     }
-    let side = match c.side {
-        1 => "Windows",
-        2 => "Mac",
-        _ => "this",
+    // Titled by the switch's side (JD): which side's choice the check is.
+    let title = match c.side {
+        1 => "Profiles (Windows)",
+        2 => "Profiles (Mac)",
+        _ => "Profiles",
     };
-    let note = if fields.is_empty() {
-        "No profiles saved yet: save them in the keyboard's menu (Fn and a knob click, then Profiles).".to_string()
-    } else {
-        format!("The checked one is the {side} side's. A * means its settings have changed since; Load puts them back. Save, rename and delete in the keyboard's menu.")
-    };
-    json!({ "title": "Profiles", "fields": fields, "note": note })
+    let mut out = json!({ "title": title, "fields": fields });
+    if fields_empty(&out) {
+        out["note"] = json!("No profiles saved yet. Save them in the keyboard's menu (Fn and a knob click, then Profiles).");
+    }
+    out
+}
+
+fn fields_empty(section: &Value) -> bool {
+    section["fields"].as_array().is_none_or(|f| f.is_empty())
 }
 
 /// The live record, described: sections of fields, each with its raw byte,
@@ -431,7 +460,7 @@ pub fn describe_with(rec: &[u8; REC], caps: Caps, block: Option<&[u8]>) -> Value
     .into_iter()
     .flatten()
     .collect();
-    let mut out = json!({ "ok": true, "editable": caps.editable, "sections": sections });
+    let mut out = json!({ "ok": true, "editable": caps.editable, "sections": sections, "side": caps.side });
     if !caps.editable {
         out["not_editable"] = json!(NOT_EDITABLE);
     }
@@ -524,7 +553,7 @@ pub fn answer(wire: &impl Wire, req: &Request, cache: &mut ProfileCache) -> Valu
                 Err(e) => refusal(&format!("the change may not have reached the keyboard: {e}"), false),
             }
         }
-        Request::Load { slot, at } => {
+        Request::Load { slot, side, at } => {
             if !fresh(at) {
                 return refusal("the load came too late to apply (was the agent paused?): not applied", false);
             }
@@ -534,16 +563,18 @@ pub fn answer(wire: &impl Wire, req: &Request, cache: &mut ProfileCache) -> Valu
                 Err(e) => return refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
-            let mut sent = profiles::xfer(wire, 10, &[slot], &[4]);
+            let mut sent = profiles::xfer(wire, 10, &[slot, side], &[4]);
             while matches!(&sent, Ok(r) if r[5] == profiles::ST_BUSY) && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 if !fresh(at) {
                     return refusal("the load came too late to apply: not applied", false);
                 }
-                sent = profiles::xfer(wire, 10, &[slot], &[4]);
+                sent = profiles::xfer(wire, 10, &[slot, side], &[4]);
             }
             match sent {
                 Ok(r) if r[5] == profiles::ST_OK || r[5] == profiles::ST_OK_EFFECT_SKIPPED => describe_now(wire, cache),
+                // Bad: the switch is on another side than the window saw.
+                Ok(r) if r[5] == 1 => refusal("the Win/Mac switch moved since: not loaded", false),
                 Ok(r) => refusal(&format!("the keyboard didn't load it: {}", profiles::status_name(r[5])), r[5] == profiles::ST_BUSY),
                 Err(e) => refusal(&format!("the load may not have reached the keyboard: {e}"), false),
             }
@@ -591,8 +622,10 @@ pub enum Request {
     /// look (a keyboard swapped in since the change: a flush there would
     /// cancel its knob edit; codex, the code's third review, 1).
     Flush { look: bool },
-    /// A saved profile loaded (sub 10), `at` as a change's.
-    Load { slot: u8, at: u64 },
+    /// A saved profile loaded (sub 10), `at` as a change's; `side` the
+    /// switch's side the window saw (`describe`'s, 1 Windows, 2 the Mac, 0
+    /// any), which the firmware checks at the load.
+    Load { slot: u8, side: u8, at: u64 },
 }
 
 /// A change older than this is refused, never applied: its sender gave up
@@ -614,7 +647,8 @@ pub fn parse(line: &str) -> Result<Request, String> {
         Some("load") => {
             let slot = v.get("slot").and_then(Value::as_u64).filter(|&n| n < 7).ok_or("a load names its slot, 0-6")? as u8;
             let at = v.get("at").and_then(Value::as_u64).ok_or("a load carries when it was sent (\"at\", Unix ms)")?;
-            Ok(Request::Load { slot, at })
+            let side = v.get("side").and_then(Value::as_u64).filter(|&n| n <= 2).unwrap_or(0) as u8;
+            Ok(Request::Load { slot, side, at })
         }
         Some("set") => {
             let key = v.get("key").and_then(Value::as_str).ok_or("a change names its key")?;
@@ -789,7 +823,7 @@ pub fn lines(d: &Value) -> Vec<String> {
         out.push(s["title"].as_str().unwrap_or("?").to_string());
         for f in s["fields"].as_array().into_iter().flatten() {
             if f["kind"] == "profile" {
-                let mark = if f["active"] == true { if f["modified"] == true { "*" } else { "<" } } else { " " };
+                let mark = if f["active"] == true { if f["modified"] == true { "*" } else { "<" } } else if f.get("other_side").is_some() { "~" } else { " " };
                 out.push(format!("  {} {:<14} {}", mark, f["name"].as_str().unwrap_or("?"), f["explain"].as_str().unwrap_or("")));
             } else {
                 out.push(format!("  {:<16} {}", f["name"].as_str().unwrap_or("?"), f["display"].as_str().unwrap_or("?")));
@@ -1049,6 +1083,7 @@ mod tests {
                     r[5] = 0;
                     r[6..6 + n].copy_from_slice(&b[p * 26..p * 26 + n]);
                 }
+                10 if self.load && r[5] != 0 && r[5] != 2 => r[5] = 1,   // the switch is on the Mac
                 10 if self.load => {
                     let slot = usize::from(r[4]);
                     let rec: Vec<u8> = self.block.borrow()[2 + slot * REC..2 + (slot + 1) * REC].to_vec();
@@ -1183,7 +1218,7 @@ mod tests {
     }
 
     fn section<'a>(d: &'a Value, title: &str) -> &'a Value {
-        d["sections"].as_array().unwrap().iter().find(|s| s["title"] == title).unwrap()
+        d["sections"].as_array().unwrap().iter().find(|s| s["title"].as_str().unwrap().starts_with(title)).unwrap()
     }
 
     #[test]
@@ -1191,27 +1226,43 @@ mod tests {
         let kb = Kb::new(true);
         let mut cache = ProfileCache::default();
         let d = answer(&kb, &Request::Describe { look: true }, &mut cache);
-        assert_eq!(d["sections"][0]["title"], "Profiles", "first");
+        assert_eq!(d["sections"][0]["title"], "Profiles (Mac)", "first, titled by the switch's side");
         let p = &section(&d, "Profiles")["fields"];
         assert_eq!((p[0]["name"].clone(), p[0]["active"].clone(), p[0]["modified"].clone()), (json!("Purple/Blue"), json!(true), json!(false)));
         assert_eq!((p[1]["name"].clone(), p[1]["active"].clone()), (json!("Profile 2"), json!(false)));
         assert_eq!(p[0]["explain"], "Alphas/Mods, 13%");
-        assert!(section(&d, "Profiles")["note"].as_str().unwrap().contains("Mac side"));
-        // Read once: the same generation reads no pages again.
+        assert_eq!(p[1]["other_side"], "Windows", "the other side's, tagged");
+        assert!(p[0].get("other_side").is_none());
+        assert!(section(&d, "Profiles").get("note").is_none(), "no note with profiles listed");
+        assert_eq!(d["side"], 2);
+        // Read once: the same generation reads only its first page again.
         let pages = kb.pages.get();
         assert_eq!(pages, 9);
         let d = answer(&kb, &Request::Set { field: 3, value: 5, at: now_ms() }, &mut cache);
-        assert_eq!(kb.pages.get(), pages, "no re-read without a new generation");
+        assert_eq!(kb.pages.get(), pages + 1, "the first page only, without a new generation");
+        let pages = pages + 1;
         assert_eq!(section(&d, "Profiles")["fields"][0]["modified"], true, "the *");
         // A load: its slot checked, the settings its, the block read again.
-        let d = answer(&kb, &Request::Load { slot: 1, at: now_ms() }, &mut cache);
+        let d = answer(&kb, &Request::Load { slot: 1, side: 2, at: now_ms() }, &mut cache);
         assert_eq!(d["ok"], true, "{d}");
         let p = &section(&d, "Profiles")["fields"];
         assert_eq!((p[0]["active"].clone(), p[1]["active"].clone(), p[1]["modified"].clone()), (json!(false), json!(true), json!(false)));
         assert_eq!(kb.live.borrow()[PR_HUE], 0);
-        assert_eq!(kb.pages.get(), pages + 9);
+        assert_eq!(kb.pages.get(), pages + 9, "all nine at a new generation");
+        // For the side the window saw before a flip: refused, nothing loaded.
+        let d = answer(&kb, &Request::Load { slot: 0, side: 1, at: now_ms() }, &mut cache);
+        assert_eq!(d["ok"], false);
+        assert!(d["why"].as_str().unwrap().contains("switch moved"), "{d}");
+        assert_eq!(kb.live.borrow()[PR_HUE], 0);
+        // A block without a known header (a restore cut before its commit):
+        // no profiles listed.
+        kb.block.borrow_mut()[0] = 0;
+        kb.gen.set(kb.gen.get() + 1);
+        let d = answer(&kb, &Request::Describe { look: true }, &mut cache);
+        assert!(section(&d, "Profiles")["fields"].as_array().unwrap().is_empty());
+        kb.block.borrow_mut()[0] = 0xA4;
         // Too late: refused, nothing loaded.
-        let d = answer(&kb, &Request::Load { slot: 0, at: now_ms() - SET_FRESH_MS - 1 }, &mut cache);
+        let d = answer(&kb, &Request::Load { slot: 0, side: 2, at: now_ms() - SET_FRESH_MS - 1 }, &mut cache);
         assert_eq!(d["ok"], false);
         assert_eq!(kb.live.borrow()[PR_HUE], 0);
         assert!(parse(r#"{"op":"load","slot":7,"at":1}"#).is_err(), "the eighth record isn't a profile");

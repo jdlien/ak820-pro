@@ -108,7 +108,20 @@ struct ProfileRow: View {
                     .foregroundStyle(.tint)
                     .opacity(active ? 1 : 0)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(field.name + (modified ? "*" : ""))
+                    // "(modified)" rather than the menu's `*`: it needs no
+                    // explaining (JD). The other side's profile, tagged.
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(field.name)
+                        if modified { Text("(modified)").font(.caption).foregroundStyle(.secondary) }
+                        if let other = field.other_side {
+                            Text(other)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().strokeBorder(.secondary.opacity(0.5)))
+                        }
+                    }
                     if !field.explain.isEmpty {
                         Text(field.explain).font(.caption).foregroundStyle(.secondary)
                     }

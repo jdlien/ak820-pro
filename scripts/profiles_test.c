@@ -1332,7 +1332,10 @@ static void test_load(void) {
     prof_switch(true);
     CHECK(hid(10, 1, 0) && rpt[5] == PROF_BUSY && fk_rgb.h != 22);   /* a flip settling */
     ticks(3);
-    CHECK(hid(10, 1, 0) && rpt[5] == PROF_OK && fk_rgb.h == 22 && prof_active() == 1);
+    /* Settled on the Mac: a load for the side the host saw before, Windows,
+     * refused (codex, P1's review, 1); for the Mac's, taken. */
+    CHECK(hid(10, 1, 1) && rpt[5] == PROF_BAD && fk_rgb.h != 22);
+    CHECK(hid(10, 1, 2) && rpt[5] == PROF_OK && fk_rgb.h == 22 && prof_active() == 1);
     prof_test_reset();
 }
 
