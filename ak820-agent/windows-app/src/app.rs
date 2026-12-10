@@ -329,46 +329,68 @@ fn install_flasher(say: &dyn Fn(&str)) -> Result<(), String> {
     })
 }
 
+/// A recovery start that wasn't proved: the next Repair reinstalls (the
+/// verified On) rather than dispatching the same task again (codex, F4's
+/// third round, 4).
+static RECOVERY_START_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// For an unfinished update with no agent and no writer running (proved
 /// under the board lock): the agent's task started as it is, under the
-/// lifecycle lock, nothing copied or replaced; `Ok(true)`. A task that's
-/// missing or switched off can't be started: the ordinary On puts it back
-/// (nothing runs under the update to replace); `Ok(false)` (codex, F4's
-/// second round, 3).
-fn start_for_recovery(say: &dyn Fn(&str)) -> Result<bool, Failure> {
+/// lifecycle lock, nothing copied or replaced; `Ok(Some(when))`, when the
+/// start was asked for. A task that's missing or switched off, an agent
+/// executable that's gone, a start that fails, or a start before it that
+/// wasn't proved: the ordinary On puts the agent back, verified (nothing
+/// runs under the update to replace); `Ok(None)` (codex, F4's second and
+/// third rounds, 3 and 4).
+fn start_for_recovery(say: &dyn Fn(&str)) -> Result<Option<std::time::SystemTime>, Failure> {
     let refuse = |e: String| Failure::Refused(vec![e]);
     let (roots, names) = (Roots::get().map_err(refuse)?, Names::get().map_err(refuse)?);
-    let started = {
+    let retry_failed = RECOVERY_START_FAILED.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let started = if retry_failed {
+        say("the last start to finish a keyboard update wasn't proved: putting the agent back instead");
+        None
+    } else {
         let _lifecycle = lifecycle::LifecycleLock::take(&names, Duration::from_secs(5)).map_err(refuse)?;
         match lifecycle::check_app_task(&names, &roots).map_err(refuse)? {
-            lifecycle::TaskCheck::Ours { enabled: true, .. } => {
-                ak820_agent::platform::windows::task::start(ak820_agent::platform::windows::task::ROOT, &names.app_task).map_err(refuse)?;
-                true
+            lifecycle::TaskCheck::Ours { enabled: true, .. } if lifecycle::copy_path(&roots).is_file() => {
+                let when = std::time::SystemTime::now();
+                match ak820_agent::platform::windows::task::start(ak820_agent::platform::windows::task::ROOT, &names.app_task) {
+                    Ok(()) => Some(when),
+                    Err(e) => {
+                        say(&format!("starting the agent's task to finish a keyboard update: {e}: putting the agent back instead"));
+                        None
+                    }
+                }
             }
             lifecycle::TaskCheck::Foreign(why) => return Err(refuse(why)),
-            _ => false,
+            _ => None,
         }
     };
-    if started {
+    if started.is_some() {
         say("a keyboard update is unfinished: started the agent as it is, to finish it");
-        return Ok(true);
+        return Ok(started);
     }
-    say("a keyboard update is unfinished and the agent's task is missing or off: putting it back");
+    say("a keyboard update is unfinished: putting the agent back (its task, its copy, its flasher), to finish it");
     lifecycle::switch_on(&daemon_source(), &verify, say)?;
     install_flasher(say).map_err(|e| Failure::Refused(vec![e]))?;
-    Ok(false)
+    Ok(None)
 }
 
-/// The agent started for recovery, proved running within 20 s (a task's
-/// start only dispatches it).
-fn await_recovery_agent() -> Result<(), Failure> {
+/// The agent started for recovery, proved running within 20 s, positively:
+/// a status written since the start by the process it names (a task's
+/// start only dispatches it). Not proved: said, and the next Repair
+/// reinstalls.
+fn await_recovery_agent(since: std::time::SystemTime) -> Result<(), Failure> {
     for _ in 0..40 {
-        if crate::firmware::agent_running(&AgentStatus::read()) {
+        if crate::firmware::agent_proven(since) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    Err(Failure::Refused(vec!["The agent was started to finish a keyboard update, but it isn't running: see the log.".into()]))
+    RECOVERY_START_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+    Err(Failure::Refused(vec![
+        "The agent was started to finish a keyboard update, but it didn't report running: Repair puts it back.".into(),
+    ]))
 }
 
 /// Switch on (or Repair) or off, on a worker.
@@ -399,18 +421,18 @@ pub fn switch(on: bool) {
             // rounds, 3).
             let r = crate::firmware::under_board_lock(|| {
                 if crate::firmware::needs_recovery_start() {
-                    start_for_recovery(&say).map(|started| (started, true))
+                    start_for_recovery(&say)
                 } else {
                     lifecycle::switch_on(&daemon_source(), &verify, &say)
                         .and_then(|_| install_flasher(&say).map_err(|e| Failure::Refused(vec![e])))
-                        .map(|_| (false, false))
+                        .map(|_| None)
                 }
             })
             .unwrap_or_else(|| Err(Failure::Refused(vec![crate::firmware::HELD.into()])));
             // A start is only a dispatch: proved by the agent running, waited
             // for outside the lock (its recovery takes it).
             match r {
-                Ok((true, _)) => await_recovery_agent(),
+                Ok(Some(since)) => await_recovery_agent(since),
                 Ok(_) => Ok(()),
                 Err(e) => Err(e),
             }

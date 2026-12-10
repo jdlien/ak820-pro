@@ -395,6 +395,15 @@ impl crate::firmware::pipeline::Board for Device {
     }
 }
 
+impl Device {
+    /// The USB device behind this handle: its location and its arrival time
+    /// (the registry entry the window names in a request), from the device
+    /// tree, opening nothing more.
+    pub fn usb_identity(&self) -> Result<(String, u64), String> {
+        super::usb_tree::device_of_interface(&self.text, path::VID, path::PID)
+    }
+}
+
 /// Find the 2.4G dongle's radio interface (`MI_03`) and open it.
 ///
 /// Chosen by interface, never by trying candidates: the dongle's `MI_00` is

@@ -362,15 +362,14 @@ fn last_request() -> Option<String> {
 
 /// Something of the request is still there to say how it went: itself, its
 /// answer, or its transaction. One with none of them is forgotten.
+/// A look only: the observer's (every two seconds) may fall between the
+/// pointer's write and the request's publication, so it never forgets
+/// anything; the window's reattach does (codex, F4's third round).
 fn known(id: &str) -> bool {
     let inbox = firmware::inbox();
-    let there = !firmware::definitely_absent(&inbox.join(format!("{id}.json")))
+    !firmware::definitely_absent(&inbox.join(format!("{id}.json")))
         || !firmware::definitely_absent(&inbox.join(format!("{id}.refused")))
-        || !firmware::definitely_absent(&firmware::state_dir().join(id));
-    if !there {
-        forget_last_request(id);
-    }
-    there
+        || !firmware::definitely_absent(&firmware::state_dir().join(id))
 }
 
 /// An update's result the owner hasn't seen: ended in this app's model, or
@@ -812,7 +811,15 @@ pub fn reattach(status: &AgentStatus) {
         // followed, so its Cancel is there.
         u.step = Step::Waiting(id);
         u.following = true;
-    } else if let Some(id) = last_request().filter(|id| firmware::recoverable().as_deref() != Some(id.as_str()) && known(id)) {
+    } else if let Some(id) = last_request().filter(|id| {
+        // A pointer to nothing at all is forgotten here, on the window's own
+        // look: no download of this app's can be publishing meanwhile (the
+        // model is idle).
+        if !known(id) {
+            forget_last_request(id);
+        }
+        firmware::recoverable().as_deref() != Some(id.as_str()) && known(id)
+    }) {
         // The last request this app published, its result not yet seen (the
         // app closed before it ended): followed to its end, so the window
         // says how it ended (codex, F4's first round, 10).

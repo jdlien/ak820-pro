@@ -156,6 +156,10 @@ pub fn plain_paths(flasher: &Path) -> Result<(), String> {
     // The longest image path the agent passes: firmware\<a 64-character
     // ID>\image.bin under its folder.
     let longest_image = super::default_dir().join("firmware").join("x".repeat(64)).join("image.bin");
+    // And the longest evidence it writes there: its result's temporary in
+    // a late attempt, named with its PID (codex, F4's third round): one
+    // that fails after programming would hold the update.
+    let longest_evidence = super::default_dir().join("firmware").join("x".repeat(64)).join("attempt-99").join(".writer-result.json.4294967295.tmp");
     for p in [flasher.to_path_buf(), super::default_dir()] {
         let s = p.to_string_lossy();
         if !s.is_ascii() {
@@ -164,7 +168,7 @@ pub fn plain_paths(flasher: &Path) -> Result<(), String> {
             ));
         }
     }
-    for p in [flasher.to_path_buf(), longest_image] {
+    for p in [flasher.to_path_buf(), longest_image, longest_evidence] {
         if p.as_os_str().len() > PATH_MAX {
             return Err(format!(
                 "the path {} is longer than the flasher can take ({PATH_MAX} characters): firmware updates can't run from this Windows account; nothing was changed",
@@ -283,7 +287,28 @@ pub fn flasher_runs(flasher: &Path) -> Result<(), String> {
     // claim: the paths, and the job (codex, F4's first round, 4).
     plain_paths(flasher)?;
     job_limits()?;
+    writer_placed(flasher)?;
     is_our_fork(flasher)
+}
+
+/// Where a writer may run from: a file named `sonixflasher.exe` (what the
+/// app's check for a running writer looks for when a writer's record can't
+/// say), never inside AK820 Agent's own folder, which Velopack replaces and
+/// whose processes it force-stops when it applies an app update (codex, F4's
+/// third round, 2). The agent's copy, beside it, is outside that folder.
+fn writer_placed(flasher: &Path) -> Result<(), String> {
+    if !flasher.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(FLASHER_EXE)) {
+        return Err(format!("the flasher {} must be named {FLASHER_EXE}: nothing was changed", flasher.display()));
+    }
+    let roots = super::identity::Roots::get()?;
+    let image = super::identity::final_path(flasher)?;
+    if super::identity::is_under(&image, &roots.velopack) {
+        return Err(format!(
+            "the flasher {} is AK820 Agent's own, which its updates replace and stop: run the agent's copy or a build of your own; nothing was changed",
+            flasher.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The flasher answers `--version` with our fork's Windows banner.
@@ -430,6 +455,19 @@ mod tests {
 
     #[test]
     fn a_flasher_that_isnt_our_fork_is_refused() {
+        // Placed where a writer may run: named so, and not in the app's own
+        // folder (the repo's build, where there is one, passes).
+        assert!(writer_placed(Path::new(r"C:\Windows\System32\where.exe")).is_err(), "not named sonixflasher.exe");
+        if let Ok(roots) = super::super::identity::Roots::get() {
+            let bundled = roots.velopack.join("current").join(FLASHER_EXE);
+            if bundled.is_file() {
+                assert!(writer_placed(&bundled).is_err(), "the app's own flasher, under Velopack's folder");
+            }
+        }
+        let fork = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("SonixFlasherC").join(FLASHER_EXE);
+        if fork.is_file() {
+            assert_eq!(writer_placed(&fork), Ok(()));
+        }
         assert!(flasher_runs(Path::new(r"C:\Windows\System32\where.exe")).is_err());
         assert!(flasher_runs(Path::new(r"C:\no\such\sonixflasher.exe")).is_err());
         assert!(is_our_fork(Path::new(r"C:\Windows\System32\where.exe")).is_err());

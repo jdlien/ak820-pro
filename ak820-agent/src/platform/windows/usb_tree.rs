@@ -139,6 +139,13 @@ pub fn usb_devices(vid: u16, pid: u16) -> Result<Vec<(String, u64)>, String> {
 /// its location, through the interface's node and its parents, up to the
 /// node that is the USB device with this VID and PID.
 pub fn location_of_interface(path: &str, vid: u16, pid: u16) -> Result<String, String> {
+    device_of_interface(path, vid, pid).map(|(location, _)| location)
+}
+
+/// [`location_of_interface`], with that USB device's arrival time (its
+/// registry entry, as [`usb_devices`] gives it): the identity of the very
+/// device behind an open handle (codex, F4's third round, 1).
+pub fn device_of_interface(path: &str, vid: u16, pid: u16) -> Result<(String, u64), String> {
     let w = wide(path);
     let mut size = 0u32;
     let mut ty = DEVPROPTYPE::default();
@@ -156,7 +163,9 @@ pub fn location_of_interface(path: &str, vid: u16, pid: u16) -> Result<String, S
             break;
         }
         if instance_id(parent).is_some_and(|pid_| is_device(&pid_, vid, pid)) {
-            return first_location(parent).ok_or_else(|| format!("{path}: its USB device's location can't be read"));
+            let location = first_location(parent).ok_or_else(|| format!("{path}: its USB device's location can't be read"))?;
+            let at = arrival(parent).ok_or_else(|| format!("{path}: its USB device's arrival time can't be read"))?;
+            return Ok((location, at));
         }
         node = parent;
     }
@@ -189,6 +198,21 @@ mod tests {
     #[test]
     fn listing_a_vid_and_pid_that_isnt_there_is_empty() {
         assert_eq!(usb_devices(0x0c45, 0x7141).unwrap(), Vec::new());
+    }
+
+    /// Where the keyboard is on USB: the walk up from each of its HID
+    /// interfaces reaches the very device the tree lists, its location and
+    /// its arrival both (the identity a request names). Nothing opened.
+    #[test]
+    fn the_keyboards_interfaces_lead_to_its_location_and_arrival() {
+        let (vid, pid) = (crate::hid::VID, crate::hid::PID);
+        let devices = usb_devices(vid, pid).unwrap();
+        let [listed] = devices.as_slice() else { return };
+        let ifs = super::super::device::interfaces(vid, pid).unwrap();
+        assert!(!ifs.is_empty());
+        for i in &ifs {
+            assert_eq!(&device_of_interface(i.path(), vid, pid).unwrap(), listed, "{}", i.path());
+        }
     }
 
     /// Where a 2.4G dongle (a composite USB device) is plugged in: it's

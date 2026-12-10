@@ -262,12 +262,13 @@ fn hook_uninstall() {
     // The board lock first, then the lifecycle lock, as the window's switch
     // takes them: no update can be claimed between the last look and the
     // cleanup, and none runs under it (codex, F4's second round, 1). Within
-    // Velopack's hook budget (about 60 s, W1): up to 20 s for the board, 30 s
-    // for a switch under way. Without both, or with an update unfinished,
+    // Velopack's hook budget (about 60 s, W1): up to 15 s for the board and
+    // 20 s for a switch under way, leaving the rest for closing the other
+    // windows and stopping the agent. Without both, or with an update unfinished,
     // the agent, its task and its flasher are left: the agent's own cleanup
     // removes them once no update is its to finish.
-    let board = ak820_agent::platform::windows::radio_lock::take_board_waiting(Duration::from_secs(20));
-    let lock = lifecycle::LifecycleLock::take(&names, Duration::from_secs(30));
+    let board = ak820_agent::platform::windows::radio_lock::take_board_waiting(Duration::from_secs(15));
+    let lock = lifecycle::LifecycleLock::take(&names, Duration::from_secs(20));
     close_other_instances();
     match (&board, &lock) {
         (Ok(Some(_)), Ok(lock)) if !ak820_agent_app::firmware::bundle_busy() => {

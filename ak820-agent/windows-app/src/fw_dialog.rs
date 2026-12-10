@@ -383,6 +383,9 @@ struct Dialog {
     /// The offer the page shows (the keyboard's build and the feed as it
     /// was): what Update installs, never the feed as it is at the click.
     offered: Option<Offered>,
+    /// The keyboard (its build and its port and arrival) the page's choices
+    /// were made for.
+    choices_for: Option<(String, Option<(String, u64)>)>,
     polled_at: Instant,
 }
 
@@ -425,6 +428,27 @@ fn refresh(force_seen: bool) {
             }
         }
         with(|d| d.polled_at = Instant::now());
+    }
+    // The page's choices (the screen type, "without my macros") belong to
+    // the keyboard they were made for: another keyboard (another arrival,
+    // even of the same build at the same port) gets them back at their
+    // defaults on a new page, never inherits them (codex, F4's third round,
+    // 1).
+    if let Some(seen) = with(|d| d.seen.clone()) {
+        let now = on_screen(&fw_update::lock(), &seen);
+        let key = now.as_ref().map(|o| (o.token.clone(), o.keyboard.clone()));
+        let default_flavor = now
+            .as_ref()
+            .and_then(|o| fw_update::running(&o.feed.release, &o.token))
+            .map_or_else(|| "daily".to_string(), |(_, f)| f);
+        with(|d| {
+            if key.is_some() && d.choices_for != key {
+                d.choices_for = key;
+                d.flavor = default_flavor;
+                d.drop_macros = false;
+                d.shown = None;
+            }
+        });
     }
     let Some((seen, flavor, drop_macros, shown)) = with(|d| (d.seen.clone(), d.flavor.clone(), d.drop_macros, d.shown.clone())) else { return };
     let (want, offered) = {
@@ -602,6 +626,7 @@ pub fn show(owner: HWND) {
             drop_macros: false,
             seen,
             seen_at: Instant::now(),
+            choices_for: offered.as_ref().map(|o| (o.token.clone(), o.keyboard.clone())),
             offered,
             polled_at: Instant::now() - Duration::from_secs(1),
         })
@@ -610,11 +635,16 @@ pub fn show(owner: HWND) {
     if let Err(e) = r {
         crate::log::line(&format!("the firmware window: {e}"));
     }
-    DIALOG.with(|d| *d.borrow_mut() = None);
-    // Closed on an ended update, or one that never began: cleared, as Close
-    // does on the Mac; one under way is followed again when it reopens.
+    // What the window last showed: an end is acknowledged only if its page
+    // was on screen (the model may have ended a moment after the last page
+    // was drawn; codex, F4's third round).
+    let last = DIALOG.with(|d| d.borrow_mut().take()).and_then(|d| d.shown).map(|s| s.kind);
+    // Closed on an ended update it showed, or one that never began: cleared,
+    // as Close does on the Mac; one under way, or an end not yet shown, is
+    // followed again when it reopens (the Firmware row's "Result…").
     let mut u = fw_update::lock();
-    if matches!(u.step, Step::Idle | Step::Failed(_) | Step::Finished(..)) {
+    let showed_end = last == Some(Kind::Ended);
+    if matches!(u.step, Step::Idle | Step::Failed(_)) || (matches!(u.step, Step::Finished(..)) && showed_end) {
         u.reset();
     }
     drop(u);

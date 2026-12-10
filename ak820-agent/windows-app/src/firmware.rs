@@ -62,6 +62,30 @@ pub fn agent_running(status: &AgentStatus) -> bool {
     }
 }
 
+/// The agent proved running since `since`, positively: its status written
+/// after then, by a process alive under the status's PID, named as the
+/// agent, created when the status says (`pid_created`, required). Nothing
+/// that can't be looked at counts (codex, F4's third round, 4).
+pub fn agent_proven(since: std::time::SystemTime) -> bool {
+    let status = AgentStatus::read();
+    let (Some(pid), Some(created)) =
+        (status.get("pid").and_then(|p| p.parse::<u32>().ok()), status.get("pid_created").and_then(|c| c.parse::<u64>().ok()))
+    else {
+        return false;
+    };
+    if !status.modified.is_some_and(|m| m > since) {
+        return false;
+    }
+    match Proc::try_open(pid) {
+        Ok(p) => {
+            !p.exited()
+                && p.created() == Some(created)
+                && p.image().ok().is_some_and(|i| i.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(lifecycle::DAEMON_EXE)))
+        }
+        Err(_) => false,
+    }
+}
+
 /// Any process named like our flasher, anyone's: what decides when a
 /// writer's own record can't (a damaged record, or a writer started and not
 /// yet recorded). None running proves no writer runs; one that can't be
@@ -81,7 +105,8 @@ fn writer_may_run(attempt: &Path) -> bool {
     let w = match evidence::writer(attempt) {
         Ok(Some(w)) => w,
         Ok(None) => {
-            let settled = !definitely_absent(&attempt.join(evidence::NOT_STARTED)) || !definitely_absent(&attempt.join(evidence::RESULT));
+            // Settled only by what is positively there: a failed look proves nothing.
+            let settled = is_file(&attempt.join(evidence::NOT_STARTED)) || is_file(&attempt.join(evidence::RESULT));
             return !settled && any_flasher_process();
         }
         Err(_) => return any_flasher_process(),
@@ -100,19 +125,24 @@ fn writer_may_run(attempt: &Path) -> bool {
 /// both count.
 struct OnDisk {
     running_journal: bool,
+    /// A journal (or the folder of them) that can't be read: it may be one in
+    /// flight, so Off waits; it holds nothing else, or a damaged old record
+    /// would hold On, Repair and app updates for good (codex, F4's third
+    /// round, 3). The agent's recovery keeps the update itself blocked.
+    unreadable: bool,
     writer: bool,
 }
 
 fn on_disk() -> OnDisk {
-    let mut seen = OnDisk { running_journal: false, writer: false };
+    let mut seen = OnDisk { running_journal: false, unreadable: false, writer: false };
     let root = state_dir();
     let entries = match std::fs::read_dir(&root) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return seen,
-        Err(_) => return OnDisk { running_journal: true, writer: any_flasher_process() },
+        Err(_) => return OnDisk { running_journal: false, unreadable: true, writer: any_flasher_process() },
     };
     for e in entries {
-        let Ok(e) = e else { return OnDisk { running_journal: true, writer: any_flasher_process() } };
+        let Ok(e) = e else { return OnDisk { running_journal: false, unreadable: true, writer: any_flasher_process() } };
         let name = e.file_name().to_string_lossy().to_string();
         if !txn::valid_id(&name) {
             continue;
@@ -127,7 +157,7 @@ fn on_disk() -> OnDisk {
             Ok(txn::JournalState::Missing) => {}
             // A journal that can't be read may be one in flight: Off waits
             // (the agent's recovery holds it for the owner).
-            _ => seen.running_journal = true,
+            _ => seen.unreadable = true,
         }
         // What can't be listed can't be told: any flasher running decides.
         match std::fs::read_dir(&dir) {
@@ -174,7 +204,8 @@ pub fn busy() -> bool {
 /// agent gone: Off would remove the task that finishes it (its restore).
 /// On and Repair stay possible then, to start the agent that finishes it.
 pub fn off_blocked() -> bool {
-    busy() || on_disk().running_journal
+    let d = on_disk();
+    busy() || d.running_journal || d.unreadable
 }
 
 /// An update unfinished on disk with no agent running to finish it, and no
