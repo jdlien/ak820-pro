@@ -279,6 +279,12 @@ resident but the agent.
   warning with the facts, not a lock. The agent's own refusals stay the
   backstop: the RTC transaction refuses an unknown protocol before any SET
   (`transaction.rs:374`).
+  **Retired from 0.6.3 (12-10):** since 0.6.2 the app updates the
+  keyboard's firmware itself, so a warning before the app update put owners
+  off the very update that brings the firmware's. The app no longer stops
+  for `<ak820:minimumFirmware>`; its Firmware row offers the keyboard's
+  update after the app update. Feed items still carry the element for the
+  apps before 0.6.3, which still warn.
 - **Checks while the window is closed** (decided 12-07): Sparkle runs only
   in the app, and the agent, not the app, starts at login. So once a week
   the daemon opens the app hidden for a background check (`open -g -j` with

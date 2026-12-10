@@ -32,37 +32,20 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         return "Checked " + f.localizedString(for: d, relativeTo: Date())
     }
 
-    /// The firmware guard (plans/MAC-APP-PLAN.md): the agent and the firmware
-    /// move together, so an item names the oldest firmware it needs
-    /// (`<ak820:minimumFirmware>`). Over an older or unidentified keyboard it
-    /// asks; it never decides on its own. Declining skips the item this time.
+    /// Before an update installs. Never under a firmware update, this
+    /// account's or another's: the bundle is shared, and replacing it would
+    /// restart the agent that runs it, or pull the flasher from under it.
+    ///
+    /// An item still names the oldest firmware it needs
+    /// (`<ak820:minimumFirmware>`, for apps before 0.6.3, which stopped here
+    /// with a warning), but this app doesn't stop for it: the firmware is
+    /// updated from the app itself, so the app update comes first, and its
+    /// Firmware row then offers the keyboard's update.
     nonisolated func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
-        // Never under a firmware update, this account's or another's: the
-        // bundle is shared, and replacing it would restart the agent that
-        // runs it, or pull the flasher from under it.
         let busy: Bool = MainActor.assumeIsolated { FirmwareUpdater.bundleBusy() }
         if busy {
             throw NSError(domain: "com.jdlien.ak820pro.app", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "Not now: the keyboard's firmware is being updated."])
-        }
-        let needed = (item.propertiesDictionary["ak820:minimumFirmware"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let needed, !needed.isEmpty else { return }
-        let proceed: Bool = MainActor.assumeIsolated {
-            let status = AgentStatus.read()
-            let running = status.currentBuildToken.flatMap { Model.releases[$0] }
-            if let running, Updates.compare(running, needed) >= 0 { return true }
-            let alert = NSAlert()
-            alert.messageText = "This update needs keyboard firmware \(needed) or later"
-            alert.informativeText = running.map { "Your keyboard runs \($0). Flash \(needed) first, or the clock and now playing may stop working until you do." }
-                ?? "AK820 Agent can't tell which firmware your keyboard runs (connect it by USB to check). With older firmware, the clock and now playing may stop working until you flash \(needed)."
-            alert.addButton(withTitle: "Not Now")
-            alert.addButton(withTitle: "Show the Update")
-            NSApp.activate(ignoringOtherApps: true)
-            return alert.runModal() == .alertSecondButtonReturn
-        }
-        if !proceed {
-            throw NSError(domain: "com.jdlien.ak820pro.app", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Skipped: this update needs keyboard firmware \(needed) or later."])
         }
     }
 
