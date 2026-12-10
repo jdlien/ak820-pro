@@ -63,15 +63,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // --snapshot PATH: draw the window into a PNG and quit (for design review).
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             let path = args[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                // In front and key, as a user sees it: a background window
-                // greys its controls (the switch read as off).
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.windows.first(where: { $0.isVisible })?.makeKeyAndOrderFront(nil)
-            }
             // With --settings, the settings window, once it has read the
             // keyboard.
             let settings = args.contains("--settings")
+            DispatchQueue.main.asyncAfter(deadline: .now() + (settings ? 1.5 : 0.5)) {
+                // In front and key, as a user sees it: a background window
+                // greys its controls (the switch read as off).
+                NSApp.activate(ignoringOtherApps: true)
+                let shown = NSApp.windows.filter { $0.isVisible }
+                ((settings ? shown.first(where: { $0.title == "Keyboard Settings" }) : nil) ?? shown.first)?
+                    .makeKeyAndOrderFront(nil)
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + (settings ? 4 : 1.5)) {
                 let shown = NSApp.windows.filter { $0.isVisible }
                 if let w = (settings ? shown.first(where: { $0.title == "Keyboard Settings" }) : nil) ?? shown.first,
