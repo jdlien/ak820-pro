@@ -3,6 +3,43 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
+## One firmware for both screens (2026-12-10) -- an idea; not built
+
+Releases ship two builds: daily, for the panel JD's and gremlin's boards
+have (fpb's "other" one), and fpb, for the panel fpb's port was written
+for (mounted 180° and not inverted: `docs/display.md`, "Panel variant").
+- **The app:** an owner on one of our releases is never asked. The build
+  token names the flavour, so the update keeps it. The window asks only for
+  a dev build, or a build no release names.
+- **The first install:** from stock, with `flash.sh`, nothing reports
+  anything, so a stranger guesses, and if the screen comes up upside down
+  and inverted, flashes the other file.
+
+**Detecting it.** The panel is wired write-only. SPI0's MISO (P3.1) isn't
+connected to it (`docs/sn32f299.md`, the pin table), so the controller's
+ID can't simply be read. Two leads:
+- **Its SDA may be bidirectional.** ST7789-family panels in their 4-line
+  serial mode read back on SDA. A read of RDDID (`0x04`), bit-banged with
+  P3.2 turned to input after the command, might return the ID. That helps
+  only if the two revisions report different IDs, which needs a board with
+  the other panel to compare; white and black both have the default one.
+- **AJAZZ's stock firmware drives both revisions,** if one image does. If
+  so, it tells them apart somehow: an ID read, or a strap on the board.
+  fpb's stock images and notes might show which.
+
+**Without detecting it: the orientation as a setting.** One build chooses
+MADCTL and INVON at boot from a saved setting, flipped from the keyboard
+by a held combo (an upside-down, inverted menu is hard to read). The
+setting is kept across updates, in the live settings record that the app
+and `flash.sh` restore. Then a release ships one file, the first install
+needs at most one key press, and the app never asks.
+
+The cost:
+- **The firmware:** the display's init at run time, a combo, and the
+  setting. EEPROM is full, so find a spare bit in the live record first.
+- **The release scripts:** one build instead of two.
+- **Both apps:** the screen question only for builds from before this.
+
 ## Firmware updates from AK820 Agent (2026-12-08) -- wanted, after v0.6.0; not built
 
 **Why:** the app's update guard tells an owner "this update needs keyboard
