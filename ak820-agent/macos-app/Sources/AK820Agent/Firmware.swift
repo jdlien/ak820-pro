@@ -78,6 +78,11 @@ final class FirmwareUpdater: ObservableObject {
     @Published var progress = ""
     /// The release being installed, for the window's own lines.
     @Published var tag = ""
+    /// A failed update's stage and reason, from its journal: decisions are
+    /// made on these, never on the window's wording (which changed once and
+    /// silently hid Restore Again).
+    @Published var failedAt: String?
+    private var failedWhy = ""
     @Published var notes: [String] = []
     @Published var cancelling = false
     /// The offer (keyboard build, target, flavour) whose last update stopped
@@ -254,8 +259,10 @@ final class FirmwareUpdater: ObservableObject {
             switch j.phase {
             case .word(let w):
                 phase = w
-            case .failed(_, let why):
+            case .failed(let at, let why):
                 phase = "failed"
+                failedAt = at
+                failedWhy = why
                 progress = "The update stopped: \(why)"
             case .held(let why):
                 phase = "held"
@@ -305,7 +312,7 @@ final class FirmwareUpdater: ObservableObject {
                 phase = "cancelled"
                 progress = Self.cancelledText
             }
-            if phase == "failed" && progress.contains("the macros use") { macrosWontFitFor = startedFor }
+            if phase == "failed" && failedWhy.contains("the macros use") { macrosWontFitFor = startedFor }
             if phase == "done" { macrosWontFitFor = nil }
             timer?.invalidate()
             // Done, but with the macros skipped though the owner never agreed:
@@ -758,7 +765,7 @@ final class FirmwareUpdater: ObservableObject {
     /// Whether the agent can try the ended update again.
     var canRetry: Bool {
         guard case .finished(let id, let ok) = step, !ok else { return false }
-        guard phase == "held" || progress.hasPrefix("Stopped (restoring)") else { return false }
+        guard phase == "held" || (phase == "failed" && failedAt == "restoring") else { return false }
         // As the Finish picker judges it: never over a later flash.
         guard let journals = Self.allJournals(), let j = journals.first(where: { $0.0 == id })?.1 else { return false }
         return !Self.superseded(id, j, among: journals)
@@ -769,6 +776,8 @@ final class FirmwareUpdater: ObservableObject {
     func reset() {
         timer?.invalidate()
         tag = ""
+        failedAt = nil
+        failedWhy = ""
         startedFor = nil
         reached = 0
         step = .idle
