@@ -387,6 +387,15 @@ $packArgs = @(
     "--channel", "win",
     "--outputDir", $Out
 ) + $SignArgs
+# The release's notes, shown in the app's "ready to install" dialog: windows-app\release-notes\
+# <version>.md for a release (required), the release's own for a dev build when there is one.
+$notesFile = Join-Path $AppDir "release-notes\$appVersion.md"
+if (Test-Path $notesFile) {
+    $packArgs += @("--releaseNotes", $notesFile)
+    Note "release notes: $notesFile"
+} elseif (-not $Dev) {
+    throw "no release notes at $notesFile"
+}
 Step "vpk pack"
 Invoke-Checked "vpk pack" { vpk @packArgs }
 $Package = Join-Path $Out "$PackId-$Version-full.nupkg"
