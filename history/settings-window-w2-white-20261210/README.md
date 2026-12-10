@@ -40,3 +40,9 @@ every setting restored and read back. The app and agent from `36741b1`.
 
 Through the socket: a change sent 9 s ago is refused ("came too late to
 apply"), one without its time refused, the screen level unchanged at 100%.
+
+## 16:20: the app and agent from `2e1bf56`
+
+Codex's third round taken (host only; the firmware stays `fc6f70f819`). A
+look (`{"op":"describe","look":true}`) reads white as before, the screen
+100%, the orientation Standard; a look-only flush answers ok.

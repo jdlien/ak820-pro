@@ -12,8 +12,10 @@ AK820 Agent" and "One firmware for both screens" (`plans/BACKLOG.md`).
   `f93fba5`, `36741b1`). The window edits every setting live; the
   orientation is in its Troubleshooting section and in the menu's
   Diagnostics.
-- **Codex on the code:** round 1 (six findings) and round 2 (five) taken;
-  round 3, a narrow verify, running.
+- **Codex on the code:** three rounds, every finding taken (six, five,
+  three; the last round's were a stale change across a pause and a keyboard
+  swapped in under the window). No more rounds before JD's use: the app and
+  agent on JD's Mac are from `2e1bf56`.
 - **The dev build has no room** (358 B spare before W2's ~1.3 KB), so white
   runs `build.sh jump`: daily plus the bootloader jump alone. On white since
   16:06: `fc6f70f819`'s (`0xdd1bd7a1`), the app and agent from `36741b1`

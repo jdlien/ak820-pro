@@ -8,6 +8,16 @@ look there for the detail behind anything summarized here.
 
 ## Where things stand
 
+**In progress since 12-10: the settings window and the screen's orientation**
+([`SETTINGS-WINDOW-PLAN.md`](SETTINGS-WINDOW-PLAN.md), its Status first).
+AK820 Agent's Keyboard Settings edits every live setting through the agent
+(a socket; HC_PROFILES sub 9, one field at a time), and the orientation
+(Standard, Flipped) is a setting in the window and in the menu's
+Diagnostics. Built and on white (firmware branch `settings-window`, a
+`build.sh jump` build: dev no longer fits), codex's three code rounds taken.
+Owed: JD's eye on the flip's repaint and his use of the window, the hand
+gates, S0, Windows (Warren), the release (firmware v0.7.0).
+
 **v0.6.2, released 12-10 on both platforms: firmware updates from the app.**
 The Mac (F2, F3) and Windows (F4, Warren's) run one shared update core
 (`ak820-agent/src/firmware/`). Each platform was proven on its own keyboard:
