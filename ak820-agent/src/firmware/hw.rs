@@ -95,6 +95,10 @@ pub struct Hw<'a> {
     /// The F2 gate's forced checksum failure on this update's first attempt
     /// (a debug build's `--test-flip` only).
     pub test_flip: bool,
+    /// The keyboard the request named, by its registry entry: the wait for
+    /// update mode takes only it as its source (codex, F4's third round, 1).
+    /// None where no request names one (the CLI, the Mac's app for now).
+    pub source_id: Option<u64>,
 }
 
 impl Hw<'_> {
@@ -129,7 +133,10 @@ impl Hardware for Hw<'_> {
         // The source keyboard by its registry entry: only it, seen at its
         // location, keeps the continuity window open (F2's fourth verify, 1).
         let source = match UsbSnapshot::now()?.keyboards.as_slice() {
-            [(l, id)] if l == location => *id,
+            [(l, id)] if l == location && self.source_id.is_none_or(|want| want == *id) => *id,
+            [(l, _)] if l == location => {
+                return Err("the keyboard at its location isn't the one the request named (it was replaced since): nothing was written".into())
+            }
             other => return Err(format!("the keyboard isn't alone at its location: {other:?}")),
         };
         // The BUSY minute on the clock that counts sleep.

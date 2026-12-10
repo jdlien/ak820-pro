@@ -810,7 +810,7 @@ fn run(
             note(format!("{tid}: {m}"));
             set_status(&tid, "resuming", m);
         };
-        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
+        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false, source_id: None };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m))?;
         settle(&t.dir, &flasher, &say);
         note(format!("{tid}: {}", txn::phase_name(&p)));
@@ -851,7 +851,7 @@ fn run(
             note(format!("{rid}: {m}"));
             set_status(rid, "retrying", m);
         };
-        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false };
+        let hw = Hw { board: None, flasher: flasher.clone(), txn_dir: None, say: &say, prompt: String::new(), left: std::cell::Cell::new(true), test_flip: false, source_id: None };
         let p = finish::finish(&mut t, &hw, &feed::UPDATE_KEY, None, true, &finish::Timing::default(), &mut |m| say(m));
         settle(&t.dir, &flasher, &say);
         return p.map(|p| format!("{rid}: {}", txn::phase_name(&p)));
@@ -923,6 +923,23 @@ fn run_request(
     }
     set_status(id, "claimed", "opening the keyboard");
     let dev = plat::open_board().map_err(|e| format!("the keyboard: {e}"))?;
+    // The board opened is the keyboard the window showed: the USB device
+    // behind this very handle, at the request's port with its registry
+    // entry, checked before any backup (codex, F4's third round, 1). The
+    // wait for update mode takes only it as its source (Hw::source_id).
+    #[cfg(windows)]
+    if let Some(want) = app.request.source_id {
+        match dev.usb_identity() {
+            Ok((at, id)) if at == app.request.location && id == want => {}
+            Ok(_) => {
+                return Err(
+                    "the keyboard opened isn't the one the window showed (it was replaced since): nothing was changed; start the update again"
+                        .into(),
+                )
+            }
+            Err(e) => return Err(format!("the keyboard's identity: {e}")),
+        }
+    }
     let say = |m: &str| {
         note(format!("{id}: {m}"));
         let phase = txn::read_journal(&root.join(id)).map(|j| txn::phase_name(&j.phase)).unwrap_or("claimed");
@@ -939,6 +956,7 @@ fn run_request(
         ),
         left: std::cell::Cell::new(false),
         test_flip: false,
+        source_id: app.request.source_id,
     };
     let stamp = crate::logfile::stamp(&plat::SystemHost);
     let inp = pipeline::Inputs {

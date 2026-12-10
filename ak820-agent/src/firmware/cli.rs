@@ -314,6 +314,7 @@ fn recover_cli(
             prompt: String::new(),
             left: std::cell::Cell::new(true),
             test_flip: false,
+            source_id: None,
         };
         let p = finish::finish(&mut t, &hw, key, None, true, &finish::Timing::default(), &mut |m| say(m))?;
         crate::firmware::agent::settle(&t.dir, flasher, &say);
@@ -459,6 +460,7 @@ pub fn firmware_retry(flags: &[&str]) -> Result<(), String> {
         prompt: String::new(),
         left: std::cell::Cell::new(true),
         test_flip: false,
+        source_id: None,
     };
     let p = finish::finish(&mut t, &hw, &f.key, None, true, &finish::Timing::default(), &mut |m| say(m))?;
     crate::firmware::agent::settle(&dir, &f.flasher, &say);
@@ -565,6 +567,7 @@ pub fn firmware_update(flags: &[&str]) -> Result<(), String> {
         prompt: crate::firmware::hw::update_mode_prompt(crate::firmware::feed::tag_of(token, &feed_bytes, sig_text.trim(), &f.key).as_deref()),
         left: std::cell::Cell::new(false),
         test_flip: f.test_flip,
+        source_id: None,
     };
     println!("updating build 0x{token:08x} at USB location {location} to {tag} ({id})");
     let dir = root.join(&id);
