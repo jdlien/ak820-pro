@@ -1,0 +1,11 @@
+keyboard id 4518973949
+09:21:25 request sid-right-1796916085: 0xd9f6c353 at 51589632 to v0.6.99 (via-dev-b4e2960b4f-20261208-121033.bin)
+== right (4518973949):
+  transaction: {'failed': {'at': 'verified', 'why': "the firmware feed's signature doesn't verify"}} (decision journal.json )
+  log: 2026-12-10 09:21:26 firmware: sid-right-1796916085: updating to v0.6.99 (daily)
+  log: 2026-12-10 09:21:26 firmware: sid-right-1796916085: not flashed: Stopped(Failed { at: "verified", why: "the firmware feed's signature doesn't verify" })
+09:21:28 request sid-wrong-1796916088: 0xd9f6c353 at 51589632 to v0.6.99 (via-dev-b4e2960b4f-20261208-121033.bin)
+== wrong (4518973950):
+  refused: the keyboard at that USB port isn't the one the window showed (it was unplugged or replaced since): nothing was opened; start the update again
+  no transaction directory
+  log: 2026-12-10 09:21:29 firmware: [warn] sid-wrong-1796916088: the keyboard at that USB port isn't the one the window showed (it was unplugged or replaced since): nothing was opened; start the update again

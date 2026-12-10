@@ -152,21 +152,32 @@ final class FirmwareUpdater: ObservableObject {
 
     /// The keyboard's USB location as the registry has it (`locationID`),
     /// opening nothing: exactly one, or none.
-    static func keyboardLocation() -> String? {
+    /// The keyboard as the agent's own USB snapshot sees it: its location and
+    /// its registry entry ID (which a replugged or replaced keyboard doesn't
+    /// keep). The request names both, so the agent updates this very
+    /// keyboard or none (as Windows' requests do).
+    static func keyboardIdentity() -> (location: String, id: UInt64)? {
         guard let matching = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary? else { return nil }
         matching["idVendor"] = 0x0C45
         matching["idProduct"] = 0x8009
         var iter: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(iter) }
-        var found: [Int] = []
+        var found: [(location: String, id: UInt64)] = []
         while case let s = IOIteratorNext(iter), s != 0 {
-            if let v = IORegistryEntryCreateCFProperty(s, "locationID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int {
-                found.append(v)
+            var id: UInt64 = 0
+            if let v = IORegistryEntryCreateCFProperty(s, "locationID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int,
+               IORegistryEntryGetRegistryEntryID(s, &id) == KERN_SUCCESS, id != 0 {
+                found.append((String(v), id))
+            } else {
+                // A keyboard that can't be read counts, so one alone is
+                // never assumed.
+                found.append(("", 0))
             }
             IOObjectRelease(s)
         }
-        return found.count == 1 ? String(found[0]) : nil
+        guard found.count == 1, let only = found.first, only.id != 0 else { return nil }
+        return only
     }
 
     /// Download and check the image, then hand the agent its request.
@@ -175,7 +186,7 @@ final class FirmwareUpdater: ObservableObject {
             step = .failed("The firmware release couldn't be read. Try again later.")
             return
         }
-        guard let location = Self.keyboardLocation() else {
+        guard let keyboard = Self.keyboardIdentity() else {
             step = .failed("Connect exactly one AK820 Pro by USB, then try again.")
             return
         }
@@ -203,7 +214,8 @@ final class FirmwareUpdater: ObservableObject {
 
                 let id = "app-\(Int(Date().timeIntervalSince1970))-\(UInt32.random(in: 0...UInt32.max))"
                 let request: [String: Any] = [
-                    "id": id, "source_token": token, "location": location, "tag": feed.tag, "flavor": flavor,
+                    "id": id, "source_token": token, "location": keyboard.location, "source_id": keyboard.id,
+                    "tag": feed.tag, "flavor": flavor,
                     "unknown_confirmed": unknownConfirmed, "macros_dropped_ok": macrosDroppedOK,
                     "expires": Int(Date().timeIntervalSince1970) + 600,
                     "image": image.path, "feed": feedText, "feed_sig": feedSig,

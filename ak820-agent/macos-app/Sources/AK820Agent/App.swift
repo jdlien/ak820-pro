@@ -42,6 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             FileHandle.standardError.write((out + "\n").data(using: .utf8)!)
             exit(out.contains("failed") ? 1 : 0)
         }
+        // The keyboard as a firmware update's request names it (its location
+        // and registry entry ID), printed for a test against the agent's own
+        // USB snapshot; quits.
+        if args.contains("--test-keyboard-identity") {
+            let k = FirmwareUpdater.keyboardIdentity()
+            print(k.map { "location \($0.location) id \($0.id)" } ?? "no single keyboard")
+            exit(k == nil ? 1 : 0)
+        }
         if Updates.shared.background {
             // The agent's weekly nudge: no window, a background check, and
             // Sparkle's own window only if there's an update.
