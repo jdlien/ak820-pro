@@ -19,7 +19,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_Get_Device_Interface_PropertyW,
     CM_Get_Parent, CM_Locate_DevNodeW, CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT,
-    CM_LOCATE_DEVNODE_NORMAL, CR_BUFFER_SMALL, CR_SUCCESS,
+    CM_LOCATE_DEVNODE_NORMAL, CR_BUFFER_SMALL, CR_NO_SUCH_DEVNODE, CR_SUCCESS,
 };
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_InstanceId, DEVPKEY_Device_LastArrivalDate, DEVPKEY_Device_LocationPaths, DEVPROPTYPE,
@@ -60,11 +60,18 @@ fn usb_ids() -> Result<Vec<String>, String> {
     Err("the USB device list kept changing while it was read".into())
 }
 
-/// A device node by its instance ID, if present.
-fn locate(id: &str) -> Option<u32> {
+/// A device node by its instance ID: `None` only when it's gone (no such
+/// node, the tree's own answer); a lookup that fails otherwise is an error,
+/// never taken for a device that left, which could make an incomplete list
+/// look like exactly one (codex, F4's first round).
+fn locate(id: &str) -> Result<Option<u32>, String> {
     let w = wide(id);
     let mut inst = 0u32;
-    (unsafe { CM_Locate_DevNodeW(&mut inst, PCWSTR(w.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } == CR_SUCCESS).then_some(inst)
+    match unsafe { CM_Locate_DevNodeW(&mut inst, PCWSTR(w.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } {
+        CR_SUCCESS => Ok(Some(inst)),
+        CR_NO_SUCH_DEVNODE => Ok(None),
+        cr => Err(format!("{id}: its device node can't be looked up (CONFIGRET {})", cr.0)),
+    }
 }
 
 /// A node's property, of type `want`, as raw bytes.
@@ -120,7 +127,7 @@ pub fn usb_devices(vid: u16, pid: u16) -> Result<Vec<(String, u64)>, String> {
             continue;
         }
         // Gone between the list and now: not present.
-        let Some(inst) = locate(&id) else { continue };
+        let Some(inst) = locate(&id)? else { continue };
         let loc = first_location(inst).ok_or_else(|| format!("{id}: its location can't be read"))?;
         let at = arrival(inst).ok_or_else(|| format!("{id}: its arrival time can't be read"))?;
         found.push((loc, at));
@@ -142,7 +149,7 @@ pub fn location_of_interface(path: &str, vid: u16, pid: u16) -> Result<String, S
         return Err(format!("{path}: its device can't be found (CONFIGRET {})", cr.0));
     }
     let id = split(&utf16(&buf)).into_iter().next().ok_or_else(|| format!("{path}: no instance ID"))?;
-    let mut node = locate(&id).ok_or_else(|| format!("{id}: not present"))?;
+    let mut node = locate(&id)?.ok_or_else(|| format!("{id}: not present"))?;
     for _ in 0..4 {
         let mut parent = 0u32;
         if unsafe { CM_Get_Parent(&mut parent, node, 0) } != CR_SUCCESS {
