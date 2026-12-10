@@ -275,9 +275,12 @@ fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Windows: a move that never replaces (no `MOVEFILE_REPLACE_EXISTING`),
+/// written through, since its directory can't be synced (codex, F4's first
+/// round, 7).
 #[cfg(not(target_os = "macos"))]
 fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::rename(from, to)
+    super::txn::rename_durable(from, to, false)
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {

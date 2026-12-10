@@ -271,6 +271,43 @@ pub fn sync_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A rename that is durable when it returns. On Windows, where a directory
+/// can't be synced, the move itself is written through
+/// (`MOVEFILE_WRITE_THROUGH`: it "does not return until the file is actually
+/// moved on the disk"; codex, F4's first round, 7); `replace` says whether an
+/// existing file may be replaced (a directory never is). Elsewhere `rename`,
+/// the caller syncing the directory after it, as before.
+pub fn rename_durable(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+        let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (f, t) = (w(from), w(to));
+        let flags = if replace { MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING } else { MOVEFILE_WRITE_THROUGH };
+        unsafe { MoveFileExW(windows::core::PCWSTR(f.as_ptr()), windows::core::PCWSTR(t.as_ptr()), flags) }
+            .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = replace;
+        fs::rename(from, to)
+    }
+}
+
+/// After a hard link on Windows: the file's metadata (its new name among
+/// them) flushed through a handle that can write, as `FlushFileBuffers`
+/// needs. Elsewhere the caller syncs the directory.
+fn flush_linked(p: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        OpenOptions::new().append(true).open(p).and_then(|f| f.sync_all()).map_err(|e| io(p, e))?;
+    }
+    #[cfg(not(windows))]
+    let _ = p;
+    Ok(())
+}
+
 /// Write `j` as `<dir>/journal.json`: a temporary file, synced, renamed.
 pub fn write_journal(dir: &Path, j: &Journal) -> Result<(), String> {
     let tmp = dir.join("journal.json.tmp");
@@ -286,7 +323,8 @@ pub fn write_journal(dir: &Path, j: &Journal) -> Result<(), String> {
     let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| io(&tmp, e))?;
     f.write_all(text.as_bytes()).map_err(|e| io(&tmp, e))?;
     f.sync_all().map_err(|e| io(&tmp, e))?;
-    fs::rename(&tmp, dir.join("journal.json")).map_err(|e| io(dir, e))?;
+    drop(f);
+    rename_durable(&tmp, &dir.join("journal.json"), true).map_err(|e| io(dir, e))?;
     sync_dir(dir)
 }
 
@@ -587,12 +625,14 @@ pub fn decide(dir: &Path, want: Decision) -> Result<Decision, String> {
     let _ = fs::remove_file(&mine);
     match linked {
         Ok(()) => {
+            flush_linked(&p)?;
             sync_dir(dir)?;
             Ok(want)
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             // The winner may not have synced the link yet: make it durable
             // before this side acts on it (codex, F1's verify, M3).
+            flush_linked(&p)?;
             sync_dir(dir)?;
             decision(dir)?.ok_or_else(|| format!("{}: there and then gone", p.display()))
         }
