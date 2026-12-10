@@ -1,0 +1,7 @@
+restoring /Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796915965-021771000/backup (build 0xd9f6c353) onto build 0xf14ac342 at USB location 51589632
+keymap restored and read back (0 macro bytes)
+profiles and live settings restored and read back
+build_token              0xf14ac342
+read back vs the 09:19 backup: keymap.json identical
+read back vs the 09:19 backup: lighting.json identical
+read back vs the 09:19 backup: profiles.json identical

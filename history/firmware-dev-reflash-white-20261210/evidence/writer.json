@@ -1,0 +1,14 @@
+{
+  "tool": "sonixflasher 2.0.8-ak820pro.12",
+  "mode": "flash",
+  "pid": 29052,
+  "start_sec": 1796935233,
+  "start_usec": 288621,
+  "sha256": "6f0a6d59dc1eeb63b5e4d7e47699dd55e4a3ee49bfe037612143aa952d02d8d7",
+  "length": 262144,
+  "location": "51589632",
+  "registry_id": 4520334953,
+  "test_flip": -1,
+  "launcher": 29038,
+  "file": "ak820pro-builds/out/via-dev-b4e2960b4f-20261208-121033.bin"
+}

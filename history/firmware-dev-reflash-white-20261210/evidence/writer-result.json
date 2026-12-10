@@ -1,0 +1,17 @@
+{
+  "pid": 29052,
+  "start_sec": 1796935233,
+  "start_usec": 288621,
+  "mode": "flash",
+  "exit": 0,
+  "stage": "done",
+  "cause": "none",
+  "erase_started": true,
+  "programmed": true,
+  "checksum": "ok",
+  "rebooted": true,
+  "sha256": "6f0a6d59dc1eeb63b5e4d7e47699dd55e4a3ee49bfe037612143aa952d02d8d7",
+  "detail": "",
+  "parent": 29038,
+  "ended_sec": 1796935244
+}

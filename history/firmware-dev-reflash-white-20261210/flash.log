@@ -1,0 +1,58 @@
+14:40:33 flashing ak820pro-builds/out/via-dev-b4e2960b4f-20261208-121033.bin (262144 B, 6f0a6d59dc1eeb63b5e4d7e47699dd55e4a3ee49bfe037612143aa952d02d8d7) to update mode at 51589632 id 0x10d6ed669
+Image checked: 262144 bytes, SHA-256 6f0a6d59dc1eeb63b5e4d7e47699dd55e4a3ee49bfe037612143aa952d02d8d7.
+Firmware to flash: /Users/jdlien/code/ak820-pro/ak820pro-builds/out/via-dev-b4e2960b4f-20261208-121033.bin with offset 0x0000, device: 0x0c45/0x7140.
+
+
+Opening device...
+
+Device opened successfully...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0x0000 Received: 0xFFFF.
+Updating Code Option Table from 0x0000 to 0xFFFF
+Device failed to init, re-trying in 3 seconds. Attempt 1 of 5...
+
+Fetching flash version...
+Sonix SN32 Detected.
+
+Checking variant... 290 Detected!
+Current Security level: CS0. Code Security value: 0xFFFF.
+Checking Code Option Table... Expected: 0xFFFF Received: 0xFFFF.
+
+Checking Code Option Table...
+
+Erasing flash from page 0 to page 256...
+Flash erase verified. 
+
+Enabling Program mode...
+Flashing device, please wait...
+programming 0 of 262144 bytes at 1796935240.706
+programming 16384 of 262144 bytes at 1796935240.808
+programming 32768 of 262144 bytes at 1796935240.910
+programming 49152 of 262144 bytes at 1796935241.012
+programming 65536 of 262144 bytes at 1796935241.114
+programming 81920 of 262144 bytes at 1796935241.216
+programming 98304 of 262144 bytes at 1796935241.318
+programming 114688 of 262144 bytes at 1796935241.420
+programming 131072 of 262144 bytes at 1796935241.523
+programming 147456 of 262144 bytes at 1796935241.624
+programming 163840 of 262144 bytes at 1796935241.725
+programming 180224 of 262144 bytes at 1796935241.827
+programming 196608 of 262144 bytes at 1796935241.929
+programming 212992 of 262144 bytes at 1796935242.031
+programming 229376 of 262144 bytes at 1796935242.131
+programming 245760 of 262144 bytes at 1796935242.233
+Flashed File Checksum: 0x63ce
+
+Verifying flash completion...
+Flash completion verified. 
+Flash Verification Checksum: OK!
+Device succesfully flashed!
+
+Flashing done. Rebooting.
+flasher exit 0 14:40:44
+14:40:45 QMK back: 1
