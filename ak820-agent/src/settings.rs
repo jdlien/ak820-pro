@@ -70,7 +70,8 @@ const CLOCKS: [(u8, &str); 6] = [
     (3, "Date"),
     (2, "Off"),
 ];
-const MUSICS: [(u8, &str); 4] = [(0, "Elapsed"), (1, "Remaining"), (2, "Music+clock"), (3, "Off")];
+/// Named in full, as the clock's: the window has room the menu hasn't.
+const MUSICS: [(u8, &str); 4] = [(0, "Elapsed time"), (1, "Time remaining"), (2, "Clock instead"), (3, "Off (hidden)")];
 /// The readout byte (`kb_eeconfig.h`): the view in bits 0-1 (0 reads as
 /// Percent), Icon only in bit 4, the font in bits 2-3.
 const READOUTS: [(u8, &str); 4] = [(1, "Percent"), (2, "Hours of use"), (3, "Both"), (4, "Icon only")];
@@ -250,13 +251,7 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
     if has(PF_CLOCK) {
         let c = rec[PR_CLOCK];
         screen.push(choice("clock", "Clock", &CLOCKS, c & 0x07, "How the dashboard shows the time."));
-        screen.push(choice(
-            "music",
-            "Music",
-            &MUSICS,
-            (c & 0x18) >> 3,
-            "How the dashboard shows a song while one plays: its time so far, its time left, the clock beside it, or no time.",
-        ));
+        screen.push(choice("music", "Music/media info", &MUSICS, (c & 0x18) >> 3, "What the dashboard shows while media plays."));
     }
     if has(PF_BVIEW) {
         let b = rec[PR_BVIEW];
@@ -287,10 +282,10 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
 
     let mut indicators = Vec::new();
     if has(PF_LOCKS) {
-        indicators.push(level("lock_lights", "Lock lights", rec[PR_LOCKS], "How bright the Caps Lock and Win Lock lights are when they're on."));
+        indicators.push(level("lock_lights", "Lock lights", rec[PR_LOCKS], "Brightness of the Caps Lock and Win Lock lights."));
     }
     if has(PF_CHARGING) {
-        indicators.push(level("charging_light", "Charging light", rec[PR_CHARGING], "How bright the light is while the battery charges."));
+        indicators.push(level("charging_light", "Charging light", rec[PR_CHARGING], "Brightness of the battery charging light."));
     }
 
     let mut power = Vec::new();
@@ -703,7 +698,7 @@ mod tests {
         assert_eq!(find(&d, "speed")["swatch"], 152);
         assert_eq!(shown("screen"), "100%");
         assert_eq!(shown("clock"), "12-hour with seconds");
-        assert_eq!(shown("music"), "Remaining");
+        assert_eq!(shown("music"), "Time remaining");
         assert_eq!(shown("readout"), "Both");
         assert_eq!(shown("font"), "10px");
         assert_eq!(shown("lock_lights"), "1%");
