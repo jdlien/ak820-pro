@@ -76,6 +76,8 @@ pub fn main() -> ExitCode {
         ["firmware", "restore", dir, flags @ ..] => return firmware_restore_main(dir, flags),
         ["firmware", "show", dir] => firmware_show(dir),
         ["firmware", "update", flags @ ..] => firmware_update(flags),
+        ["settings", "get"] => settings_get(false),
+        ["settings", "get", "--json"] => settings_get(true),
         ["firmware", "status"] => firmware_status(),
         ["firmware", "cancel", id] => firmware_cancel(id),
         ["firmware", "resume", flags @ ..] => firmware_resume(flags),
@@ -103,7 +105,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--drop-macros] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--drop-macros] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG | settings get [--json]");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -798,3 +800,19 @@ fn lockchan_send(artist: &str, title: &str, repeat: u32) -> Result<(), String> {
         (other, false) => Err(format!("the frame did not go: {other:?}")),
     }
 }
+
+/// `ak820 settings get [--json]`: the keyboard's live settings, as the running
+/// agent describes them to the settings window (its socket beside the status
+/// file).
+fn settings_get(json: bool) -> Result<(), String> {
+    let d = crate::settings::ask(&super::daemon::state_dir().join("settings.sock"), r#"{"op":"describe"}"#)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&d).map_err(|e| e.to_string())?);
+    } else {
+        for l in crate::settings::lines(&d) {
+            println!("{l}");
+        }
+    }
+    if d["ok"] == true { Ok(()) } else { Err("the agent couldn't read the settings".into()) }
+}
+

@@ -383,6 +383,19 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
     let mut history_ok = true;
     let mut expedited: Option<Snapshot> = None;
     let mut firmware_busy = false;
+    // The settings window's socket, beside the status file
+    // (plans/SETTINGS-WINDOW-PLAN.md): its requests are served here, between
+    // the loop's own transactions, never from the socket's thread.
+    let settings = match opts.status.parent().filter(|_| !opts.once) {
+        Some(dir) => match crate::settings::Server::start(&dir.join("settings.sock")) {
+            Ok(s) => s,
+            Err(e) => {
+                log.line(&format!("[warn] settings: no socket ({e}); the settings window can't reach the keyboard"));
+                crate::settings::Server::none()
+            }
+        },
+        None => crate::settings::Server::none(),
+    };
 
     loop {
         if P::stop_requested() {
@@ -416,7 +429,8 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
                 if let Err(e) = status::write(&opts.status, &st) {
                     log.line(&format!("[warn] status file: {e}"));
                 }
-                std::thread::sleep(Duration::from_millis(500));
+                settings.serve(|_| crate::settings::refusal("the keyboard's firmware is being updated", true));
+                settings.wait(Duration::from_millis(500));
                 continue;
             }
             crate::platform::FirmwareTick::Ended => {
@@ -433,6 +447,20 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
             }
             crate::platform::FirmwareTick::Idle => {}
         }
+
+        // The settings window's requests: the board opened as the clock and
+        // the text open it, read, and closed, between their transactions.
+        settings.serve(|r| match r {
+            Err(e) => crate::settings::refusal(e, false),
+            Ok(crate::settings::Request::Describe) => match open_noting::<P>() {
+                Ok(dev) => match crate::firmware::profiles::read_live(&dev) {
+                    Ok(rec) => crate::settings::describe(&rec, Err("this keyboard's firmware can't take changes from the app yet".into())),
+                    Err(e) => crate::settings::refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
+                },
+                Err(hid::Error::Absent) => crate::settings::refusal("connect the keyboard by USB to see its settings", false),
+                Err(e) => crate::settings::refusal(&format!("the keyboard is busy: {e}"), true),
+            },
+        });
 
         if now < next_media {
             let (latest, health) = worker.latest();
@@ -703,7 +731,8 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
             .flatten()
             .min()
             .unwrap_or(next_media);
-        std::thread::sleep(next.saturating_duration_since(Instant::now()).min(SLICE));
+        // A settings request cuts the sleep short; the pass it starts serves it.
+        settings.wait(next.saturating_duration_since(Instant::now()).min(SLICE));
     }
 }
 

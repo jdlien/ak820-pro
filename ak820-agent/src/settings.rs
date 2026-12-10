@@ -1,0 +1,561 @@
+//! The keyboard's live settings, for AK820 Agent's settings window
+//! (`plans/SETTINGS-WINDOW-PLAN.md`).
+//!
+//! The agent reads the board's live record (`HC_PROFILES` sub 4,
+//! [`crate::firmware::profiles::read_live`]) and describes it through one
+//! field table, which every app draws as it is: a new setting is a row here
+//! and a firmware change, never two UIs. The values are shown as the
+//! keyboard's own menu shows them (`menu/menu.c`, `fmt_value`).
+//!
+//! The window never opens the keyboard. It asks the agent over a local
+//! socket ([`Server`]); the socket's thread only queues the request and wakes
+//! the agent's loop, which answers it between its clock and text
+//! transactions, on the board it opens as they do (codex, the plan's first
+//! review, 3).
+
+use serde_json::{json, Value};
+
+use crate::firmware::profiles::REC;
+
+// A record's bytes (`menu/profiles.h`, `PR_*`).
+const PR_STATE: usize = 0;
+const PR_FIELDS: usize = 1;
+const PR_RGB_ON: usize = 2;
+const PR_EFFECT: usize = 3;
+const PR_HUE: usize = 4;
+const PR_SAT: usize = 5;
+const PR_VAL: usize = 6;
+const PR_SPEED: usize = 7;
+const PR_LCD: usize = 8;
+const PR_LOCKS: usize = 9;
+const PR_CHARGING: usize = 10;
+const PR_CLOCK: usize = 11;
+const PR_BVIEW: usize = 12;
+const PR_POWER: usize = 13;
+
+// Its fields bits (`PF_*`): a record without one says nothing of it.
+const PF_LIGHTING: u8 = 1 << 0;
+const PF_LCD: u8 = 1 << 1;
+const PF_LOCKS: u8 = 1 << 2;
+const PF_CHARGING: u8 = 1 << 3;
+const PF_CLOCK: u8 = 1 << 4;
+const PF_BVIEW: u8 = 1 << 5;
+const PF_POWER: u8 = 1 << 7;
+const PS_SAVED_V1: u8 = 0x01;
+
+/// The effects the menu offers, in its order, by their stable ids
+/// (`rgb_effects.c`; `hostagent/ak820profiles.py`'s `EFFECTS`).
+const EFFECTS: [(u8, &str); 10] = [
+    (1, "Solid"),
+    (2, "Alphas/Mods"),
+    (4, "Cycle All"),
+    (5, "Cycle L-R"),
+    (6, "Cycle U-D"),
+    (9, "Jellybean"),
+    (10, "Heatmap"),
+    (13, "Rain"),
+    (11, "Rain RGB"),
+    (12, "Drift"),
+];
+const ALPHAS_MODS: u8 = 2;
+
+/// The clock's formats in the menu's order, by `enum display_clock_mode`.
+const CLOCKS: [(u8, &str); 6] = [(0, "24h:ss"), (4, "24h"), (1, "12h:ss"), (5, "12h"), (3, "Date"), (2, "Off")];
+const MUSICS: [(u8, &str); 4] = [(0, "Elapsed"), (1, "Remaining"), (2, "Music+clock"), (3, "Off")];
+/// The readout byte (`kb_eeconfig.h`): the view in bits 0-1 (0 reads as
+/// Percent), Icon only in bit 4, the font in bits 2-3.
+const READOUTS: [(u8, &str); 4] = [(1, "Percent"), (2, "Hours of use"), (3, "Both"), (4, "Icon only")];
+const BV_VIEW: u8 = 0x03;
+const BV_SMALL: u8 = 0x04;
+const BV_REG: u8 = 0x08;
+const BV_ICON: u8 = 0x10;
+/// The font by its bits: none is the default, 10px bold.
+const FONTS: [(u8, &str); 3] = [(1, "8px"), (2, "10px"), (0, "10px bold")];
+const POWERS: [(u8, &str); 4] = [(0, "Always on"), (1, "Balanced"), (2, "Power saver"), (3, "Lights out")];
+
+/// The menu's percentage of a 0-255 value (`menu.c`'s `pct_of`).
+fn pct(v: u8) -> u32 {
+    (u32::from(v) * 100 + 127) / 255
+}
+
+/// The menu's hue in degrees, and the second colour's offset.
+fn degrees(v: u8) -> u32 {
+    u32::from(v) * 360 / 256
+}
+
+fn choices(list: &[(u8, &str)]) -> Value {
+    Value::Array(list.iter().map(|&(v, l)| json!({ "value": v, "label": l })).collect())
+}
+
+fn field(key: &str, name: &str, kind: &str, raw: u8, display: String, explain: &str) -> Value {
+    json!({ "key": key, "name": name, "kind": kind, "raw": raw, "display": display, "explain": explain })
+}
+
+fn choice(key: &str, name: &str, list: &[(u8, &str)], raw: u8, explain: &str) -> Value {
+    let display = list.iter().find(|&&(v, _)| v == raw).map_or(format!("Unknown ({raw})"), |&(_, l)| l.to_string());
+    let mut f = field(key, name, "choice", raw, display, explain);
+    f["choices"] = choices(list);
+    f
+}
+
+/// Off, then 1-100%: the screen's level and the indicators'.
+fn level(key: &str, name: &str, raw: u8, explain: &str) -> Value {
+    let display = if raw == 0 { "Off".to_string() } else { format!("{raw}%") };
+    let mut f = field(key, name, "level", raw, display, explain);
+    f["min"] = json!(0);
+    f["max"] = json!(100);
+    f
+}
+
+fn section(title: &str, fields: Vec<Value>) -> Option<Value> {
+    (!fields.is_empty()).then(|| json!({ "title": title, "fields": fields }))
+}
+
+/// The live record, described: sections of fields, each with its raw byte,
+/// the menu's display of it, its choices or range, and a sentence or two of
+/// explanation. `editable`: whether the keyboard takes edits (sub 8), and if
+/// not, why.
+pub fn describe(rec: &[u8; REC], editable: Result<(), String>) -> Value {
+    let f = rec[PR_FIELDS];
+    let has = |bit: u8| rec[PR_STATE] == PS_SAVED_V1 && f & bit != 0;
+    let mut lighting = Vec::new();
+    if has(PF_LIGHTING) {
+        let on = rec[PR_RGB_ON] != 0;
+        let mut lights = field(
+            "lights",
+            "Lights",
+            "toggle",
+            rec[PR_RGB_ON],
+            if on { "On" } else { "Off" }.into(),
+            "The keyboard's backlight, on or off. The lights' other settings are kept while they're off.",
+        );
+        lights["value"] = json!(on);
+        lighting.push(lights);
+        lighting.push(choice("effect", "Effect", &EFFECTS, rec[PR_EFFECT], "The lighting's pattern."));
+        let mut b = field(
+            "brightness",
+            "Brightness",
+            "percent",
+            rec[PR_VAL],
+            format!("{}%", pct(rec[PR_VAL])),
+            "How bright the lights are.",
+        );
+        b["value"] = json!(pct(rec[PR_VAL]));
+        lighting.push(b);
+        let mut h = field(
+            "hue",
+            "Hue",
+            "hue",
+            rec[PR_HUE],
+            degrees(rec[PR_HUE]).to_string(),
+            "The lighting's color, as a position on the color wheel, in degrees.",
+        );
+        h["value"] = json!(degrees(rec[PR_HUE]));
+        lighting.push(h);
+        let mut s = field(
+            "saturation",
+            "Saturation",
+            "percent",
+            rec[PR_SAT],
+            format!("{}%", pct(rec[PR_SAT])),
+            "How vivid the color is. At 0% the lights are white.",
+        );
+        s["value"] = json!(pct(rec[PR_SAT]));
+        lighting.push(s);
+        if rec[PR_EFFECT] == ALPHAS_MODS {
+            let mut c = field(
+                "speed",
+                "Second color",
+                "hue-offset",
+                rec[PR_SPEED],
+                format!("+{}", degrees(rec[PR_SPEED])),
+                "Alphas/Mods lights the modifier keys in a second color, this many degrees around the color wheel from the first.",
+            );
+            c["value"] = json!(degrees(rec[PR_SPEED]));
+            lighting.push(c);
+        } else {
+            let mut sp = field(
+                "speed",
+                "Speed",
+                "percent",
+                rec[PR_SPEED],
+                format!("{}%", pct(rec[PR_SPEED])),
+                "How fast the effect moves.",
+            );
+            sp["value"] = json!(pct(rec[PR_SPEED]));
+            lighting.push(sp);
+        }
+    }
+
+    let mut screen = Vec::new();
+    if has(PF_LCD) {
+        screen.push(level("screen", "Brightness", rec[PR_LCD], "The screen's backlight. Off turns the screen off."));
+    }
+    if has(PF_CLOCK) {
+        let c = rec[PR_CLOCK];
+        screen.push(choice("clock", "Clock", &CLOCKS, c & 0x07, "How the dashboard shows the time."));
+        screen.push(choice(
+            "music",
+            "Music",
+            &MUSICS,
+            (c & 0x18) >> 3,
+            "How the dashboard shows a song while one plays: its time so far, its time left, the clock beside it, or no time.",
+        ));
+    }
+    if has(PF_BVIEW) {
+        let b = rec[PR_BVIEW];
+        let view = if b & BV_ICON != 0 {
+            4
+        } else {
+            match b & BV_VIEW {
+                0 => 1,
+                v => v,
+            }
+        };
+        screen.push(choice(
+            "readout",
+            "Battery",
+            &READOUTS,
+            view,
+            "What the dashboard shows for the battery on battery power: its percentage, the hours of use left, both, or the icon alone.",
+        ));
+        let font = if b & BV_SMALL != 0 {
+            1
+        } else if b & BV_REG != 0 {
+            2
+        } else {
+            0
+        };
+        screen.push(choice("font", "Font", &FONTS, font, "The typeface of the menus and of the song's title and artist."));
+    }
+
+    let mut indicators = Vec::new();
+    if has(PF_LOCKS) {
+        indicators.push(level("lock_lights", "Lock lights", rec[PR_LOCKS], "How bright the Caps Lock and Win Lock lights are when they're on."));
+    }
+    if has(PF_CHARGING) {
+        indicators.push(level("charging_light", "Charging light", rec[PR_CHARGING], "How bright the light is while the battery charges."));
+    }
+
+    let mut power = Vec::new();
+    if has(PF_POWER) {
+        power.push(choice(
+            "power",
+            "Power mode",
+            &POWERS,
+            rec[PR_POWER],
+            "On battery, when the keyboard dims and sleeps. Always on never sleeps; Balanced sleeps after 7 minutes without a key; Power saver after 3; Lights out keeps the lights off and sleeps after 30 seconds.",
+        ));
+    }
+
+    let sections: Vec<Value> = [
+        section("Lighting", lighting),
+        section("Screen", screen),
+        section("Indicators", indicators),
+        section("Power", power),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut out = json!({ "ok": true, "editable": editable.is_ok(), "sections": sections });
+    if let Err(why) = editable {
+        out["not_editable"] = json!(why);
+    }
+    out
+}
+
+/// An answer that isn't a description: the keyboard busy, absent, or the
+/// request not understood.
+pub fn refusal(why: &str, busy: bool) -> Value {
+    json!({ "ok": false, "busy": busy, "why": why })
+}
+
+/// A request the window may send. W1 has one; `set` and `flush` follow with
+/// the firmware's sub 8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Describe,
+}
+
+pub fn parse(line: &str) -> Result<Request, String> {
+    let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("not a request: {e}"))?;
+    match v.get("op").and_then(Value::as_str) {
+        Some("describe") => Ok(Request::Describe),
+        Some(other) => Err(format!("unknown op {other:?}")),
+        None => Err("a request names its op".into()),
+    }
+}
+
+/// A request waiting for the loop, and where its answer goes.
+pub struct Pending {
+    pub request: Result<Request, String>,
+    reply: std::sync::mpsc::Sender<Value>,
+}
+
+impl Pending {
+    pub fn answer(self, v: Value) {
+        let _ = self.reply.send(v);
+    }
+}
+
+/// The socket and the loop's side of it. On a platform without one yet
+/// (Windows, until its named pipe), nothing ever arrives and [`Server::wait`]
+/// is a sleep.
+pub struct Server {
+    queue: std::sync::mpsc::Receiver<Pending>,
+    wake: std::sync::mpsc::Receiver<()>,
+}
+
+/// How long the socket's thread waits for the loop's answer: the loop serves
+/// requests at its next pass, which a request wakes; a clock transaction in
+/// progress is the longest it waits.
+#[cfg(unix)]
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Server {
+    /// A server that never hears anything (no socket, or one that couldn't be
+    /// made).
+    pub fn none() -> Server {
+        let (_qt, queue) = std::sync::mpsc::channel();
+        let (_wt, wake) = std::sync::mpsc::channel();
+        Server { queue, wake }
+    }
+
+    /// The socket at `path` (per user, mode 0600), its listener on a thread
+    /// of its own. A stale socket file from an earlier run is replaced; a
+    /// path that isn't a socket is left alone and refused.
+    #[cfg(unix)]
+    pub fn start(path: &std::path::Path) -> Result<Server, String> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        use std::os::unix::net::UnixListener;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?,
+            Ok(_) => return Err(format!("{} is there and isn't a socket: not replaced", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+        let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (qt, queue) = std::sync::mpsc::channel::<Pending>();
+        let (wt, wake) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("settings".into())
+            .spawn(move || {
+                for conn in listener.incoming() {
+                    let Ok(conn) = conn else { continue };
+                    let (qt, wt) = (qt.clone(), wt.clone());
+                    // One thread a connection: a window that stops reading
+                    // never holds the listener.
+                    let _ = std::thread::Builder::new().name("settings-conn".into()).spawn(move || {
+                        let Ok(read) = conn.try_clone() else { return };
+                        let mut write = conn;
+                        for line in BufReader::new(read).lines() {
+                            let Ok(line) = line else { return };
+                            if line.trim().is_empty() {
+                                continue;
+                            }
+                            let (rt, rr) = std::sync::mpsc::channel();
+                            if qt.send(Pending { request: parse(&line), reply: rt }).is_err() {
+                                return;
+                            }
+                            let _ = wt.send(());
+                            let answer = rr
+                                .recv_timeout(ANSWER_WITHIN)
+                                .unwrap_or_else(|_| refusal("the agent didn't answer in time", true));
+                            if writeln!(write, "{answer}").and_then(|_| write.flush()).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Server { queue, wake })
+    }
+
+    #[cfg(not(unix))]
+    pub fn start(_path: &std::path::Path) -> Result<Server, String> {
+        Ok(Server::none())
+    }
+
+    /// The requests waiting, each answered by `answer` (the loop's own
+    /// pass: it opens the board as its clock and text do).
+    pub fn serve(&self, mut answer: impl FnMut(&Result<Request, String>) -> Value) {
+        while let Ok(p) = self.queue.try_recv() {
+            let v = answer(&p.request);
+            p.answer(v);
+        }
+    }
+
+    /// The loop's sleep, cut short by a request.
+    pub fn wait(&self, d: std::time::Duration) {
+        if self.wake.recv_timeout(d).is_ok() {
+            // Coalesced: one pass serves every request that woke it.
+            while self.wake.try_recv().is_ok() {}
+        }
+    }
+}
+
+/// One request to the running agent's socket, and its answer: the CLI's
+/// `ak820 settings get`, and a test of the path the window takes.
+#[cfg(unix)]
+pub fn ask(path: &std::path::Path, request: &str) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(path)
+        .map_err(|e| format!("{}: {e} (is AK820 Agent's agent running?)", path.display()))?;
+    s.set_read_timeout(Some(ANSWER_WITHIN + std::time::Duration::from_secs(2))).map_err(|e| e.to_string())?;
+    writeln!(s, "{request}").map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).map_err(|e| e.to_string())?;
+    serde_json::from_str(&line).map_err(|e| format!("the agent's answer: {e}"))
+}
+
+/// A description as lines for a terminal: each section, each field's name
+/// and value.
+pub fn lines(d: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if d["ok"] != true {
+        out.push(format!("not now: {}", d["why"].as_str().unwrap_or("?")));
+        return out;
+    }
+    for s in d["sections"].as_array().into_iter().flatten() {
+        out.push(s["title"].as_str().unwrap_or("?").to_string());
+        for f in s["fields"].as_array().into_iter().flatten() {
+            out.push(format!("  {:<16} {}", f["name"].as_str().unwrap_or("?"), f["display"].as_str().unwrap_or("?")));
+        }
+    }
+    if let Some(why) = d["not_editable"].as_str() {
+        out.push(format!("(read-only: {why})"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// White's live record on 12-10 (its 09:19 backup).
+    fn white() -> [u8; REC] {
+        let hex = "01bf0102b1db21e7640100090b000000000000000000000000005c";
+        let v: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        v.try_into().unwrap()
+    }
+
+    fn find<'a>(d: &'a Value, key: &str) -> &'a Value {
+        d["sections"].as_array().unwrap().iter().flat_map(|s| s["fields"].as_array().unwrap()).find(|f| f["key"] == key).unwrap()
+    }
+
+    #[test]
+    fn whites_record_reads_as_its_menu_shows_it() {
+        let d = describe(&white(), Err("no sub 8".into()));
+        assert_eq!(d["ok"], true);
+        assert_eq!(d["editable"], false);
+        assert_eq!(d["not_editable"], "no sub 8");
+        let titles: Vec<&str> = d["sections"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["Lighting", "Screen", "Indicators", "Power"]);
+        let shown = |k: &str| find(&d, k)["display"].as_str().unwrap().to_string();
+        assert_eq!(shown("lights"), "On");
+        assert_eq!(shown("effect"), "Alphas/Mods");
+        assert_eq!(shown("brightness"), "13%"); // 33 of 255
+        assert_eq!(shown("hue"), "248"); // 177 * 360 / 256
+        assert_eq!(shown("saturation"), "86%");
+        // Alphas/Mods: the speed byte is the second colour's offset.
+        assert_eq!(find(&d, "speed")["name"], "Second color");
+        assert_eq!(shown("speed"), "+324");
+        assert_eq!(shown("screen"), "100%");
+        assert_eq!(shown("clock"), "12h:ss");
+        assert_eq!(shown("music"), "Remaining");
+        assert_eq!(shown("readout"), "Both");
+        assert_eq!(shown("font"), "10px");
+        assert_eq!(shown("lock_lights"), "1%");
+        assert_eq!(shown("charging_light"), "Off");
+        assert_eq!(shown("power"), "Always on");
+        for f in d["sections"].as_array().unwrap().iter().flat_map(|s| s["fields"].as_array().unwrap()) {
+            assert!(!f["explain"].as_str().unwrap().is_empty(), "{f}");
+        }
+    }
+
+    #[test]
+    fn other_effects_show_speed_and_odd_bytes_show_as_unknown() {
+        let mut r = white();
+        r[PR_EFFECT] = 12; // Drift
+        r[PR_SPEED] = 128;
+        r[PR_BVIEW] = BV_ICON | BV_SMALL;
+        r[PR_CLOCK] = 0x07; // out of range
+        let d = describe(&r, Ok(()));
+        assert_eq!(d["editable"], true);
+        assert!(d.get("not_editable").is_none());
+        assert_eq!(find(&d, "speed")["name"], "Speed");
+        assert_eq!(find(&d, "speed")["display"], "50%");
+        assert_eq!(find(&d, "readout")["display"], "Icon only");
+        assert_eq!(find(&d, "font")["display"], "8px");
+        assert_eq!(find(&d, "clock")["display"], "Unknown (7)");
+    }
+
+    #[test]
+    fn a_record_without_a_field_says_nothing_of_it() {
+        let mut r = white();
+        r[PR_FIELDS] = PF_LIGHTING | PF_POWER;
+        let d = describe(&r, Ok(()));
+        let titles: Vec<&str> = d["sections"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["Lighting", "Power"]);
+        // An empty or unsaved record: nothing.
+        r[PR_STATE] = 0;
+        assert!(describe(&r, Ok(()))["sections"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn requests_parse_strictly() {
+        assert_eq!(parse(r#"{"op":"describe"}"#), Ok(Request::Describe));
+        assert!(parse(r#"{"op":"set"}"#).is_err());
+        assert!(parse("describe").is_err());
+        assert!(parse("{}").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_socket_queues_wakes_and_answers() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = std::env::temp_dir().join(format!("ak820-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.sock");
+        let server = Server::start(&path).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let client = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let mut s = std::os::unix::net::UnixStream::connect(&path).unwrap();
+                writeln!(s, r#"{{"op":"describe"}}"#).unwrap();
+                let mut line = String::new();
+                BufReader::new(s).read_line(&mut line).unwrap();
+                line
+            }
+        });
+        // The request wakes the wait, and the loop's pass answers it.
+        let t = std::time::Instant::now();
+        server.wait(std::time::Duration::from_secs(5));
+        assert!(t.elapsed() < std::time::Duration::from_secs(4), "woken, not timed out");
+        let mut seen = 0;
+        server.serve(|r| {
+            seen += 1;
+            assert_eq!(r, &Ok(Request::Describe));
+            describe(&white(), Ok(()))
+        });
+        assert_eq!(seen, 1);
+        let line = client.join().unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["ok"], true);
+        // A second start replaces the stale socket; a file that isn't one is
+        // never replaced.
+        drop(server);
+        assert!(Server::start(&path).is_ok());
+        let plain = dir.join("plain");
+        std::fs::write(&plain, "x").unwrap();
+        assert!(Server::start(&plain).is_err());
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
