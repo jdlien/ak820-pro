@@ -5,6 +5,27 @@ listed at the end). The plan's reviews are done; the rest are on the code,
 W2 and W3, two to four rounds each. The backlog's two entries, together: "A settings window in
 AK820 Agent" and "One firmware for both screens" (`plans/BACKLOG.md`).
 
+## Status (12-10, evening)
+
+- **W1 built** (`1b9ca4d`): the agent's socket, `describe`, `ak820 settings
+  get`. On JD's Mac, read from white through the installed agent.
+- **W4a built** (`2ef12da`): Keyboard Settings in the Mac app, from the
+  Keyboard row's Settings button.
+- **W2 built** on the firmware branch `settings-window` (`b87163dde4`,
+  `48b767fb72`): sub 9, the orientation's bits, the panel's run-time
+  orientation and repaint, the Diagnostics row, the profile and Reset rules,
+  sub 7's `[10]` bit 3 and `[11]`. Host tests: `profiles_test.c`'s
+  `test_set_field` and `test_orientation`, the menu test's Orientation row.
+- **W3 built** (`2d4f44e`): `set` and `flush`, the window's controls live, the
+  restore's orientation fallback in Rust and Python.
+- **The dev build has no room** (358 B spare before W2's ~1.3 KB), so white
+  runs `build.sh jump`: daily plus the bootloader jump alone. On white since
+  15:39: `b87163dde4`'s jump build (`0xf50df97c`); set and flush checked there
+  (the screen level 99 and back, 101 refused).
+- **Owed:** codex on the code (round 1 running); the next jump build with
+  `[11]` and any fixes; W2's hardware gates (below); JD's use of the window;
+  S0; Windows (Warren).
+
 ## The goal
 
 The keyboard's settings in a window on the computer: each one named in full

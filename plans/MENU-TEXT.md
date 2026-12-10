@@ -174,7 +174,14 @@ System info        ▶
 Bootloader         ▶
 Health page        ▶
 Reset counters     ▶
+Orientation Standard
 ```
+
+Orientation (12-10, plans/SETTINGS-WINDOW-PLAN.md) is the screen's: `Standard`
+(JD's panel) or `Flipped` (fpb's), the panel's now. It opens no page: a click
+flips it, saved, and the menu draws itself again the other way up. In Large's
+15 columns the row reads `Screen  Standard`, since `Orientation` and a value
+don't fit.
 
 Bootloader moved here from the top level on 12-07, Music taking its place
 (its row has no icon here, as the page's other rows; its page is unchanged).

@@ -109,7 +109,8 @@ struct SettingRow: View {
     }
 
     private func slider(_ range: ClosedRange<Double>) -> some View {
-        Slider(value: $local, in: range, step: 1) { editing in
+        // No step: macOS would draw a tick for each of 256. The value is rounded.
+        Slider(value: $local, in: range) { editing in
             dragging = editing
             settings.dragging += editing ? 1 : -1
             if !editing { settings.set(field.key, value) }
