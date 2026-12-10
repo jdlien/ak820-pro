@@ -16,7 +16,7 @@ use crate::firmware::finish::Liveness;
 
 /// The flasher fork's version this agent drives (`--registry-id` and the
 /// strict open arrived in it): an older fork is refused.
-pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.10";
+pub const FLASHER_VERSION: &str = "2.0.8-ak820pro.12";
 
 pub const SONIX_VID: i64 = 0x0C45;
 pub const BOOTLOADER_PID: i64 = 0x7140;

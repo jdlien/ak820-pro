@@ -1,0 +1,15 @@
+08:33:50   (a debug build's test key: not the release's)
+08:33:50 updating build 0xd9f6c353 at USB location 51589632 to v0.6.99 (cli-1796913230-367297000)
+08:33:50   Put the keyboard in update mode: press Fn+Esc, or press Fn and click the knob, then choose Diagnostics > Bootloader. The keyboard will look off until the update finishes.
+08:34:25   the flasher started (PID 41509)
+08:34:25   flashing (/Users/jdlien/Library/Application Support/ak820pro/firmware/cli-1796913230-367297000/attempt-1)
+08:34:25   flashing (attempt 1): waiting for the flasher
+08:34:36   the flasher's checksum is OK
+08:34:36   waiting for the keyboard to come back
+08:34:40   restoring the keymap, the profiles and the lighting
+08:34:40   note: restoring by process PID 40039
+08:34:40   note: keymap restored and read back (0 macro bytes)
+08:34:40   note: profiles and live settings restored and read back
+08:34:40 cli-1796913230-367297000: Done
+08:34:40 (the agent syncs the keyboard's clock when it next sees it)
+EXIT 0 08:34:40
