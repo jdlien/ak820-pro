@@ -25,15 +25,24 @@ never went out.
 from `83a1e49`; Sparkle offers it 0.6.2. **Black runs its dev build**
 (`0x265f9aef`) on gremlin's installed 0.6.2.
 
+Done since the release (12-10):
+- libusb's source and the fork's source are on v0.6.2, and
+  `release-macos.sh` uploads them itself;
+- the disk image is made by `diskutil image create`;
+- the update prompt is worded by the keymap too, so a remapped Fn+Esc leads
+  with the menu (`history/firmware-prompt-keymap-white-20261210/`);
+- the Mac's requests name their keyboard by registry ID
+  (`history/firmware-source-id-mac-20261210/`);
+- recovery stamps a missing end conservatively (codex's deferred finding).
+
+These reach owners in the next release.
+
 Owed:
-- libusb's source beside the DMG (the LGPL; the download needs JD's OK);
-- `release-macos.sh` onto `diskutil image create` (hdiutil's create is
-  deprecated);
-- the update prompt naming the menu route first when the keymap has
-  remapped `Fn`+`Esc`;
-- the Mac's requests naming their keyboard by registry ID (Windows' do);
-- codex's deferred should-fixes (`plans/RELEASE-v0.6.2.md`);
-- the clean-Windows install.
+- the clean-Windows install (Windows Sandbox is off on gremlin);
+- the rest of codex's deferred findings, which are Windows-only (Warren's,
+  `plans/RELEASE-v0.6.2.md`);
+- the Mac's check after opening that the handle is the named keyboard
+  (Windows has it).
 
 The plan: [`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md).
 
