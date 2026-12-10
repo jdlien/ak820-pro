@@ -57,3 +57,16 @@ restored, JD's own changes from the window among them (Jellybean, the
 screen 77%, the clock 12h). The app from `29c2914` after them: JD's copy
 edits (one line each, the clock's and Music's options named in full, the
 power modes as a list with the ladder's numbers).
+
+## 17:19: `d7ee63156c` (`0xf217490d`)
+
+Two fixes from JD's use: Jellybean painted afresh at a saturation change
+(it repaints one key a drop, so the change crept in over minutes), and a
+flip of the Win/Mac switch names its profile with the menu's `*` when the
+settings it brings back differ from it (JD saw "Purple/Blue" over the
+window's Jellybean: the side's settings as left, by the 10-27 design).
+`flash6.log`: JD moved the switch to Windows during the flash, so the
+restore put the Mac's live settings back and the board, reading Windows,
+loaded Windows' Rainbow Slow; the Mac's settings as left are kept (Alphas/
+Mods at value 208 against the profile's 125, so a flip back reads
+"Purple/Blue*").
