@@ -88,6 +88,17 @@ static uint8_t fk_font = ENV_FONT_LARGE;
 static int     fk_font_sets;
 uint8_t env_font(void) { return fk_font; }
 void    env_font_set(uint8_t f) { fk_font = f; }
+/* 12-10, the screen's orientation: a change recorded as "O" (none when it's
+ * already so, as the board's setter). */
+static uint8_t fk_orient, fk_orient_sets;
+uint8_t env_orient(void) { return fk_orient; }
+bool    env_flipped(void) { return fk_orient == ENV_ORIENT_FLIPPED; }
+void    env_orient_set(uint8_t o) {
+    if (o > ENV_ORIENT_FLIPPED || o == fk_orient) return;
+    fk_orient = o;
+    fk_orient_sets++;
+    call("O");
+}
 void    menu_font_set(uint8_t f) { fk_font_sets++; env_font_set(f); call("F"); }
 /* The effects: modes 1, 2, 4 with stable ids 1, 2, 4 (a build with Breathing,
  * id 3, disabled). */
@@ -125,6 +136,7 @@ static void reset(void) {
     fk_rgb = (env_rgb_t){2, 240, 215, 86, 127, 1, 0xFF};
     fk_lcd = 52; fk_ind[0] = 30; fk_ind[1] = 60; fk_clock = 4; fk_power = 1; fk_view = 1; fk_music = 0;
     fk_font = ENV_FONT_LARGE; fk_font_sets = 0;
+    fk_orient = 0; fk_orient_sets = 0;
     calls[0] = '\0';
     memset(fk_external, 0, sizeof fk_external);
     fk_switched = 0; fk_sw_slot = fk_sw_st = 0xEE;
@@ -555,8 +567,8 @@ static void test_hid_live(void) {
     fk_recovering = false;
     int ext = fk_external[ME_DOM_RGB];
     CHECK(hid(6, 0, 0) && rpt[4] == PROF_OK && fk_flushes == 1 && fk_external[ME_DOM_RGB] == ext + 1);
-    /* An unknown sub: unhandled. Dev's 0x40 save and 0x41 delete. */
-    CHECK(!hid(9, 0, 0) && !hid(0x43, 0, 0));
+    /* An unknown sub: unhandled (9 is the setter since 12-10). Dev's 0x40 save and 0x41 delete. */
+    CHECK(!hid(10, 0, 0) && !hid(0x43, 0, 0));
     CHECK(hid(0x40, 1, 0) && rpt[5] == PROF_OK && prof_active() == 1);
     CHECK(hid(0x41, 1, 0) && rpt[5] == PROF_OK && prof_active() == 0xFF);
     /* P5b: the flush writes the pending active slot too. */
@@ -1234,6 +1246,91 @@ static void test_music(void) {
     prof_test_reset();
 }
 
+/* 12-10, sub 9 (plans/SETTINGS-WINDOW-PLAN.md): one setting against the live
+ * settings, announced by sub 7's [10] bit 3; each field's range; QMK's
+ * lights-off order for the effect and HSV; a preview cancelled first; busy in
+ * a recovery; nothing changed on a refusal. */
+static void test_set_field(void) {
+    reset();
+    CHECK(hid(7, 0, 0) && (rpt[10] & 8u) && rpt[11] == ENV_ORIENT_STANDARD);
+    fk_orient = ENV_ORIENT_FLIPPED;
+    CHECK(hid(7, 0, 0) && rpt[11] == ENV_ORIENT_FLIPPED);
+    fk_orient = 0;
+    calls[0] = '\0';
+    CHECK(hid(9, PSET_HUE, 17) && rpt[6] == PROF_OK && rpt[4] == PSET_HUE && rpt[5] == 17);
+    CHECK(fk_rgb.h == 17 && fk_rgb.s == 215 && fk_rgb.v == 86 && strcmp(calls, "H") == 0);   /* the others kept, saved */
+    fk_rgb.enable = 0;
+    calls[0]      = '\0';
+    CHECK(hid(9, PSET_SAT, 99) && rpt[6] == PROF_OK && fk_rgb.s == 99 && !fk_rgb.enable && strcmp(calls, "eHD") == 0);
+    fk_rgb.enable = 1;
+    CHECK(hid(9, PSET_EFFECT, 4) && rpt[6] == PROF_OK && fk_rgb.mode == 3);   /* by its stable id */
+    calls[0] = '\0';
+    CHECK(hid(9, PSET_EFFECT, 3) && rpt[6] == PROF_INVALID && fk_rgb.mode == 3 && calls[0] == '\0');   /* not in this build */
+    CHECK(hid(9, PSET_LCD, 101) && rpt[6] == PROF_INVALID && fk_lcd == 52);
+    CHECK(hid(9, PSET_LCD, 0) && rpt[6] == PROF_OK && fk_lcd == 0);
+    CHECK(hid(9, PSET_LOCKS, 100) && rpt[6] == PROF_OK && fk_ind[0] == 100);
+    CHECK(hid(9, PSET_CHARGING, 101) && rpt[6] == PROF_INVALID && fk_ind[1] == 60);
+    CHECK(hid(9, PSET_CLOCK, 6) && rpt[6] == PROF_INVALID && hid(9, PSET_CLOCK, 5) && rpt[6] == PROF_OK && fk_clock == 5);
+    CHECK(hid(9, PSET_MUSIC, 4) && rpt[6] == PROF_INVALID && hid(9, PSET_MUSIC, 2) && rpt[6] == PROF_OK && fk_music == 2);
+    CHECK(hid(9, PSET_READOUT, 0) && rpt[6] == PROF_INVALID && hid(9, PSET_READOUT, 5) && rpt[6] == PROF_INVALID);
+    CHECK(hid(9, PSET_READOUT, 4) && rpt[6] == PROF_OK && fk_view == 4);
+    CHECK(hid(9, PSET_FONT, 3) && rpt[6] == PROF_INVALID && fk_font == ENV_FONT_LARGE);
+    CHECK(hid(9, PSET_FONT, ENV_FONT_SMALL) && rpt[6] == PROF_OK && fk_font == ENV_FONT_SMALL && fk_font_sets == 1);
+    CHECK(hid(9, PSET_POWER, 4) && rpt[6] == PROF_INVALID && hid(9, PSET_POWER, 3) && rpt[6] == PROF_OK && fk_power == 3);
+    CHECK(hid(9, PSET_SPEED, 200) && rpt[6] == PROF_OK && fk_rgb.speed == 200);
+    CHECK(hid(9, PSET_LIGHTS, 2) && rpt[6] == PROF_INVALID && fk_rgb.enable);
+    CHECK(hid(9, PSET_LIGHTS, 0) && rpt[6] == PROF_OK && !fk_rgb.enable);
+    CHECK(hid(9, 0, 0) && rpt[6] == PROF_BAD && hid(9, PSET_ORIENT + 1, 0) && rpt[6] == PROF_BAD);
+    int ext = fk_external[ME_DOM_RGB];
+    CHECK(hid(9, PSET_VAL, 5) && rpt[6] == PROF_OK && fk_rgb.v == 5 && fk_external[ME_DOM_RGB] == ext + 1);
+    fk_recovering = true;
+    CHECK(hid(9, PSET_HUE, 1) && rpt[6] == PROF_BUSY && fk_rgb.h == 17);
+    fk_recovering = false;
+    prof_test_reset();
+}
+
+/* 12-10, the screen's orientation in PR_BVIEW's bits 5-6: the live record
+ * carries it, a restore applies it (a record from before: the build's
+ * default), both bits set is invalid; a profile stores it and a load leaves
+ * the panel alone, never starred by it; Reset settings leaves it. */
+static void test_orientation(void) {
+    reset();
+    uint8_t live[PROF_REC], r[PROF_REC];
+    fk_orient = ENV_ORIENT_FLIPPED;
+    CHECK(hid(4, 0, 0) && rpt[31] == PROF_OK && (rpt[4 + PR_BVIEW] & 0x60u) == 0x40u && prof_rec_valid(&rpt[4]));
+    memcpy(live, &rpt[4], PROF_REC);
+    fk_orient = ENV_ORIENT_STANDARD;
+    calls[0]  = '\0';
+    CHECK(apply5(live) == PROF_OK && fk_orient == ENV_ORIENT_FLIPPED && strchr(calls, 'O') != NULL);
+    live[PR_BVIEW] &= (uint8_t)~0x60u;   /* a backup from before */
+    recrc(live);
+    CHECK(apply5(live) == PROF_OK && fk_orient == ENV_ORIENT_DEFAULT);
+    live[PR_BVIEW] |= 0x60u;
+    recrc(live);
+    CHECK(!prof_rec_valid(live) && apply5(live) == PROF_INVALID && fk_orient == ENV_ORIENT_DEFAULT);
+    live[PR_BVIEW] = (uint8_t)((live[PR_BVIEW] & (uint8_t)~0x60u) | 0x20u);
+    recrc(live);
+    CHECK(prof_rec_valid(live) && apply5(live) == PROF_OK && fk_orient == ENV_ORIENT_STANDARD);
+    /* A profile: saved Flipped, the panel then Standard: no star, and a load
+     * leaves it Standard. */
+    fk_orient = ENV_ORIENT_FLIPPED;
+    CHECK(prof_save(0, NULL) == PROF_OK && prof_slot(0, r) && (r[PR_BVIEW] & 0x60u) == 0x40u && prof_rec_valid(r));
+    fk_orient = ENV_ORIENT_STANDARD;
+    CHECK(!prof_differs(r));
+    fk_orient_sets = 0;
+    CHECK(prof_load(0) == PROF_OK && fk_orient == ENV_ORIENT_STANDARD && fk_orient_sets == 0);
+    fk_font = ENV_FONT_SMALL;
+    CHECK(prof_differs(r));   /* the face beside it still stars it */
+    fk_font = ENV_FONT_LARGE;
+    /* Reset settings: left as it is. */
+    fk_orient = ENV_ORIENT_FLIPPED;
+    CHECK(prof_reset() == PROF_OK && fk_orient == ENV_ORIENT_FLIPPED);
+    /* Sub 9. */
+    CHECK(hid(9, PSET_ORIENT, ENV_ORIENT_STANDARD) && rpt[6] == PROF_OK && fk_orient == ENV_ORIENT_STANDARD);
+    CHECK(hid(9, PSET_ORIENT, 3) && rpt[6] == PROF_INVALID && fk_orient == ENV_ORIENT_STANDARD);
+    prof_test_reset();
+}
+
 int main(void) {
     test_codec();
     test_format_and_save();
@@ -1248,6 +1345,8 @@ int main(void) {
     test_font();
     test_icon_only();
     test_music();
+    test_set_field();
+    test_orientation();
     if (fails) {
         printf("%d check(s) failed\n", fails);
         return 1;

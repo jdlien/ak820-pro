@@ -115,6 +115,16 @@ final class KeyboardSettings: ObservableObject {
     }
 
     @Published var state: State = .loading
+    /// The last change the keyboard didn't take, and why.
+    @Published var lastError: String?
+    /// Changes waiting to go: the latest value of each setting. One request
+    /// is in flight at a time, so a slider dragged quickly sends only what
+    /// it's at when the keyboard is ready for more.
+    private var pending: [String: Int] = [:]
+    private var inFlight = false
+    /// A slider held: the periodic read waits, so it can't move it.
+    var dragging = 0
+    var busy: Bool { inFlight || !pending.isEmpty }
     private var timer: Timer?
 
     /// Read now, then every few seconds while the window shows: a change made
@@ -123,13 +133,50 @@ final class KeyboardSettings: ObservableObject {
         refresh()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in
+                guard let self, !self.busy, self.dragging == 0 else { return }
+                self.refresh()
+            }
         }
     }
 
+    /// The window closed: the keyboard's deferred saves now, not in a second
+    /// or five.
     func stop() {
         timer?.invalidate()
         timer = nil
+        if case .loaded(let d) = state, d.editable == true {
+            Task { _ = try? await AgentSocket.ask(#"{"op":"flush"}"#) }
+        }
+    }
+
+    /// One setting changed: queued, and sent when nothing else is in flight.
+    func set(_ key: String, _ value: Int) {
+        pending[key] = max(0, min(255, value))
+        pump()
+    }
+
+    private func pump() {
+        guard !inFlight, let (key, value) = pending.first else { return }
+        pending[key] = nil
+        inFlight = true
+        Task {
+            do {
+                let req = try JSONSerialization.data(withJSONObject: ["op": "set", "key": key, "value": value])
+                let data = try await AgentSocket.ask(String(decoding: req, as: UTF8.self))
+                let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
+                if d.ok {
+                    state = .loaded(d)
+                    lastError = nil
+                } else {
+                    lastError = Self.sentence(d.why ?? "The keyboard didn't take the change.")
+                }
+            } catch {
+                lastError = error.localizedDescription
+            }
+            inFlight = false
+            pump()
+        }
     }
 
     func refresh() {

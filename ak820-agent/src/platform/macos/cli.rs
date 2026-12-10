@@ -78,6 +78,8 @@ pub fn main() -> ExitCode {
         ["firmware", "update", flags @ ..] => firmware_update(flags),
         ["settings", "get"] => settings_get(false),
         ["settings", "get", "--json"] => settings_get(true),
+        ["settings", "set", key, value] => settings_set(key, value),
+        ["settings", "flush"] => settings_ask(r#"{"op":"flush"}"#, false),
         ["firmware", "status"] => firmware_status(),
         ["firmware", "cancel", id] => firmware_cancel(id),
         ["firmware", "resume", flags @ ..] => firmware_resume(flags),
@@ -105,7 +107,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--drop-macros] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG | settings get [--json]");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--drop-macros] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG | settings get [--json] | settings set KEY VALUE | settings flush");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -805,7 +807,23 @@ fn lockchan_send(artist: &str, title: &str, repeat: u32) -> Result<(), String> {
 /// agent describes them to the settings window (its socket beside the status
 /// file).
 fn settings_get(json: bool) -> Result<(), String> {
-    let d = crate::settings::ask(&super::daemon::state_dir().join("settings.sock"), r#"{"op":"describe"}"#)?;
+    settings_ask(r#"{"op":"describe"}"#, json)
+}
+
+/// `ak820 settings set KEY VALUE`: one setting changed through the running
+/// agent, as the window changes it (VALUE the field's raw byte, as `get
+/// --json` shows it), then the settings as read back.
+fn settings_set(key: &str, value: &str) -> Result<(), String> {
+    let v: u8 = value.parse().map_err(|_| format!("{value:?} isn't a byte, 0-255"))?;
+    settings_ask(&serde_json::json!({ "op": "set", "key": key, "value": v }).to_string(), false)
+}
+
+fn settings_ask(request: &str, json: bool) -> Result<(), String> {
+    let d = crate::settings::ask(&super::daemon::state_dir().join("settings.sock"), request)?;
+    if d["ok"] == true && d.get("sections").is_none() {
+        println!("done");
+        return Ok(());
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&d).map_err(|e| e.to_string())?);
     } else {
@@ -813,6 +831,6 @@ fn settings_get(json: bool) -> Result<(), String> {
             println!("{l}");
         }
     }
-    if d["ok"] == true { Ok(()) } else { Err("the agent couldn't read the settings".into()) }
+    if d["ok"] == true { Ok(()) } else { Err("not done".into()) }
 }
 

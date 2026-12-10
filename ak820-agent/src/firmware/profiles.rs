@@ -50,6 +50,9 @@ pub const BV_SMALL: u8 = 0x04;
 pub const BV_REG: u8 = 0x08;
 pub const BV_FACE: u8 = BV_SMALL | BV_REG;
 pub const BV_ICON: u8 = 0x10;
+/// The screen's orientation (12-10, plans/SETTINGS-WINDOW-PLAN.md): bits 5-6,
+/// 0 the build's default, 1 Standard, 2 Flipped.
+pub const BV_ORIENT: u8 = 0x60;
 /// The clock byte (12-07): the clock in bits 0-2, the Music setting in 3-4.
 pub const CK_CLOCK: u8 = 0x07;
 pub const CK_MUSIC: u8 = 0x18;
@@ -57,7 +60,8 @@ pub const CK_MUSIC: u8 = 0x18;
 /// What an older firmware refuses, newest first, as (the byte, its bits,
 /// what): the restore drops each in turn. It refuses the whole record, the
 /// live one at its apply, the block at its commit.
-pub const FALLBACKS: [(usize, u8, &str); 3] = [
+pub const FALLBACKS: [(usize, u8, &str); 4] = [
+    (PR_BVIEW, BV_ORIENT, "the screen orientation (a firmware from before it), sent again without it"),
     (PR_CLOCK, CK_MUSIC, "Music (a firmware from before it), sent again as Elapsed"),
     (PR_BVIEW, BV_ICON, "Icon only (a firmware from before it), sent again as Percent"),
     (PR_BVIEW, BV_FACE, "the menu's face (a firmware from before the Font setting), sent again without it"),
@@ -510,14 +514,14 @@ pub fn normalized(block: &[u8]) -> Vec<u8> {
     b
 }
 
-/// A readout byte without `bits`: the face's, and Icon only's, which goes as
-/// Percent.
+/// A readout byte without `bits`: the face's, the orientation's, and Icon
+/// only's, which goes as Percent.
 fn bv_without(v: u8, bits: u8) -> u8 {
     let mut v = v;
     if bits & BV_ICON != 0 && v & BV_ICON != 0 {
         v = (v & !BV_ICON) | 1;
     }
-    v & !(bits & BV_FACE)
+    v & !(bits & (BV_FACE | BV_ORIENT))
 }
 
 /// Byte `at` of a record without `bits`: the readout byte's as above; the
@@ -956,6 +960,9 @@ mod tests {
         // Icon only goes as Percent; the face goes.
         assert_eq!(bv_without(BV_ICON | BV_SMALL, BV_ICON), 1 | BV_SMALL);
         assert_eq!(bv_without(2 | BV_REG, BV_FACE), 2);
+        // 12-10: the orientation's bits go, the readout and the face stay.
+        assert_eq!(bv_without(0x40 | 2 | BV_REG, BV_ORIENT), 2 | BV_REG);
+        assert_eq!(bv_without(0x20 | BV_ICON, BV_ICON), 0x20 | 1);
     }
 }
 

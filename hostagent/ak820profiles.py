@@ -91,6 +91,8 @@ BV_VIEW, BV_SMALL = 0x03, 0x04          # its readout byte (10-28): the readout,
 BV_REG = 0x08                           # the third face (10-28): set Regular, Terminus regular
 BV_FACE = BV_SMALL | BV_REG
 BV_ICON = 0x10                          # Icon only (10-30): bit 4, bits 0-1 clear
+BV_ORIENT = 0x60                        # the screen's orientation (12-10): bits 5-6, 0 the build's, 1 Standard, 2 Flipped
+ORIENTS = ["default", "standard", "flipped"]
 VIEWS = {1: "percent", 2: "hours", 3: "both", 4: "icon only"}
 PR_CLOCK, PR_BVIEW = 11, 12             # a record's clock byte and readout byte
 CK_CLOCK, CK_MUSIC = 0x07, 0x18         # the clock byte (12-07): the clock in bits 0-2, the Music setting in bits 3-4
@@ -98,11 +100,15 @@ MUSICS = ["elapsed", "remaining", "music+clock", "off"]   # PLAYBACK_MUSIC_* (pl
 # What an older firmware refuses, newest first, (the byte, its bits, what): the
 # restore drops each in turn. It refuses the whole record, the live one at its
 # apply, the block at its commit, so one record that carries them is enough.
-LIVE_FALLBACKS = ((PR_CLOCK, CK_MUSIC, "Music (a firmware from before it): the live settings sent again with Elapsed"),
+LIVE_FALLBACKS = ((PR_BVIEW, BV_ORIENT, "the screen orientation (a firmware from before it): the live settings sent "
+                                        "again without it"),
+                  (PR_CLOCK, CK_MUSIC, "Music (a firmware from before it): the live settings sent again with Elapsed"),
                   (PR_BVIEW, BV_ICON, "Icon only (a firmware from before it): the live settings sent again with Percent"),
                   (PR_BVIEW, BV_FACE, "the menu's face (a firmware from before the Font setting): "
                                       "the live settings sent again without it"))
-BLOCK_FALLBACKS = ((PR_CLOCK, CK_MUSIC, "the profiles' Music (a firmware from before it): the profiles sent again with "
+BLOCK_FALLBACKS = ((PR_BVIEW, BV_ORIENT, "the profiles' screen orientation (a firmware from before it): the profiles "
+                                         "sent again without it"),
+                   (PR_CLOCK, CK_MUSIC, "the profiles' Music (a firmware from before it): the profiles sent again with "
                                         "Elapsed"),
                    (PR_BVIEW, BV_ICON, "the profiles' Icon only (a firmware from before it): the profiles sent again "
                                        "with Percent"),
@@ -335,11 +341,12 @@ def write_block(h, block, g, may_refuse=False, side=0):
 
 
 def bv_without(v, bits):
-    """A readout byte with `bits` taken out: the face's (BV_FACE), and Icon
-    only's (BV_ICON, 10-30), which goes as Percent."""
+    """A readout byte with `bits` taken out: the face's (BV_FACE), the
+    orientation's (BV_ORIENT, 12-10), and Icon only's (BV_ICON, 10-30), which
+    goes as Percent."""
     if bits & BV_ICON and v & BV_ICON:
         v = (v & ~BV_ICON & 0xFF) | 1
-    return v & ~(bits & BV_FACE) & 0xFF
+    return v & ~(bits & (BV_FACE | BV_ORIENT)) & 0xFF
 
 
 def field_without(at, v, bits):
@@ -475,8 +482,11 @@ def decode(r):
             d["music"] = MUSICS[(c & CK_MUSIC) >> 3]
     if f & PF_BVIEW:
         v = r[12]
-        if not v & ~(BV_VIEW | BV_FACE | BV_ICON) and (v & BV_FACE) != BV_FACE and not (v & BV_ICON and v & BV_VIEW):
+        if (not v & ~(BV_VIEW | BV_FACE | BV_ICON | BV_ORIENT) and (v & BV_FACE) != BV_FACE
+                and not (v & BV_ICON and v & BV_VIEW) and (v & BV_ORIENT) != BV_ORIENT):
             d["font"] = "small" if v & BV_SMALL else "regular" if v & BV_REG else "large"   # 10-28: every record's
+            if v & BV_ORIENT:
+                d["orientation"] = ORIENTS[(v & BV_ORIENT) >> 5]                            # 12-10
             v = 4 if v & BV_ICON else v & BV_VIEW                                           # 10-30: Icon only
         d["battery"] = VIEWS.get(v, v)
     if f & PF_POWER:

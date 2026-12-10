@@ -1,5 +1,5 @@
 #!/bin/zsh
-# build.sh [daily|dev|devfault|devprobe|instrumented|fpb] — build the AK820 Pro VIA firmware with provenance.
+# build.sh [daily|dev|devfault|devprobe|jump|instrumented|fpb] — build the AK820 Pro VIA firmware with provenance.
 #
 # daily        (default): console off, probes compiled out — what releases ship.
 # dev:          daily plus the raw-HID bootloader jump (HC_BOOTLOADER), so
@@ -18,6 +18,11 @@
 #               first measurement (plans/ROW-ISR-PLAN.md, "The floor is
 #               measured first, per colour"). An evening's build, never
 #               released; checked as a dev build.
+# jump:         daily plus the raw-HID bootloader jump alone (no dev hooks), so
+#               flash.sh needs no Fn+Esc: for work the dev build has no room
+#               for (12-10: dev had 358 B to spare before the settings
+#               window's firmware). Never released; checked as daily but for
+#               the jump.
 # instrumented: console on + LOOPGAP_INSTRUMENT — for soak runs and debugging.
 # fpb:          daily, but for the OTHER LCD panel revision — the one that comes
 #               up upside down and colour-inverted on the default build. Shipped
@@ -28,16 +33,17 @@
 # that path is shared and whoever compiles last owns it (see CLAUDE.md).
 set -euo pipefail
 
-if (( $# > 1 )); then echo "usage: build.sh [daily|dev|devfault|devprobe|instrumented|fpb]" >&2; exit 2; fi
+if (( $# > 1 )); then echo "usage: build.sh [daily|dev|devfault|devprobe|jump|instrumented|fpb]" >&2; exit 2; fi
 FLAVOR="${1:-daily}"
 case "$FLAVOR" in
   daily)        FLAGS=();                        EXTRA="" ;;
   dev)          FLAGS=();                        EXTRA="-DAK820_RAW_BOOTLOADER -DAK820_DEV_HOOKS" ;;
   devfault)     FLAGS=();                        EXTRA="-DAK820_RAW_BOOTLOADER -DAK820_DEV_HOOKS -DWDT_TEST_HOOKS -DAK820_DEVFAULT" ;;
   devprobe)     FLAGS=();                        EXTRA="-DAK820_RAW_BOOTLOADER -DAK820_DEV_HOOKS -DROWISR_K_Q6=64u" ;;
+  jump)         FLAGS=();                        EXTRA="-DAK820_RAW_BOOTLOADER" ;;
   instrumented) FLAGS=(-e CONSOLE_ENABLE=yes);   EXTRA="-DLOOPGAP_INSTRUMENT -DWDT_TEST_HOOKS" ;;
   fpb)          FLAGS=();                        EXTRA="-DAK820PRO_LCD_VARIANT_FPB" ;;
-  *) echo "usage: build.sh [daily|dev|devfault|devprobe|instrumented|fpb]" >&2; exit 2 ;;
+  *) echo "usage: build.sh [daily|dev|devfault|devprobe|jump|instrumented|fpb]" >&2; exit 2 ;;
 esac
 # The structural checks below treat devfault and devprobe as the dev build they extend.
 CHECK_AS="$FLAVOR"
@@ -151,7 +157,11 @@ case "$CHECK_AS" in
              [[ -z "$hooks" ]] || { echo "FAIL: a $FLAVOR build carries the dev hooks" >&2; fail=1; } ;;
   dev)       [[ -n "$jump" ]] || { echo "FAIL: the dev build lacks the raw-HID bootloader jump" >&2; fail=1; }
              [[ -n "$hooks" ]] || { echo "FAIL: the dev build lacks the dev hooks" >&2; fail=1; } ;;
+  jump)      [[ -n "$jump" ]] || { echo "FAIL: the jump build lacks the raw-HID bootloader jump" >&2; fail=1; }
+             [[ -z "$hooks" ]] || { echo "FAIL: the jump build carries the dev hooks" >&2; fail=1; } ;;
 esac
+# Past the jump, a jump build is a daily one: every check below takes it so.
+[[ "$CHECK_AS" == jump ]] && CHECK_AS=daily
 # QMK Command is off in every flavour (plans/AUDIT-2026-10-31.md, F-002): with
 # it, both Shifts and B or Esc jump to the bootloader and Backspace formats the
 # EEPROM, which a Shift-to-Shift roll while typing capitals is enough to do.
@@ -167,7 +177,7 @@ for sym in sleep_task power_sleep_wanted rtc_sleep_prepare battery_sleep_enter b
            sn32f2xx_sleep_enterI sn32f2xx_sleep_exitI rtc_wake_beginI sleep_page1_fill; do
   [[ -n "$(awk -v s=$sym '$3 == s' <<<"$nm_out")" ]] || { echo "FAIL: the deep sleep's $sym is missing" >&2; fail=1; }
 done
-if [[ "$FLAVOR" == (daily|fpb) ]]; then
+if [[ "$FLAVOR" == (daily|fpb|jump) ]]; then
   # power_set_mode left this list at the menu's P1a: its Power item calls it.
   for sym in sleep_deep_arm sleep_deep_cancel sleep_light_set power_set_bench_sleep_ms power_force_stage \
              rtc_dev_delay_full_once; do

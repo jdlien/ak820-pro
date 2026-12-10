@@ -15,7 +15,8 @@
 
 use serde_json::{json, Value};
 
-use crate::firmware::profiles::REC;
+use crate::firmware::profiles::{self, ProfilesError, REC};
+use crate::hid::exchange::Wire;
 
 // A record's bytes (`menu/profiles.h`, `PR_*`).
 const PR_STATE: usize = 0;
@@ -72,6 +73,51 @@ const BV_ICON: u8 = 0x10;
 /// The font by its bits: none is the default, 10px bold.
 const FONTS: [(u8, &str); 3] = [(1, "8px"), (2, "10px"), (0, "10px bold")];
 const POWERS: [(u8, &str); 4] = [(0, "Always on"), (1, "Balanced"), (2, "Power saver"), (3, "Lights out")];
+/// The screen's orientation (12-10): the panel's now, as sub 7's `[11]` says.
+const ORIENTS: [(u8, &str); 2] = [(1, "Standard"), (2, "Flipped")];
+
+/// HC_PROFILES sub 9's fields (`menu/profiles.h`, `PSET_*`, append only), by
+/// the table's keys. A value is the field's raw byte, as `describe` gives it.
+const FIELDS: [(&str, u8); 15] = [
+    ("lights", 1),
+    ("effect", 2),
+    ("hue", 3),
+    ("saturation", 4),
+    ("brightness", 5),
+    ("speed", 6),
+    ("screen", 7),
+    ("lock_lights", 8),
+    ("charging_light", 9),
+    ("clock", 10),
+    ("music", 11),
+    ("readout", 12),
+    ("font", 13),
+    ("power", 14),
+    ("orientation", 15),
+];
+
+/// What this keyboard's firmware offers the window, from sub 7: whether it
+/// takes changes (`[10]` bit 3, sub 9; never probed, since a dev build of
+/// 10-31 took sub 8 as the settings' owner), and the panel's orientation now
+/// (`[11]`, 1 Standard, 2 Flipped; 0 before it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Caps {
+    pub editable: bool,
+    pub orient: u8,
+}
+
+pub fn caps(wire: &impl Wire) -> Result<Caps, ProfilesError> {
+    match profiles::xfer(wire, 7, &[], &[]) {
+        Ok(r) => {
+            let editable = r[10] & 0x80 != 0 && r[10] & 0x08 != 0;
+            Ok(Caps { editable, orient: if editable { r[11] } else { 0 } })
+        }
+        Err(ProfilesError::Unhandled) => Ok(Caps::default()),
+        Err(e) => Err(e),
+    }
+}
+
+const NOT_EDITABLE: &str = "this keyboard's firmware can't take changes from the app yet";
 
 /// The menu's percentage of a 0-255 value (`menu.c`'s `pct_of`).
 fn pct(v: u8) -> u32 {
@@ -113,9 +159,8 @@ fn section(title: &str, fields: Vec<Value>) -> Option<Value> {
 
 /// The live record, described: sections of fields, each with its raw byte,
 /// the menu's display of it, its choices or range, and a sentence or two of
-/// explanation. `editable`: whether the keyboard takes edits (sub 8), and if
-/// not, why.
-pub fn describe(rec: &[u8; REC], editable: Result<(), String>) -> Value {
+/// explanation; and whether the keyboard takes changes (sub 9).
+pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
     let f = rec[PR_FIELDS];
     let has = |bit: u8| rec[PR_STATE] == PS_SAVED_V1 && f & bit != 0;
     let mut lighting = Vec::new();
@@ -251,20 +296,69 @@ pub fn describe(rec: &[u8; REC], editable: Result<(), String>) -> Value {
         ));
     }
 
+    // 12-10: the orientation, last: a fix for a wrong screen, not a setting
+    // to change often. Only a firmware that has it says what the panel is.
+    let mut trouble = Vec::new();
+    if caps.orient == 1 || caps.orient == 2 {
+        trouble.push(choice(
+            "orientation",
+            "Screen orientation",
+            &ORIENTS,
+            caps.orient,
+            "If the keyboard's screen shows upside down with its colors inverted, your keyboard has the other screen panel: choose Flipped. It's kept through firmware updates, and loading a profile doesn't change it.",
+        ));
+    }
+
     let sections: Vec<Value> = [
         section("Lighting", lighting),
         section("Screen", screen),
         section("Indicators", indicators),
         section("Power", power),
+        section("Troubleshooting", trouble),
     ]
     .into_iter()
     .flatten()
     .collect();
-    let mut out = json!({ "ok": true, "editable": editable.is_ok(), "sections": sections });
-    if let Err(why) = editable {
-        out["not_editable"] = json!(why);
+    let mut out = json!({ "ok": true, "editable": caps.editable, "sections": sections });
+    if !caps.editable {
+        out["not_editable"] = json!(NOT_EDITABLE);
     }
     out
+}
+
+/// The keyboard's settings now: sub 7, then the live record.
+fn describe_now(wire: &impl Wire) -> Value {
+    let read = || -> Result<Value, ProfilesError> {
+        let c = caps(wire)?;
+        Ok(describe(&profiles::read_live(wire)?, c))
+    };
+    read().unwrap_or_else(|e| refusal(&format!("the keyboard's settings couldn't be read: {e}"), false))
+}
+
+/// A request answered on the board's handle: the loop's, between its own
+/// transactions. A change is one field, merged by the firmware into what it
+/// has now (sub 9), and its answer is the settings read back after it.
+pub fn answer(wire: &impl Wire, req: &Request) -> Value {
+    match *req {
+        Request::Describe => describe_now(wire),
+        Request::Set { field, value } => {
+            match caps(wire) {
+                Ok(c) if c.editable => {}
+                Ok(_) => return refusal(NOT_EDITABLE, false),
+                Err(e) => return refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
+            }
+            match profiles::xfer(wire, 9, &[field, value], &[4, 5]) {
+                Ok(r) if r[6] == profiles::ST_OK => describe_now(wire),
+                Ok(r) => refusal(&format!("the keyboard refused it: {}", profiles::status_name(r[6])), r[6] == profiles::ST_BUSY),
+                Err(e) => refusal(&format!("the change may not have reached the keyboard: {e}"), false),
+            }
+        }
+        Request::Flush => match profiles::xfer(wire, 6, &[], &[]) {
+            Ok(r) if r[4] == profiles::ST_OK => json!({ "ok": true }),
+            Ok(r) => refusal(&format!("the keyboard couldn't save: {}", profiles::status_name(r[4])), r[4] == profiles::ST_BUSY),
+            Err(e) => refusal(&format!("the keyboard couldn't save: {e}"), false),
+        },
+    }
 }
 
 /// An answer that isn't a description: the keyboard busy, absent, or the
@@ -273,17 +367,31 @@ pub fn refusal(why: &str, busy: bool) -> Value {
     json!({ "ok": false, "busy": busy, "why": why })
 }
 
-/// A request the window may send. W1 has one; `set` and `flush` follow with
-/// the firmware's sub 8.
+/// A request the window may send: the settings; one changed (`{"op":"set",
+/// "key":"hue","value":17}`, the field's raw byte); the keyboard's deferred
+/// saves now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Describe,
+    Set { field: u8, value: u8 },
+    Flush,
 }
 
 pub fn parse(line: &str) -> Result<Request, String> {
     let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("not a request: {e}"))?;
     match v.get("op").and_then(Value::as_str) {
         Some("describe") => Ok(Request::Describe),
+        Some("flush") => Ok(Request::Flush),
+        Some("set") => {
+            let key = v.get("key").and_then(Value::as_str).ok_or("a change names its key")?;
+            let field = FIELDS.iter().find(|&&(k, _)| k == key).map(|&(_, f)| f).ok_or_else(|| format!("no setting {key:?}"))?;
+            let value = v
+                .get("value")
+                .and_then(Value::as_u64)
+                .and_then(|n| u8::try_from(n).ok())
+                .ok_or("a change's value is a byte, 0-255")?;
+            Ok(Request::Set { field, value })
+        }
         Some(other) => Err(format!("unknown op {other:?}")),
         None => Err("a request names its op".into()),
     }
@@ -451,10 +559,10 @@ mod tests {
 
     #[test]
     fn whites_record_reads_as_its_menu_shows_it() {
-        let d = describe(&white(), Err("no sub 8".into()));
+        let d = describe(&white(), Caps::default());
         assert_eq!(d["ok"], true);
         assert_eq!(d["editable"], false);
-        assert_eq!(d["not_editable"], "no sub 8");
+        assert_eq!(d["not_editable"], NOT_EDITABLE);
         let titles: Vec<&str> = d["sections"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
         assert_eq!(titles, ["Lighting", "Screen", "Indicators", "Power"]);
         let shown = |k: &str| find(&d, k)["display"].as_str().unwrap().to_string();
@@ -488,8 +596,9 @@ mod tests {
         r[PR_SPEED] = 128;
         r[PR_BVIEW] = BV_ICON | BV_SMALL;
         r[PR_CLOCK] = 0x07; // out of range
-        let d = describe(&r, Ok(()));
+        let d = describe(&r, Caps { editable: true, orient: 2 });
         assert_eq!(d["editable"], true);
+        assert_eq!(find(&d, "orientation")["display"], "Flipped");
         assert!(d.get("not_editable").is_none());
         assert_eq!(find(&d, "speed")["name"], "Speed");
         assert_eq!(find(&d, "speed")["display"], "50%");
@@ -502,18 +611,24 @@ mod tests {
     fn a_record_without_a_field_says_nothing_of_it() {
         let mut r = white();
         r[PR_FIELDS] = PF_LIGHTING | PF_POWER;
-        let d = describe(&r, Ok(()));
+        let d = describe(&r, Caps::default());
         let titles: Vec<&str> = d["sections"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
         assert_eq!(titles, ["Lighting", "Power"]);
         // An empty or unsaved record: nothing.
         r[PR_STATE] = 0;
-        assert!(describe(&r, Ok(()))["sections"].as_array().unwrap().is_empty());
+        assert!(describe(&r, Caps::default())["sections"].as_array().unwrap().is_empty());
     }
 
     #[test]
     fn requests_parse_strictly() {
         assert_eq!(parse(r#"{"op":"describe"}"#), Ok(Request::Describe));
+        assert_eq!(parse(r#"{"op":"flush"}"#), Ok(Request::Flush));
+        assert_eq!(parse(r#"{"op":"set","key":"hue","value":17}"#), Ok(Request::Set { field: 3, value: 17 }));
+        assert_eq!(parse(r#"{"op":"set","key":"orientation","value":2}"#), Ok(Request::Set { field: 15, value: 2 }));
         assert!(parse(r#"{"op":"set"}"#).is_err());
+        assert!(parse(r#"{"op":"set","key":"hue","value":256}"#).is_err());
+        assert!(parse(r#"{"op":"set","key":"hue","value":-1}"#).is_err());
+        assert!(parse(r#"{"op":"set","key":"nope","value":1}"#).is_err());
         assert!(parse("describe").is_err());
         assert!(parse("{}").is_err());
     }
@@ -547,7 +662,7 @@ mod tests {
         server.serve(|r| {
             seen += 1;
             assert_eq!(r, &Ok(Request::Describe));
-            describe(&white(), Ok(()))
+            describe(&white(), Caps::default())
         });
         assert_eq!(seen, 1);
         let line = client.join().unwrap();
@@ -562,5 +677,113 @@ mod tests {
         assert!(Server::start(&plain).is_err());
         assert_eq!(std::fs::read_to_string(&plain).unwrap(), "x");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A keyboard answering HC_PROFILES subs 4, 6, 7 and 9 as the firmware
+    /// does: sub 9 merges one field into its live record; `sub9` false is a
+    /// firmware from before it (sub 7's bit 3 clear).
+    struct Kb {
+        live: std::cell::RefCell<[u8; REC]>,
+        orient: std::cell::Cell<u8>,
+        sub9: bool,
+        sets: std::cell::Cell<u32>,
+        flushes: std::cell::Cell<u32>,
+        queue: std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>,
+    }
+
+    impl Kb {
+        fn new(sub9: bool) -> Kb {
+            Kb {
+                live: std::cell::RefCell::new(white()),
+                orient: std::cell::Cell::new(1),
+                sub9,
+                sets: Default::default(),
+                flushes: Default::default(),
+                queue: Default::default(),
+            }
+        }
+    }
+
+    impl Wire for Kb {
+        fn write_report(&self, data: &[u8], _: std::time::Duration) -> Result<crate::hid::exchange::Sent, crate::hid::Error> {
+            let mut r = data[1..].to_vec();
+            let crc = |l: &mut [u8; REC]| l[26] = crate::firmware::profiles::crc8(&l[1..26]);
+            match r[3] {
+                4 => {
+                    r[4..4 + REC].copy_from_slice(&*self.live.borrow());
+                    r[31] = 0;
+                }
+                6 => {
+                    self.flushes.set(self.flushes.get() + 1);
+                    r[4] = 0;
+                }
+                7 => {
+                    r[4..12].copy_from_slice(&[8, 27, 9, 26, 0xA4, 2, 0x80 | if self.sub9 { 8 } else { 0 }, self.orient.get()]);
+                }
+                9 if self.sub9 => {
+                    self.sets.set(self.sets.get() + 1);
+                    let mut l = self.live.borrow_mut();
+                    r[6] = match (r[4], r[5]) {
+                        (3, v) => {
+                            l[PR_HUE] = v;
+                            crc(&mut l);
+                            0
+                        }
+                        (7, v) if v <= 100 => {
+                            l[PR_LCD] = v;
+                            crc(&mut l);
+                            0
+                        }
+                        (7, _) => 4,
+                        (15, v @ 1..=2) => {
+                            self.orient.set(v);
+                            0
+                        }
+                        _ => 1,
+                    };
+                }
+                _ => r[0] = 0xFF,
+            }
+            let mut out = vec![0u8];
+            out.extend(r);
+            self.queue.borrow_mut().push_back(out);
+            Ok(crate::hid::exchange::Sent::Yes)
+        }
+        fn read_report(&self, _: std::time::Duration) -> Result<Option<Vec<u8>>, crate::hid::Error> {
+            Ok(self.queue.borrow_mut().pop_front())
+        }
+    }
+
+    #[test]
+    fn a_change_is_one_field_and_answers_with_the_settings_read_back() {
+        let kb = Kb::new(true);
+        let d = answer(&kb, &Request::Describe);
+        assert_eq!(d["editable"], true);
+        assert_eq!(find(&d, "orientation")["display"], "Standard");
+        let d = answer(&kb, &Request::Set { field: 3, value: 17 });
+        assert_eq!(d["ok"], true, "{d}");
+        assert_eq!(find(&d, "hue")["raw"], 17);
+        assert_eq!(kb.live.borrow()[PR_HUE], 17);
+        let d = answer(&kb, &Request::Set { field: 15, value: 2 });
+        assert_eq!(find(&d, "orientation")["display"], "Flipped");
+        // Refused: out of range; the settings unchanged.
+        let d = answer(&kb, &Request::Set { field: 7, value: 101 });
+        assert_eq!(d["ok"], false);
+        assert!(d["why"].as_str().unwrap().contains("invalid"), "{d}");
+        assert_eq!(kb.live.borrow()[PR_LCD], 100);
+        assert_eq!(answer(&kb, &Request::Flush)["ok"], true);
+        assert_eq!(kb.flushes.get(), 1);
+    }
+
+    #[test]
+    fn an_older_firmware_is_read_only_and_never_sent_a_change() {
+        let kb = Kb::new(false);
+        let d = answer(&kb, &Request::Describe);
+        assert_eq!(d["editable"], false);
+        assert!(d["sections"].as_array().unwrap().iter().all(|s| s["title"] != "Troubleshooting"));
+        let d = answer(&kb, &Request::Set { field: 3, value: 17 });
+        assert_eq!(d["ok"], false);
+        assert_eq!(kb.sets.get(), 0, "sub 9 never sent");
+        assert_eq!(kb.live.borrow()[PR_HUE], 0xB1);
     }
 }

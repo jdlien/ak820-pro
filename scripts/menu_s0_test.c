@@ -1359,6 +1359,16 @@ void env_batt_view_set(uint8_t v) { fk_batt_view = v; fk_batt_writes++; }
 /* 10-28, the Font setting: Small, the menu the checks before it were written
  * for; the Large tour sets it (plans/MENU-8X16-PLAN.md). */
 static uint8_t fk_font = ENV_FONT_SMALL, fk_font_writes, fk_refonts;
+/* 12-10, the screen's orientation: stored as kb_eeconfig keeps it, this fake
+ * build's default Standard; a change counted (the board's repaint). */
+static uint8_t fk_orient, fk_orient_sets;
+uint8_t env_orient(void) { return fk_orient; }
+bool    env_flipped(void) { return fk_orient == ENV_ORIENT_FLIPPED; }
+void    env_orient_set(uint8_t o) {
+    if (o > ENV_ORIENT_FLIPPED || o == fk_orient) return;
+    fk_orient = o;
+    fk_orient_sets++;
+}
 uint8_t env_font(void) { return fk_font; }
 void env_font_set(uint8_t f) { fk_font = f; fk_font_writes++; }
 void env_text_refont(void) { fk_refonts++; }
@@ -2036,7 +2046,7 @@ static uint8_t sub5_cursor(void) { op27(5, 0, 0); return rpt[15]; }
 enum { T_LIGHT = 0, T_SCREEN, T_CONN, T_POWER, T_IND, T_CLOCK, T_BATT, T_PROF, T_MUSIC, T_FONT, T_DEFS, T_DIAG, T_HELP,
        T_EXIT, T_ROWS };   /* 10-28: About in Diagnostics, as System info, its first row (D_SYSINFO); 12-07: Music in
                             * Bootloader's place, Bootloader in Diagnostics (D_BOOT) */
-enum { D_SYSINFO = 1, D_BOOT, D_HEALTH, D_RESET, D_PROBE };   /* 10-28: the Camera page gone; 12-07: Bootloader */   /* P5b: Profiles page one's last, Bootloader to page two; 10-27: Reset settings under it;
+enum { D_SYSINFO = 1, D_BOOT, D_HEALTH, D_RESET, D_ORIENT, D_PROBE };   /* 12-10: Orientation */   /* 10-28: the Camera page gone; 12-07: Bootloader */   /* P5b: Profiles page one's last, Bootloader to page two; 10-27: Reset settings under it;
                                      * 10-28: Font under Bootloader */
 static const char *const top_rows_want[T_ROWS][2] = {
     {FONT_MONO_I_LIGHT " Lighting", FONT_MONO_TRI_R}, {FONT_MONO_I_SCREEN "Screen", "52%"},   /* 52 of 100 */
@@ -2892,6 +2902,18 @@ static void test_p1b(void) {
     m_click();   /* back */
     CHECK(sub5_screen() == 16 + 4 && sub5_cursor() == D_BOOT && fk_boots == 2);
     fk_reserve = false;
+    /* 12-10, Orientation (plans/SETTINGS-WINDOW-PLAN.md): its value on the
+     * row, no page; a click flips it, saved, and a second flips it back. */
+    fk_orient = 0; fk_orient_sets = 0;
+    m_turn(D_ORIENT - D_BOOT);
+    CHECK(sub5_screen() == 16 + 4 && sub5_cursor() == D_ORIENT &&
+          row_bad(D_ORIENT, cells2("Orientation", "Standard"), MENU_LIT) == 0);
+    m_click();
+    CHECK(fk_orient == ENV_ORIENT_FLIPPED && fk_orient_sets == 1 && sub5_screen() == 16 + 4 && sub5_cursor() == D_ORIENT &&
+          row_bad(D_ORIENT, cells2("Orientation", "Flipped"), MENU_LIT) == 0);
+    m_click();
+    CHECK(fk_orient == ENV_ORIENT_STANDARD && fk_orient_sets == 2 &&
+          row_bad(D_ORIENT, cells2("Orientation", "Standard"), MENU_LIT) == 0);
     CHECK(op27(11, 0, 0) == MI_OK && po_session() == SESSION_NONE);
 
     CHECK(menu_max_lit <= 1 && menu_max_cursor == 1 && max_pass_bytes <= MB_PASS_BYTES);

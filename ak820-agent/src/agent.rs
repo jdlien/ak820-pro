@@ -452,11 +452,8 @@ pub fn run<P: Platform>(opts: Options) -> Result<(), String> {
         // the text open it, read, and closed, between their transactions.
         settings.serve(|r| match r {
             Err(e) => crate::settings::refusal(e, false),
-            Ok(crate::settings::Request::Describe) => match open_noting::<P>() {
-                Ok(dev) => match crate::firmware::profiles::read_live(&dev) {
-                    Ok(rec) => crate::settings::describe(&rec, Err("this keyboard's firmware can't take changes from the app yet".into())),
-                    Err(e) => crate::settings::refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
-                },
+            Ok(req) => match open_noting::<P>() {
+                Ok(dev) => crate::settings::answer(&dev, req),
                 Err(hid::Error::Absent) => crate::settings::refusal("connect the keyboard by USB to see its settings", false),
                 Err(e) => crate::settings::refusal(&format!("the keyboard is busy: {e}"), true),
             },

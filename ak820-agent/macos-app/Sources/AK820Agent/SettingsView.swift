@@ -32,6 +32,14 @@ struct SettingsWindow: View {
 
     private func form(_ d: SettingsDescription) -> some View {
         Form {
+            if let e = settings.lastError {
+                Section {
+                    Label(e, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if d.editable != true {
                 Section {
                     Label {
@@ -56,10 +64,16 @@ struct SettingsWindow: View {
     }
 }
 
-/// One setting: its name and explanation, and its control.
+/// One setting: its name and explanation, and its control. A change goes to
+/// the keyboard as the control moves (KeyboardSettings.set()); a slider keeps
+/// its own value while it's dragged, and takes the keyboard's when it's let
+/// go and nothing is waiting.
 struct SettingRow: View {
     let field: SettingsField
     let editable: Bool
+    @ObservedObject var settings = KeyboardSettings.shared
+    @State private var local: Double = 0
+    @State private var dragging = false
 
     var body: some View {
         LabeledContent {
@@ -74,14 +88,45 @@ struct SettingRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .onAppear { local = Double(field.raw) }
+        .onChange(of: field.raw) { _, raw in
+            if !dragging && !settings.busy { local = Double(raw) }
+        }
+    }
+
+    private var value: Int { Int(local.rounded()) }
+
+    /// The value as the keyboard's menu shows it (agent's settings.rs), drawn
+    /// here from the slider's own value so it moves with the drag.
+    private var shown: String {
+        switch field.kind {
+        case "percent": return "\((value * 100 + 127) / 255)%"
+        case "hue": return "\(value * 360 / 256)°"
+        case "hue-offset": return "+\(value * 360 / 256)°"
+        case "level": return value == 0 ? "Off" : "\(value)%"
+        default: return field.display
+        }
+    }
+
+    private func slider(_ range: ClosedRange<Double>) -> some View {
+        Slider(value: $local, in: range, step: 1) { editing in
+            dragging = editing
+            settings.dragging += editing ? 1 : -1
+            if !editing { settings.set(field.key, value) }
+        }
+        .onChange(of: local) { _, _ in
+            if dragging { settings.set(field.key, value) }
+        }
     }
 
     @ViewBuilder private var control: some View {
         switch field.kind {
         case "toggle":
-            Toggle("", isOn: .constant(field.raw != 0)).labelsHidden().toggleStyle(.switch)
+            Toggle("", isOn: Binding(get: { field.raw != 0 }, set: { settings.set(field.key, $0 ? 1 : 0) }))
+                .labelsHidden()
+                .toggleStyle(.switch)
         case "choice":
-            Picker("", selection: .constant(field.raw)) {
+            Picker("", selection: Binding(get: { field.raw }, set: { settings.set(field.key, $0) })) {
                 ForEach(field.choices ?? []) { c in Text(c.label).tag(c.value) }
                 if !(field.choices ?? []).contains(where: { $0.value == field.raw }) {
                     Text(field.display).tag(field.raw)
@@ -92,24 +137,30 @@ struct SettingRow: View {
         case "hue", "hue-offset":
             HStack(spacing: 8) {
                 Circle()
-                    .fill(Color(hue: Double(field.swatch ?? field.raw) / 256, saturation: 0.85, brightness: 0.95))
+                    .fill(Color(hue: swatch / 256, saturation: 0.85, brightness: 0.95))
                     .frame(width: 14, height: 14)
-                Slider(value: .constant(Double(field.raw)), in: 0...255).frame(width: 140)
-                Text("\(field.display)°")
-                    .monospacedDigit().frame(width: 44, alignment: .trailing)
+                slider(0...255).frame(width: 140)
+                Text(shown).monospacedDigit().frame(width: 44, alignment: .trailing)
             }
         case "percent":
             HStack(spacing: 8) {
-                Slider(value: .constant(Double(field.raw)), in: 0...255).frame(width: 162)
-                Text(field.display).monospacedDigit().frame(width: 44, alignment: .trailing)
+                slider(0...255).frame(width: 162)
+                Text(shown).monospacedDigit().frame(width: 44, alignment: .trailing)
             }
         case "level":
             HStack(spacing: 8) {
-                Slider(value: .constant(Double(field.raw)), in: Double(field.min ?? 0)...Double(field.max ?? 100)).frame(width: 162)
-                Text(field.display).monospacedDigit().frame(width: 44, alignment: .trailing)
+                slider(Double(field.min ?? 0)...Double(field.max ?? 100)).frame(width: 162)
+                Text(shown).monospacedDigit().frame(width: 44, alignment: .trailing)
             }
         default:
             Text(field.display).foregroundStyle(.secondary)
         }
+    }
+
+    /// The swatch's hue: the slider's own; the second colour's is the first
+    /// moved by the offset, as Alphas/Mods draws it.
+    private var swatch: Double {
+        guard field.kind == "hue-offset", let base = field.swatch else { return local }
+        return Double((base - field.raw + value + 512) % 256)
     }
 }
