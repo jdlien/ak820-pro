@@ -175,6 +175,12 @@ fn window() {
         app::check_updates();
     }
     ui::show(hwnd);
+    // A debug build's test of the real window: the firmware window opened at
+    // once, over the main window, on the live model.
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|a| a == "--fw-open") {
+        app::on_hit(hwnd, ui::Hit::Firmware);
+    }
     ui::run();
 }
 

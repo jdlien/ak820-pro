@@ -1,0 +1,63 @@
+23:11:45.321 task AK820Agent-app-S-1-5-21-2704070109-798789957-3530068021-1001; agent pid=32448; board health_build_token=0x265f9aef
+23:11:45.697 pressed button 100
+23:11:47.275 claimed: app-1796879505-3798120714
+23:12:00.906 progress before the Stop: programming 32768 of 262144 bytes at 1796879520.745
+23:12:00.940 writer.json: {
+  "tool": "sonixflasher 2.0.8-ak820pro.12",
+  "mode": "flash",
+  "pid": 29100,
+  "start_sec": 1796879510,
+  "start_usec": 152266,
+  "sha256": "c67ba6fc69d48f47323086f72909b2413dae4e27d327daca0dc85f864b62eaec",
+  "length": 262144,
+  "location": "PCIROOT(0)#PCI(0201)#PCI(0000)#PCI(0800)#PCI(0000)#PCI(0C00)#PCI(0000)#USBROOT(0)#USB(6)#USB(4)",
+  "registry_id": 134413531100339411,
+  "test_flip": -1,
+  "launcher": 32448,
+  "file": "C:\\Users\\jdlien\\AppData\\Local\\ak820pro\\firmware\\app-1796879505-3798120714\\image.bin"
+}
+23:12:00.982 coordinator: 32448 1796826800 632870
+23:12:01.018 Stop-ScheduledTask AK820Agent-app-S-1-5-21-2704070109-798789957-3530068021-1001 (agent PID 32448)
+23:12:03.395 agent 32448 alive: False; writer 29100 alive: True; progress: programming 49152 of 262144 bytes at 1796879522.281
+23:12:05.427 Start-ScheduledTask AK820Agent-app-S-1-5-21-2704070109-798789957-3530068021-1001
+23:12:06.273 new agent 45340; writer 29100 alive: True; progress: programming 81920 of 262144 bytes at 1796879525.353
+23:12:29.622 journal: "phase": "done"
+23:12:29.672 attempts: "attempts": 1; target "target_token": "0xd9f6c353"
+23:12:29.694 programming lines after the Stop:
+programming 196608 of 262144 bytes at 1796879536.105
+programming 212992 of 262144 bytes at 1796879537.641
+programming 229376 of 262144 bytes at 1796879539.177
+programming 245760 of 262144 bytes at 1796879540.713
+Device succesfully flashed!
+Flashing done. Rebooting.
+23:12:29.764 writer-result.json: {
+  "pid": 29100,
+  "start_sec": 1796879510,
+  "start_usec": 152266,
+  "mode": "flash",
+  "exit": 0,
+  "stage": "done",
+  "cause": "none",
+  "erase_started": true,
+  "programmed": true,
+  "checksum": "ok",
+  "rebooted": true,
+  "sha256": "c67ba6fc69d48f47323086f72909b2413dae4e27d327daca0dc85f864b62eaec",
+  "detail": "",
+  "parent": 32448,
+  "ended_sec": 1796879544
+}
+23:12:29.812 exit-status: none: its launcher was stopped
+23:12:29.832 the agent's log since:
+2026-12-09 23:11:47 firmware: app-1796879505-3798120714: updating to v0.6.0 (daily)
+2026-12-09 23:11:49 firmware: app-1796879505-3798120714: asked the keyboard to enter update mode
+2026-12-09 23:11:50 firmware: app-1796879505-3798120714: the flasher started (PID 29100)
+2026-12-09 23:11:50 firmware: app-1796879505-3798120714: flashing (attempt 1): waiting for the flasher
+2026-12-09 23:12:06 firmware: app-1796879505-3798120714: resuming at flashing
+2026-12-09 23:12:06 firmware: app-1796879505-3798120714: flashing (attempt 1): waiting for the flasher
+2026-12-09 23:12:24 firmware: app-1796879505-3798120714: the flasher's checksum is OK
+2026-12-09 23:12:24 firmware: app-1796879505-3798120714: waiting for the keyboard to come back
+2026-12-09 23:12:28 firmware: app-1796879505-3798120714: restoring the keymap, the profiles and the lighting
+2026-12-09 23:12:29 firmware: app-1796879505-3798120714: done
+2026-12-09 23:12:29 firmware: app-1796879505-3798120714: already run: Recorded(Some(Done))
+2026-12-09 23:12:29 board: unknown -> absent (no AK820 Pro (0C45:8009) on USB -- is the cable plugged in? (Bluetooth and the 2.4G dongle don't need it; the slider's position doesn't matter)) (the firmware update)

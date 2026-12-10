@@ -1,0 +1,60 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+Review the Windows layer of firmware updates: F4 of plans/FIRMWARE-UPDATE-PLAN.md. You reviewed F1 and F2 (plans/review-codex-firmware-f1-2026-12-08.md and plans/review-codex-firmware-f2-2026-12-08.md: seventeen rounds, every finding dispositioned), on the Mac. That code is now shared: the Mac's fw_agent.rs, and the shared half of its fw_hw.rs and CLI, moved verbatim to ak820-agent/src/firmware/{agent,hw,cli}.rs, reaching the platform through crate::platform::fw (macos::fw_plat or windows::fw_plat). Hutch verified the Mac against the move (768 tests). Review what is new for Windows. The commits are on main (git show them):
+
+- d35604d: the Windows twins of the Mac's platform calls. Among them:
+  - src/platform/windows/fw_hw.rs: the flasher's version check, the writer's spawn (CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, a plain child, no breakaway), job_limits' refusal rule, the reaper thread, liveness by PID and start time, the sleep-counting clock (GetTickCount64), write_synced, reboot_only.
+  - src/platform/windows/radio_lock.rs: the board lock, board.lock and board.wait in %ProgramData%\ak820pro, LockFileEx shared and exclusive, every board handle holding a share; the update markers and the flashed-<SID> records, keyed by SID.
+  - src/platform/windows/usb_tree.rs: the device tree by cfgmgr32: the first DEVPKEY_Device_LocationPaths entry as the location, DEVPKEY_Device_LastArrivalDate's raw FILETIME as the registry ID. Never HID enumeration.
+  - src/platform/windows/device.rs: open_board takes a share; Board::location.
+- 77c1742: the move (pure).
+- 3cd5d3d and fac4755: two shared fixes the move needed (a refused request's answer through one writable handle; flashed_elsewhere_since naming the other account as text).
+- 62f5157: Windows runs the shared code: Native::firmware_tick, the CLI's firmware arms, fw_plat.rs.
+- 841bd95 and 3362b02:
+  - The app carries the flasher beside the agent's copy (lifecycle.rs install_flasher; app.rs) and keeps its hands off an update (windows-app/src/firmware.rs: busy, bundle_busy, under_board_lock).
+  - scripts/release-windows.ps1 builds the fork in MSYS2, checks its version against FLASHER_VERSION, and stages it with the GPL and hidapi licences.
+- 63761d5: the Updates row's detail (not firmware; small).
+- 3686a47: the writer test's length (Hutch's strict parse).
+- 91c01e1: ak820 usb (Windows): the keyboard and update mode by location and exact arrival, opening nothing.
+- d07e239: the firmware window. windows-app/src/fw_update.rs ports Firmware.swift's FirmwareUpdater; fw_dialog.rs is a TaskDialog in three pages; firmware.rs gains its disk helpers; app.rs adds the Firmware row's text and button. Its deliberate differences from the Mac's are in fw_update.rs's header:
+  - the feed is verified with the agent's key before anything is offered;
+  - feed::select runs before the download;
+  - Try Again and Restore Again are judged from the journal. Firmware.swift's canRetry tests progress.hasPrefix("Stopped (restoring)"), which nothing writes;
+  - Cancel runs firmware_cancel in-process.
+- The flasher fork: SonixFlasherC/ in this folder (a clone, branch ak820pro). Commits 11f0e47 (.11, the Windows build) and 9533cdd (.12, starts_with_digit for -N and -I); git -C SonixFlasherC show them. Everything is under _WIN32:
+  - win_devtree.c finds exactly one present USB\VID_0C45&PID_7140 node at the location, with the arrival, and its one HID interface path, opening nothing;
+  - the strict open is win_bootloader_at, then hid_open_path, then a re-check;
+  - the deadline is GetTickCount64;
+  - the evidence is written CREATE_NEW, then FlushFileBuffers, then MoveFileExA WRITE_THROUGH;
+  - console control events are ignored.
+  - deps.lock still pins 5902336; the release moves the pin to .12 with FLASHER_VERSION on both platforms.
+
+Measured on gremlin, all with black, a second AK820 Pro:
+- S1-W part one (a writer the agent's scheduled task starts outlives the task's Stop, a kill of its process, and the job's close). The task's job has LimitFlags 0x0; CREATE_BREAKAWAY_FROM_JOB is refused.
+- S1-W part two on the installed, signed app 0.6.1-dev.12: the writer test ran to its end through a task Stop, a kill of the agent, and the app's Off and On.
+- The CLI set (history/firmware-f4-black-20261209/README.md), every read-back identical after a cold restart:
+  - A, the first flash;
+  - B, a forced checksum failure, then retry;
+  - D and H, a replaced and a short image, refused before the erase;
+  - E and F, Cancel winning;
+  - E2, Cancel too late;
+  - G and I, a restore killed, then retry's recovery;
+  - Z, back to dev.
+- The window's pages with v0.6.0's own feed. The window hasn't yet sent a request to the agent.
+
+What I want:
+1. Correctness and safety findings, most severe first. Give each a file:line, a concrete failure scenario, and a fix. Above all, anything that could:
+   - flash the wrong device, or bytes not verified;
+   - enumerate HID;
+   - let the app (Off, On, Repair, the refresh after an app update, the flasher's replacement, an app update) interrupt an update or replace what it runs;
+   - leave a keyboard erased with no way back;
+   - stop or kill a process that isn't ours;
+   - report a refused or failed operation as success.
+2. The window against Firmware.swift: request publication, and the Windows arrival rule (the agent takes a request's modification time as its arrival; a rename doesn't move it). Also polling, Cancel's race with the claim, reattach after a relaunch, Try Again's binding to the journal seen, the macros' offer, and the hands-off rule's reads.
+3. The TaskDialog: re-entrancy (navigation from the timer and from a button's callback; the thread-local's borrows), the page buffers' lifetimes, and the main window's events while it is modal. Also the lock order between fw_update's mutex and app.rs's Shared.
+4. The fork's Windows code and the release script: the strict open, the evidence's durability, the version check, the licences.
+5. A verdict, READY or NOT READY, separately for each:
+   (a) the window's first end-to-end run on black: one flash to v0.6.0's daily build from v0.6.0's own feed, through the installed agent, with the agent's task stopped and started again mid-programming;
+   (b) a release tomorrow carrying the Windows app with firmware updates.
+
+Be concrete. Cite the code; don't restate the plan.
