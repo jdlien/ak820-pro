@@ -138,18 +138,22 @@ final class KeyboardSettings: ObservableObject {
     var busy: Bool { inFlight || !pending.isEmpty || flushOwed }
     private var timer: Timer?
 
-    /// Read now, then every few seconds while the window shows, so a change
-    /// made on the keyboard shows up here too: only from a firmware that takes
-    /// changes, whose read leaves an edit open on the knob alone (an older
-    /// one's cancels it; codex, the code's review, 2). The window reads again
-    /// whenever the app comes to the front.
+    /// Read now, then every second while the window can be seen, so a change
+    /// made on the keyboard (its keys, its menu, a profile, a flip of the
+    /// Win/Mac switch) shows up here within a second: at 4 s JD saw the lag. A
+    /// read is two small requests the agent fits between its own. Only from
+    /// a firmware that takes changes, whose read leaves an edit open on the
+    /// knob alone (an older one's cancels it; codex, the code's review, 2).
+    /// The window reads again whenever the app comes to the front.
+    var visible = true
     func start() {
         changed = false
+        visible = true
         refresh()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.busy, self.dragging == 0 else { return }
+                guard let self, self.visible, !self.busy, self.dragging == 0 else { return }
                 guard case .loaded(let d) = self.state, d.editable == true else { return }
                 self.refresh(look: true)
             }

@@ -31,6 +31,14 @@ struct SettingsWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             settings.refreshIfQuiet()
         }
+        // The poll only while the window can be seen: minimized or covered,
+        // the keyboard is left alone.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard let w = note.object as? NSWindow, w.title == "Keyboard Settings" else { return }
+            let seen = w.occlusionState.contains(.visible)
+            if seen && !settings.visible { settings.refreshIfQuiet() }
+            settings.visible = seen
+        }
     }
 
     private func form(_ d: SettingsDescription) -> some View {
