@@ -1,0 +1,49 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+This is the third round on the Windows layer of firmware updates (F4 of plans/FIRMWARE-UPDATE-PLAN.md). Your rounds so far:
+- First: plans/review-codex-firmware-f4-windows-r1-raw.md.
+- Second: plans/review-codex-firmware-f4-windows-r2-raw.md (NOT READY), its prompt plans/review-prompt-firmware-f4-windows-verify.txt.
+Since the second: c3c39c2 (shared) and 5ae8c18 (Windows and app); git show them.
+
+Your second round's findings, and what was done (verify each):
+1. Uninstall and the daemon's own cleanup:
+   - main.rs hook_uninstall now takes the board lock (20 s), then the lifecycle lock (30 s). That's the switch's order: app.rs under_board_lock, then lifecycle's own inside.
+   - It cleans up only with both locks held and bundle_busy() false; otherwise it leaves the agent, its task and its flasher. That fits Velopack's 60 s.
+   - daemon.rs watch_installation takes the board lock, then the lifecycle lock, before its last look. Its own update holds the board lock, so the take fails while one runs.
+2. The bundled CLI: windows/cli.rs refuse_firmware_if_bundled on firmware update, resume, retry and restore. Backup, show, status and cancel stay.
+3. Recovery start:
+   - app.rs switch(on) decides inside under_board_lock (busy() is checked under the lock).
+   - needs_recovery_start() leads to start_for_recovery: the task is started under the lifecycle lock if it's ours and enabled; otherwise the ordinary switch_on puts it back.
+   - await_recovery_agent then proves the agent running, outside the lock.
+   - firmware.rs writer_may_run: a writer record that is absent (with no not-started marker and no result) or unreadable is judged by any_flasher_process(), that is, any process named sonixflasher.exe (identity::find; no HID). A listing that fails is judged the same way.
+4. The held wait and evidence:
+   - app.rs offer_install waits at most ten minutes, then returns InstallFailed with the reason.
+   - The writer judgment as in 3.
+   - agent_running checks the status's pid_created against the process's creation time.
+   - A journal that can't be read counts as running for Off (not for busy()).
+5. Limits: fw_hw.rs LOCATION_MAX 200 (.12 keeps 249) and PATH_MAX 240. plain_paths checks the longest image path (firmware\<64>\image.bin) and the flasher's path. is_our_fork requires the exact banner and exit status 1; the release script does the same.
+6. Unseen results:
+   - .refused is removed only at reset(), the owner's acknowledgement (the window closed on it), and only once the request is definitely gone.
+   - fw_update::unseen_result() (in-memory Finished, or last-request still known) puts "Result…" on the Firmware row.
+   - The last-request pointer's write is required before publication.
+7. Retry: seen_journal (the journal's phase and notes count as the page showed them). retry() compares it with the disk; if it moved, it re-polls, says so, and publishes nothing.
+8. Preview: cancel, reattach and reset's acknowledgement are inert under previewing().
+Your dispositions:
+- Source binding (NOT on deferring): implemented.
+  - txn::Request has source_id (serde default, skipped when None, so the Mac's journals are unchanged).
+  - agent.rs checks it before the claim, after the busy and blocker checks and before open_board, under the board lock: exactly one keyboard at the location, with that registry ID (source_still_there).
+  - The window binds the keyboard's (location, arrival) to the offer on screen (fw_dialog Offered and Seen.keyboard). start() refuses if the keyboard changed since.
+  - expires runs from the click.
+- Repair visibility: Snapshot.flasher_stale (this version's flasher vs the copy beside the agent, by hash) shows Repair and a warning.
+- The release script builds the fork in a fresh GUID-named folder each run.
+- Still deferred, as you agreed: the unstamped terminal end-stamp; the fork's lookup, its non-strict open, and wide paths (.13).
+- Still OPEN, outside this verdict as before: the versions, the pin and the Mac's constant (Hutch).
+- J's cold comparison is owed to JD's Fn+Esc in the morning. That run will also cover the release build through Fn+Esc on Windows (the debug CLI to black's dev build), with a hands-free cold restart and read-back after it.
+- The clean standard-user install: Windows Sandbox is off on gremlin, by JD's standing decision, and it has been owed for every release since v0.3.0. JD decides whether it gates this one.
+
+What I want:
+1. For each item above, AGREED or NOT, with why.
+2. New findings in the changed code, most severe first, each with file:line and a concrete failure scenario. Limit them to anything that could flash the wrong device or unverified bytes, lose a backup, leave a keyboard erased with no way back, kill or orphan a writer, deadlock or leave a lock held, or hold the app's hands off with no way out.
+3. A verdict for a Windows release tomorrow (with the pin, versions and the Mac's re-test aligned): READY or NOT READY. Keep must-fixes to what the release needs; put the rest under should-fix.
+
+Hutch's rule for this layer is two to four codex rounds; this is the third. Be concrete. Cite the code.
