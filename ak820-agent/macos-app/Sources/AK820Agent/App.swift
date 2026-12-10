@@ -119,6 +119,7 @@ struct AK820AgentApp: App {
         Window("Keyboard Settings", id: "settings") {
             SettingsWindow()
         }
-        .defaultSize(width: 480, height: 640)
+        .defaultSize(width: 500, height: 820)
+        .windowResizability(.contentMinSize)
     }
 }

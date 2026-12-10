@@ -25,7 +25,8 @@ struct SettingsWindow: View {
                 form(d)
             }
         }
-        .frame(minWidth: 460, idealWidth: 480, minHeight: 420, idealHeight: 640)
+        // Resizable both ways, taller to see more without scrolling (JD).
+        .frame(minWidth: 460, idealWidth: 480, maxWidth: .infinity, minHeight: 420, idealHeight: 820, maxHeight: .infinity)
         .onAppear { settings.start() }
         .onDisappear { settings.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
