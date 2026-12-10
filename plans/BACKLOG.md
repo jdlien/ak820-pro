@@ -3,7 +3,7 @@
 Finished items move to [`history/BACKLOG-DONE.md`](../history/BACKLOG-DONE.md) with their
 headings, so a pointer to a section by name that is not here is there.
 
-## One firmware for both screens (2026-12-10) -- an idea; not built
+## One firmware for both screens (2026-12-10) -- an idea, the shape JD prefers: a menu setting, kept across updates; not built
 
 Releases ship two builds: daily, for the panel JD's and gremlin's boards
 have (fpb's "other" one), and fpb, for the panel fpb's port was written
@@ -27,15 +27,23 @@ ID can't simply be read. Two leads:
   so, it tells them apart somehow: an ID read, or a strap on the board.
   fpb's stock images and notes might show which.
 
-**Without detecting it: the orientation as a setting.** One build chooses
-MADCTL and INVON at boot from a saved setting, flipped from the keyboard
-by a held combo (an upside-down, inverted menu is hard to read). The
-setting is kept across updates, in the live settings record that the app
-and `flash.sh` restore. Then a release ships one file, the first install
-needs at most one key press, and the app never asks.
+**Without detecting it: the orientation as a menu setting.** One build
+chooses MADCTL and INVON at boot from a saved setting, set in the
+keyboard's own menu (next to the other screen settings).
+- **Reachable on the wrong setting:** an upside-down, inverted screen is
+  still readable enough to find the item.
+- **Saved with the live settings,** which the app's update and `flash.sh`
+  back up and restore, so it survives every update.
+- **Not in profiles:** it describes the hardware, not a preference, and
+  loading a profile must never flip the screen.
+- **Not reset** by Reset settings, which would flip an fpb-panel owner
+  back to the unreadable side.
+
+Then a release ships one file, a first install needs at most one change in
+the menu, and the app never asks.
 
 The cost:
-- **The firmware:** the display's init at run time, a combo, and the
+- **The firmware:** the display's init at run time, the menu item, and the
   setting. EEPROM is full, so find a spare bit in the live record first.
 - **The release scripts:** one build instead of two.
 - **Both apps:** the screen question only for builds from before this.
