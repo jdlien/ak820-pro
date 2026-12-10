@@ -309,19 +309,42 @@ function Build-Flasher {
     if (-not $want) { throw "no FLASHER_VERSION in src\platform\windows\fw_hw.rs" }
     $bash = Join-Path $Msys "usr\bin\bash.exe"
     if (-not (Test-Path $bash)) { throw "no MSYS2 at $Msys (-Msys)" }
-    $unix = "/" + $fork.Substring(0, 1).ToLower() + $fork.Substring(2).Replace('\', '/')
+    # Built from the commit itself, exported clean, with the Makefile named: nothing untracked in
+    # the clone (an old GNUmakefile, a stray object) can reach the binary (codex, F4's first round).
+    $commit = $head.Trim()
+    $build = Join-Path ([IO.Path]::GetTempPath()) "ak820-flasher-$commit"
+    $zip = "$build.zip"
+    Remove-Item -Recurse -Force $build, $zip -ErrorAction SilentlyContinue
+    git -C $fork archive --format=zip -o $zip $commit
+    if ($LASTEXITCODE -ne 0) { throw "git archive of $commit failed" }
+    Expand-Archive $zip $build
+    Remove-Item $zip
+    $unix = "/" + $build.Substring(0, 1).ToLower() + $build.Substring(2).Replace('\', '/')
     $was = $env:MSYSTEM
     $env:MSYSTEM = "MINGW64"
     try {
         # mingw64 first on PATH (CLAUDE.md: the xpack toolchain's DLLs make its gcc fail silently)
         # its output to the console, never into this function's return value
-        & $bash -lc "export PATH=/mingw64/bin:`$PATH; cd '$unix' && make clean >/dev/null && OS=Windows_NT make" | Out-Host
+        & $bash -lc "export PATH=/mingw64/bin:`$PATH; cd '$unix' && OS=Windows_NT make -f Makefile" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "building the flasher failed" }
+        $hidapi = (& $bash -lc "pacman -Q mingw-w64-x86_64-hidapi" | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $hidapi) { throw "pacman doesn't name the hidapi the flasher links" }
     } finally { $env:MSYSTEM = $was }
-    $exe = Join-Path $fork "sonixflasher.exe"
+    $exe = Join-Path $build "sonixflasher.exe"
+    # Exactly the banner the agent checks (fw_hw.rs expected_banner); --version exits 1, as its usage does.
     $said = (& $exe --version 2>&1 | Out-String).Trim()
-    if (($said -split '\s+') -notcontains $want -or $said -notmatch '\(hidapi\)') { throw "the flasher says '$said', not $want (hidapi)" }
-    Note "flasher: $said"
+    if ($said -cne "sonixflasher $want (hidapi)") { throw "the flasher says '$said', not 'sonixflasher $want (hidapi)'" }
+    Note "flasher: $said, from $commit; $hidapi"
+    # Where its source is: the GPL's offer, beside its licence and hidapi's.
+    $source = @(
+        "sonixflasher.exe is our fork of SonixFlasherC, licensed under the GNU GPL version 3 (sonixflasher-LICENSE.txt)."
+        ""
+        "Its source is at https://github.com/jdlien/SonixFlasherC, commit $commit (branch ak820pro)."
+        "It was built from that commit in MSYS2's MINGW64 environment with: OS=Windows_NT make -f Makefile"
+        "It is linked statically with hidapi from MSYS2's package $hidapi"
+        "(source: https://github.com/libusb/hidapi; its BSD licence is hidapi-LICENSE.txt)."
+    ) -join "`r`n"
+    Set-Content -Path (Join-Path $Stage "sonixflasher-SOURCE.txt") -Value $source -Encoding utf8NoBOM
     return $exe
 }
 $flasher = Build-Flasher
@@ -337,7 +360,7 @@ foreach ($e in $exes) {
 }
 Copy-Item (Join-Path $Root "SonixFlasherC\LICENSE") (Join-Path $Stage "sonixflasher-LICENSE.txt")
 Copy-Item (Join-Path $Msys "mingw64\share\licenses\hidapi\LICENSE-bsd.txt") (Join-Path $Stage "hidapi-LICENSE.txt")
-Note "staged: $(( $exes | ForEach-Object { $_.Name }) -join ', '), and the flasher's and hidapi's licences"
+Note "staged: $(( $exes | ForEach-Object { $_.Name }) -join ', '), the flasher's and hidapi's licences, and where the flasher's source is"
 
 # ── 4. Signing and vpk ─────────────────────────────────────────────────────
 $SignArgs = @()

@@ -264,6 +264,7 @@ pub fn check_feed(force: bool) {
 /// feed given, nothing fetched or followed.
 #[cfg(debug_assertions)]
 pub fn preview(feed: Option<FeedCopy>, step: Step, phase: &str, reached: usize, notes: Vec<String>) {
+    PREVIEW.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut u = lock();
     u.feed = feed;
     u.last_check = Some(SystemTime::now());
@@ -317,16 +318,74 @@ fn new_id() -> String {
 
 // ---- The update ----------------------------------------------------------
 
+/// A debug build's preview: the window's buttons do nothing real (codex,
+/// F4's first round, 9).
+static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn previewing() -> bool {
+    PREVIEW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the owner confirmed, as the window showed it: the keyboard's build,
+/// the release as it was on screen (its feed, whole), the flavour, and the
+/// two consents. Never the feed as it is now: a refresh between the page and
+/// the click can't change what's installed (codex, F4's first round, 9).
+#[derive(Clone, Debug)]
+pub struct Chosen {
+    pub token: String,
+    pub feed: FeedCopy,
+    pub flavor: String,
+    pub unknown_confirmed: bool,
+    pub macros_dropped_ok: bool,
+}
+
+/// The last request this app published, kept until its result is seen
+/// (the window closed on its end), so a relaunch shows how it ended
+/// (codex, F4's first round, 10). Beside the staged images.
+fn last_request_path() -> Option<PathBuf> {
+    state_dir().parent().map(|p| p.join("firmware-staged").join("last-request"))
+}
+
+fn last_request() -> Option<String> {
+    let text = txn::read_regular(&last_request_path()?).ok()?;
+    let id = text.trim();
+    (id.starts_with("app-") && txn::valid_id(id)).then(|| id.to_string())
+}
+
+/// Something of the request is still there to say how it went: itself, its
+/// answer, or its transaction. One with none of them is forgotten.
+fn known(id: &str) -> bool {
+    let inbox = firmware::inbox();
+    let there = !firmware::definitely_absent(&inbox.join(format!("{id}.json")))
+        || !firmware::definitely_absent(&inbox.join(format!("{id}.refused")))
+        || !firmware::definitely_absent(&firmware::state_dir().join(id));
+    if !there {
+        forget_last_request(id);
+    }
+    there
+}
+
+fn forget_last_request(id: &str) {
+    if last_request().as_deref() == Some(id) {
+        if let Some(p) = last_request_path() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Download and check the image, then hand the agent its request.
-pub fn start(token: &str, flavor: &str, unknown_confirmed: bool, macros_dropped_ok: bool) {
+pub fn start(chosen: &Chosen) {
     let mut u = lock();
     if matches!(u.step, Step::Downloading | Step::Waiting(_)) {
         return;
     }
-    let Some(f) = u.feed.clone() else {
-        u.step = Step::Failed("The firmware release couldn't be read. Try again later.".into());
+    if previewing() {
+        u.step = Step::Failed("A preview: nothing is sent.".into());
         return;
-    };
+    }
+    let (token, flavor) = (chosen.token.as_str(), chosen.flavor.as_str());
+    let (unknown_confirmed, macros_dropped_ok) = (chosen.unknown_confirmed, chosen.macros_dropped_ok);
+    let f = chosen.feed.clone();
     let Some(build) = f.release.builds.iter().find(|b| b.flavor == flavor).cloned() else {
         u.step = Step::Failed(format!("{} has no {flavor} build.", f.release.tag));
         return;
@@ -381,6 +440,10 @@ pub fn start(token: &str, flavor: &str, unknown_confirmed: bool, macros_dropped_
             // modification time as its arrival (a rename doesn't move it):
             // written the moment before.
             let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+            // Kept before it's published: a relaunch finds its result.
+            if let Some(p) = last_request_path() {
+                let _ = write_then_rename(&staged.join(".last-request.tmp"), &p, id.as_bytes());
+            }
             write_then_rename(&inbox.join(format!(".{id}.json.tmp")), &inbox.join(format!("{id}.json")), &body)?;
             log::line(&format!("firmware: asked the agent for {tag} ({flavor}) as {id}"));
             Ok(id)
@@ -476,7 +539,9 @@ impl Updater {
         let inbox = firmware::inbox();
         let request_gone = firmware::definitely_absent(&inbox.join(format!("{id}.json")));
         let refused = inbox.join(format!("{id}.refused"));
+        let mut answered = false;
         if let Ok(why) = txn::read_regular(&refused) {
+            answered = true;
             let mut text = why.trim().to_string();
             // The durable decision wins: a Cancel that took the request's
             // claim is the answer, whatever was published beside it.
@@ -486,9 +551,6 @@ impl Updater {
             let cancelled = text.starts_with("cancelled");
             self.phase = if cancelled { "cancelled" } else { "refused" }.into();
             self.progress = if cancelled { CANCELLED_TEXT.into() } else { format!("The update didn't start: {text}") };
-            if request_gone {
-                let _ = std::fs::remove_file(&refused);
-            }
         }
         let active = status.get("firmware_id") == Some(id.as_str()) && status.get("firmware_active") == Some("true");
         let retry_file = inbox.join(format!("{id}.retry"));
@@ -524,6 +586,13 @@ impl Updater {
                 self.macros_wont_fit_for = None;
             }
             self.following = false;
+            // The answer beside the request is removed only now, its request
+            // gone and the window ending on it: a look that returns early
+            // (a heartbeat, a pending retry, a Cancel running) never loses it
+            // (codex, F4's first round, 8).
+            if answered && request_gone {
+                let _ = std::fs::remove_file(&refused);
+            }
             if self.phase == "done" && macros_skipped {
                 self.progress = format!("Updated to {}, but your macros couldn't be restored. They're in the backup.", self.tag);
             }
@@ -560,6 +629,11 @@ impl Updater {
     /// Back to the start (the window closed on an update that ended or never
     /// began).
     pub fn reset(&mut self) {
+        // An ended update's result seen (the window closed on it): a
+        // relaunch no longer brings it back.
+        if let Step::Finished(id, _) = &self.step {
+            forget_last_request(id);
+        }
         self.following = false;
         self.tag.clear();
         self.started_for = None;
@@ -643,6 +717,11 @@ pub fn cancel() {
         let mut u = lock();
         u.cancelling = false;
         match r {
+            // Which decision stood: the erase's, or the agent's own stop
+            // before it (codex, F4's first round, 8).
+            Err(e) if e.starts_with("too late to cancel") && e.contains("stopped") => {
+                u.cancel_note = Some("The update had already stopped by itself: nothing on the keyboard was erased.".into());
+            }
             Err(e) if e.starts_with("too late to cancel") => {
                 u.cancel_note = Some("Too late to cancel: the keyboard is already being updated.".into());
             }
@@ -690,6 +769,13 @@ pub fn reattach(status: &AgentStatus) {
         // followed, so its Cancel is there.
         u.step = Step::Waiting(id);
         u.following = true;
+    } else if let Some(id) = last_request().filter(|id| firmware::recoverable().as_deref() != Some(id.as_str()) && known(id)) {
+        // The last request this app published, its result not yet seen (the
+        // app closed before it ended): followed to its end, so the window
+        // says how it ended (codex, F4's first round, 10).
+        u.step = Step::Waiting(id);
+        u.following = true;
+        u.poll();
     } else if let Some(id) = firmware::recoverable() {
         u.step = Step::Waiting(id.clone());
         let queued = firmware::inbox().join(format!("{id}.retry"));
@@ -718,8 +804,22 @@ pub fn retry() {
     let mut u = lock();
     let Step::Finished(id, _) = &u.step else { return };
     let id = id.clone();
+    if previewing() {
+        return;
+    }
     let inbox = firmware::inbox();
-    let seen = serde_json::json!({ "phase": u.phase, "notes": u.notes.len() });
+    // The journal's own phase and notes, read now, never the window's words
+    // ("refused" for a retry the agent turned down: codex, F4's first round,
+    // 8); the agent acts only if it's still that.
+    let j = match txn::read_journal(&firmware::state_dir().join(&id)) {
+        Ok(j) => j,
+        Err(e) => {
+            u.cancel_note = Some(format!("Couldn't read the update's record: {e}"));
+            return;
+        }
+    };
+    let (phase, notes) = (txn::phase_name(&j.phase).to_string(), j.notes.len());
+    let seen = serde_json::json!({ "phase": phase, "notes": notes });
     let published = std::fs::create_dir_all(&inbox).map_err(|e| e.to_string()).and_then(|_| {
         write_then_rename(&inbox.join(format!(".{id}.retry.tmp")), &inbox.join(format!("{id}.retry")), seen.to_string().as_bytes())
     });
@@ -729,7 +829,8 @@ pub fn retry() {
         return;
     }
     log::line(&format!("firmware: {} {id}", u.retry_label()));
-    u.retry_sent = Some((u.phase.clone(), u.notes.len(), SystemTime::now()));
+    u.retry_sent = Some((phase.clone(), notes, SystemTime::now()));
+    u.phase = phase;
     u.progress = "Trying again…".into();
     u.cancel_note = None;
     u.step = Step::Waiting(id);

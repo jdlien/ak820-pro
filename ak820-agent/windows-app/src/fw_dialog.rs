@@ -127,6 +127,17 @@ fn step_lines(u: &Updater) -> String {
         .join("\n")
 }
 
+/// The offer the first page shows, if it shows one: the keyboard's build and
+/// the feed it was judged by.
+fn on_screen(u: &Updater, seen: &Seen) -> Option<(String, fw_update::FeedCopy)> {
+    if !matches!(u.step, Step::Idle | Step::Failed(_)) || !firmware::updates_enabled() {
+        return None;
+    }
+    let (token, feed) = (seen.token.as_ref()?, u.feed.as_ref()?);
+    fw_update::offer_for(&feed.release, token)?;
+    Some((token.clone(), feed.clone()))
+}
+
 /// The page for the model as it stands.
 pub fn spec(u: &Updater, seen: &Seen, flavor: &str, drop_macros: bool) -> Spec {
     let mut s = Spec {
@@ -357,6 +368,9 @@ struct Dialog {
     drop_macros: bool,
     seen: Seen,
     seen_at: Instant,
+    /// The offer the page shows (the keyboard's build and the feed as it
+    /// was): what Update installs, never the feed as it is at the click.
+    offered: Option<(String, fw_update::FeedCopy)>,
     polled_at: Instant,
 }
 
@@ -401,12 +415,18 @@ fn refresh(force_seen: bool) {
         with(|d| d.polled_at = Instant::now());
     }
     let Some((seen, flavor, drop_macros, shown)) = with(|d| (d.seen.clone(), d.flavor.clone(), d.drop_macros, d.shown.clone())) else { return };
-    let want = spec(&fw_update::lock(), &seen, &flavor, drop_macros);
+    let (want, offered) = {
+        let u = fw_update::lock();
+        (spec(&u, &seen, &flavor, drop_macros), on_screen(&u, &seen))
+    };
     if shown.as_ref().map(|s| s.shape() != want.shape()).unwrap_or(true) {
         let page = build(&want, owner);
         let cfg: *const TASKDIALOGCONFIG = &page.config;
         // The page stays alive through the navigation and after it.
-        with(|d| d.shown = Some(want.clone()));
+        with(|d| {
+            d.shown = Some(want.clone());
+            d.offered = offered;
+        });
         let old = with(|d| d.page.replace(page)).flatten();
         send(hwnd, TDM_NAVIGATE_PAGE, 0, cfg as isize);
         drop(old);
@@ -437,6 +457,7 @@ fn refresh(force_seen: bool) {
             d.texts.drain(..d.texts.len() - 8);
         }
         d.shown = Some(want);
+        d.offered = offered;
     });
 }
 
@@ -481,16 +502,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: TASKDIALOG_NOTIFICATIONS, wp
             let id = wparam.0 as i32;
             match id {
                 UPDATE => {
-                    let Some((seen, flavor, drop_macros)) = with(|d| (d.seen.clone(), d.flavor.clone(), d.drop_macros)) else { return S_FALSE };
-                    let release = fw_update::lock().feed.as_ref().map(|f| f.release.clone());
-                    if let (Some(token), Some(r)) = (seen.token.as_deref(), release) {
-                        if let Some(o) = fw_update::offer_for(&r, token) {
+                    // What the page shows, as it showed it.
+                    let Some((flavor, drop_macros, offered)) = with(|d| (d.flavor.clone(), d.drop_macros, d.offered.clone())) else { return S_FALSE };
+                    if let Some((token, feed)) = offered {
+                        if let Some(o) = fw_update::offer_for(&feed.release, &token) {
                             // The running build's flavour for a released one;
                             // the owner's pick for a dev build.
-                            let flavor = if o.unknown { flavor } else { fw_update::running(&r, token).map_or("daily".into(), |(_, f)| f) };
+                            let flavor = if o.unknown { flavor } else { fw_update::running(&feed.release, &token).map_or("daily".into(), |(_, f)| f) };
                             let macros_ok = drop_macros
-                                && fw_update::lock().macros_wont_fit_for.as_deref() == Some(fw_update::offer_key(token, &o.tag, &flavor).as_str());
-                            fw_update::start(token, &flavor, o.unknown, macros_ok);
+                                && fw_update::lock().macros_wont_fit_for.as_deref() == Some(fw_update::offer_key(&token, &o.tag, &flavor).as_str());
+                            fw_update::start(&fw_update::Chosen { token, feed, flavor, unknown_confirmed: o.unknown, macros_dropped_ok: macros_ok });
                         }
                     }
                     refresh(true);
@@ -544,7 +565,10 @@ pub fn show(owner: HWND) {
             .and_then(|(f, t)| fw_update::running(&f.release, t))
             .map_or("daily".to_string(), |(_, f)| f)
     };
-    let first = spec(&fw_update::lock(), &seen, &flavor, false);
+    let (first, offered) = {
+        let u = fw_update::lock();
+        (spec(&u, &seen, &flavor, false), on_screen(&u, &seen))
+    };
     let page = build(&first, owner);
     let cfg: *const TASKDIALOGCONFIG = &page.config;
     DIALOG.with(|d| {
@@ -558,6 +582,7 @@ pub fn show(owner: HWND) {
             drop_macros: false,
             seen,
             seen_at: Instant::now(),
+            offered,
             polled_at: Instant::now() - Duration::from_secs(1),
         })
     });

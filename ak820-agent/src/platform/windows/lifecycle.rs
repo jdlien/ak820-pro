@@ -163,7 +163,7 @@ pub fn managed_daemons(roots: &Roots) -> Result<Vec<Proc>, String> {
     let mut ours = Vec::new();
     for (e, v) in identity::find(&[DAEMON_EXE], roots)? {
         match v {
-            Verdict::Ours(p, image) if identity::is_under(&image, &roots.app) => ours.push(p),
+            Verdict::Ours(p, image) if identity::is_under(&image, &roots.app) && identity::named_like(&image, DAEMON_EXE) => ours.push(p),
             Verdict::Ours(..) | Verdict::NotOurs => {}
             Verdict::Unknown(why) => return Err(format!("could not identify {} (pid {}): {why}", e.exe, e.pid)),
         }
@@ -980,7 +980,7 @@ fn end_bundled_cli(roots: &Roots, say: &dyn Fn(&str)) {
     if let Ok(found) = identity::find(&[CLI_EXE], roots) {
         for (_, v) in found {
             if let Verdict::Ours(p, image) = v {
-                if identity::is_under(&image, &roots.velopack) && p.terminate().is_ok() {
+                if identity::is_under(&image, &roots.velopack) && identity::named_like(&image, CLI_EXE) && p.terminate().is_ok() {
                     p.wait(Duration::from_secs(2));
                     say(&format!("ended the bundled ak820.exe (pid {})", p.pid));
                 }

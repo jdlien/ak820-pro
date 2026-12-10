@@ -166,6 +166,15 @@ pub fn start_observer() {
         .name("observer".into())
         .spawn(|| loop {
             crate::fw_update::check_feed(false);
+            // An update the app follows is followed with its window closed
+            // too, so the Firmware row comes off "Updating…" at its end
+            // (codex, F4's first round, 10).
+            {
+                let mut u = crate::fw_update::lock();
+                if u.following {
+                    u.poll();
+                }
+            }
             let snap = observe();
             shared().lock().unwrap().snap = snap;
             poke();
@@ -204,8 +213,13 @@ pub fn start_launch_duties() {
             } else if o.task.is_some() && flasher_differs() {
                 log::line("this version's flasher differs from the copy beside the agent: replacing it");
                 let say = |m: &str| log::line(m);
-                if crate::firmware::under_board_lock(|| install_flasher(&say)).is_none() {
-                    log::line("a keyboard update is running: the flasher is replaced at the app's next start");
+                match crate::firmware::under_board_lock(|| install_flasher(&say)) {
+                    None => log::line("a keyboard update is running: the flasher is replaced at the app's next start"),
+                    Some(Err(e)) => {
+                        shared().lock().unwrap().failure = Some(e);
+                        poke();
+                    }
+                    Some(Ok(())) => {}
                 }
             }
         })
@@ -298,10 +312,28 @@ fn verify_flasher(staged: &std::path::Path) -> Result<(), String> {
 
 /// This version's flasher beside the agent's copy (F4): after On or Repair,
 /// and after an app update. Firmware updates need it; the agent itself
-/// doesn't, so a failure is said and On stands.
-fn install_flasher(say: &dyn Fn(&str)) {
-    if let Err(e) = lifecycle::install_flasher(&flasher_source(), &verify_flasher, say) {
+/// doesn't, so On stands without it, but the window says so (never a
+/// Repair that reports success with updates still broken: codex, F4's first
+/// round).
+fn install_flasher(say: &dyn Fn(&str)) -> Result<(), String> {
+    lifecycle::install_flasher(&flasher_source(), &verify_flasher, say).map(|_| ()).map_err(|e| {
         log::line(&format!("the flasher wasn't put beside the agent: {e}"));
+        format!("The agent is on, but keyboard firmware updates won't work: its flasher couldn't be put in place ({e}). Repair tries again.")
+    })
+}
+
+/// The agent's task started as it is, for its recovery to finish an
+/// unfinished update: nothing copied or replaced.
+fn start_for_recovery(say: &dyn Fn(&str)) -> Result<(), Failure> {
+    let refuse = |e: String| Failure::Refused(vec![e]);
+    let (roots, names) = (Roots::get().map_err(refuse)?, Names::get().map_err(refuse)?);
+    match lifecycle::check_app_task(&names, &roots).map_err(refuse)? {
+        lifecycle::TaskCheck::Ours { .. } => {
+            ak820_agent::platform::windows::task::start(ak820_agent::platform::windows::task::ROOT, &names.app_task).map_err(refuse)?;
+            say("a keyboard update is unfinished: started the agent as it is, to finish it");
+            Ok(())
+        }
+        _ => Err(refuse("A keyboard update is unfinished and the agent's task isn't there to finish it: see the log.".into())),
     }
 }
 
@@ -324,18 +356,26 @@ pub fn switch(on: bool) {
         // Never under a keyboard update: both stop the agent that runs it.
         // Under the board lock, so none can be claimed meanwhile (the Mac's
         // rule, F2's ninth verify, 4).
-        let result = crate::firmware::under_board_lock(|| {
-            if on {
+        let result = if on && crate::firmware::needs_recovery_start() {
+            // An update unfinished with no agent to finish it: the agent
+            // started as it is, nothing replaced under the update (codex,
+            // F4's first round, 3).
+            start_for_recovery(&say)
+        } else if on {
+            crate::firmware::under_board_lock(|| {
                 let r = lifecycle::switch_on(&daemon_source(), &verify, &say).map(|_| ());
-                if r.is_ok() {
-                    install_flasher(&say);
+                match r {
+                    Ok(()) => install_flasher(&say).map_err(|e| Failure::Refused(vec![e])),
+                    Err(e) => Err(e),
                 }
-                r
-            } else {
-                lifecycle::switch_off(&say)
-            }
-        })
-        .unwrap_or_else(|| Err(Failure::Refused(vec![crate::firmware::HELD.into()])));
+            })
+            .unwrap_or_else(|| Err(Failure::Refused(vec![crate::firmware::HELD.into()])))
+        } else {
+            // Off also waits for an update unfinished with its agent gone:
+            // Off would remove the task that finishes it.
+            crate::firmware::under_board_lock_unless(crate::firmware::off_blocked, || lifecycle::switch_off(&say))
+                .unwrap_or_else(|| Err(Failure::Refused(vec![crate::firmware::HELD.into()])))
+        };
         let snap = observe();
         let s = shared();
         let mut s = s.lock().unwrap();

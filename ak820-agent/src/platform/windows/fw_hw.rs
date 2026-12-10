@@ -84,7 +84,11 @@ pub fn liveness(pid: i32, start: (i64, i64)) -> Liveness {
 /// `discovery::usb_devices`, by the device tree.
 pub fn usb_devices(vid: i64, pid: i64) -> Result<Vec<(String, u64)>, String> {
     let (v, p) = (u16::try_from(vid).map_err(|e| e.to_string())?, u16::try_from(pid).map_err(|e| e.to_string())?);
-    usb_tree::usb_devices(v, p)
+    let found = usb_tree::usb_devices(v, p)?;
+    for (loc, _) in &found {
+        usable_location(loc)?;
+    }
+    Ok(found)
 }
 
 /// Their locations alone.
@@ -120,6 +124,8 @@ pub fn job_limits() -> Result<String, String> {
     }
     .map_err(|e| format!("this agent's job's limits: {e}"))?;
     let f = info.BasicLimitInformation.LimitFlags.0;
+    const PROCESS_TIME: u32 = 0x0002;
+    const JOB_TIME: u32 = 0x0004;
     const BREAKAWAY_OK: u32 = 0x0800;
     const SILENT_BREAKAWAY_OK: u32 = 0x1000;
     const KILL_ON_JOB_CLOSE: u32 = 0x2000;
@@ -130,7 +136,46 @@ pub fn job_limits() -> Result<String, String> {
             if f & BREAKAWAY_OK != 0 { " (breakaway allowed, not used)" } else { "" }
         ));
     }
+    // A CPU-time limit ends a process (or the whole job) when it's used up,
+    // whatever its job's closing does: a writer could be ended mid-erase
+    // (codex, F4's first round).
+    if f & (PROCESS_TIME | JOB_TIME) != 0 {
+        return Err(format!("{said}: it limits its processes' CPU time, so a flash started here could be ended part-way: nothing was started"));
+    }
     Ok(said)
+}
+
+/// What the fork can take on Windows, checked before anything is claimed or
+/// the keyboard leaves its firmware: its arguments are read through the
+/// ANSI code page and written into its evidence as they come, so a path
+/// outside plain ASCII (a profile folder named `René`) could flash and then
+/// leave evidence the agent can't read (codex, F4's first round, 4). The
+/// agent's own folder holds every path it passes (the image, the attempt's
+/// evidence); the flasher is its own.
+pub fn plain_paths(flasher: &Path) -> Result<(), String> {
+    for p in [flasher.to_path_buf(), super::default_dir()] {
+        let s = p.to_string_lossy();
+        if !s.is_ascii() {
+            return Err(format!(
+                "the path {s} has characters the flasher can't take yet (only plain ASCII): firmware updates can't run from this Windows account; nothing was changed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A location the fork takes: its `--location` is a `PCIROOT(` path of at
+/// most 1000 bytes, compared whole with the device's first location path
+/// (and kept whole in its evidence below 256). A port whose path the fork
+/// would refuse is refused here, before the keyboard is sent into update
+/// mode, not after (codex, F4's first round, 4).
+fn usable_location(loc: &str) -> Result<(), String> {
+    if !loc.starts_with("PCIROOT(") || loc.len() >= 256 || !loc.is_ascii() {
+        return Err(format!(
+            "the keyboard's USB port has a location ({loc}) the flasher can't use: plug the keyboard into another USB port; nothing was changed"
+        ));
+    }
+    Ok(())
 }
 
 /// Start our fork as a writer the agent's task can't take down: a plain
@@ -213,18 +258,34 @@ pub fn reaped(dir: &Path) -> crate::firmware::finish::Reaped {
 /// The flasher runs, and is our fork's Windows build: checked before an
 /// update is claimed, so a flasher that can't start fails with nothing begun.
 pub fn flasher_runs(flasher: &Path) -> Result<(), String> {
+    // What would refuse a writer later refuses the update now, before the
+    // claim: the paths, and the job (codex, F4's first round, 4).
+    plain_paths(flasher)?;
+    job_limits()?;
+    is_our_fork(flasher)
+}
+
+/// The flasher answers `--version` with our fork's Windows banner.
+pub fn is_our_fork(flasher: &Path) -> Result<(), String> {
     let out = Command::new(flasher)
         .arg("--version")
         .stdin(Stdio::null())
         .creation_flags(SPAWN_FLAGS)
         .output()
         .map_err(|e| format!("the flasher {}: {e}", flasher.display()))?;
+    // Its banner exactly, and nothing else (the fork's --version exits 1, as
+    // its usage does, so the exit status isn't the test).
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if text.split_whitespace().any(|w| w == FLASHER_VERSION) && text.contains("(hidapi)") {
+    if text.trim() == expected_banner() {
         Ok(())
     } else {
         Err(format!("the flasher {} isn't our fork's {FLASHER_VERSION} (it says {:?})", flasher.display(), text.trim()))
     }
+}
+
+/// What our fork's Windows build prints for `--version`.
+pub fn expected_banner() -> String {
+    format!("sonixflasher {FLASHER_VERSION} (hidapi)")
 }
 
 /// Send the keyboard in update mode at `location` back to its firmware,
@@ -299,7 +360,7 @@ mod tests {
     #[test]
     fn the_forks_test_writer_agrees_with_the_agent_on_who_it_is() {
         let flasher = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("SonixFlasherC").join(FLASHER_EXE);
-        if flasher_runs(&flasher).is_err() {
+        if is_our_fork(&flasher).is_err() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("ak820-test-writer-{}", std::process::id()));
@@ -349,5 +410,21 @@ mod tests {
     fn a_flasher_that_isnt_our_fork_is_refused() {
         assert!(flasher_runs(Path::new(r"C:\Windows\System32\where.exe")).is_err());
         assert!(flasher_runs(Path::new(r"C:\no\such\sonixflasher.exe")).is_err());
+        assert!(is_our_fork(Path::new(r"C:\Windows\System32\where.exe")).is_err());
+        // The repo's own build, where there is one: exactly its banner.
+        let fork = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("SonixFlasherC").join(FLASHER_EXE);
+        if fork.is_file() {
+            assert_eq!(is_our_fork(&fork), Ok(()), "{}", expected_banner());
+        }
+    }
+
+    #[test]
+    fn only_paths_and_locations_the_fork_takes_are_let_through() {
+        assert!(plain_paths(Path::new(r"C:\Users\jd\AppData\Local\ak820pro\app\sonixflasher.exe")).is_ok() || !super::super::default_dir().to_string_lossy().is_ascii());
+        assert!(plain_paths(Path::new(r"C:\Users\René\AppData\Local\ak820pro\app\sonixflasher.exe")).is_err());
+        assert!(usable_location("PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(6)#USB(4)").is_ok());
+        assert!(usable_location("ACPI(_SB_)#ACPI(PCI0)#ACPI(XHC_)#ACPI(RHUB)#ACPI(HS06)").is_err(), "the fork takes PCIROOT( only");
+        assert!(usable_location(&format!("PCIROOT(0)#{}", "USB(1)#".repeat(40))).is_err(), "kept whole in the fork's evidence below 256");
+        assert!(usable_location("").is_err());
     }
 }

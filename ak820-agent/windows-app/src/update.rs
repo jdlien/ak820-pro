@@ -221,8 +221,23 @@ pub fn kept_package(version: &str) -> Option<Result<Package, String>> {
         Ok(d) => d,
         Err(e) => return Some(Err(e)),
     };
-    let bytes = std::fs::read(dir.join(format!("{version}.json"))).ok()?;
-    let sig = std::fs::read_to_string(dir.join(format!("{version}.sig"))).ok()?;
+    // Absent is no proof; present but unreadable, or half there, is a proof
+    // that fails, never the signature alone (codex, F4's first round).
+    let (json, sigf) = (dir.join(format!("{version}.json")), dir.join(format!("{version}.sig")));
+    let read = |p: &Path| match std::fs::read(p) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    };
+    let (bytes, sig) = match (read(&json), read(&sigf)) {
+        (Ok(None), Ok(None)) => return None,
+        (Ok(Some(b)), Ok(Some(s))) => match String::from_utf8(s) {
+            Ok(s) => (b, s),
+            Err(_) => return Some(Err(format!("{}: not text", sigf.display()))),
+        },
+        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+        _ => return Some(Err(format!("the kept proof for {version} is incomplete"))),
+    };
     Some((|| {
         manifest::verify(&bytes, &sig, &keys())?;
         let m = Manifest::parse(&bytes)?;
@@ -314,6 +329,10 @@ pub fn hand_off(offer: &Offer, file: &Path) -> Result<std::convert::Infallible, 
         let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
     }
     let loc = velopack::locator::auto_locate().map_err(|e| e.to_string())?;
+    // Never under a keyboard update: checked under the board lock, held to
+    // this process's exit (every caller's way here, the window's and the
+    // weekly check's).
+    let lock = crate::firmware::hold_for_handoff()?;
     std::process::Command::new(&loc.update_exe_path)
         .arg("apply")
         .arg("--waitPid")
@@ -323,5 +342,7 @@ pub fn hand_off(offer: &Offer, file: &Path) -> Result<std::convert::Infallible, 
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("starting Update.exe: {e}"))?;
+    // Released by the exit, not before it.
+    std::mem::forget(lock);
     std::process::exit(0)
 }

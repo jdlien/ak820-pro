@@ -210,7 +210,22 @@ fn weekly_check() {
         log::line(&format!("weekly update check: {} declined", offer.version));
         return;
     }
-    match update::download(&offer, |_| {}).and_then(|f| update::hand_off(&offer, &f).map(|_| ())) {
+    // Never under a keyboard update: the installation waits for it to end
+    // (up to ten minutes; the handoff itself refuses one still running).
+    let wait_for_keyboard = || {
+        let mut waited = 0;
+        while ak820_agent_app::firmware::bundle_busy() && waited < 600 {
+            if waited == 0 {
+                log::line("weekly update: a keyboard update is running: the installation waits for it to end");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            waited += 2;
+        }
+    };
+    match update::download(&offer, |_| {}).and_then(|f| {
+        wait_for_keyboard();
+        update::hand_off(&offer, &f).map(|_| ())
+    }) {
         Ok(()) => {}
         Err(e) => {
             log::line(&format!("weekly update: {e}"));
@@ -252,7 +267,23 @@ fn hook_uninstall() {
         }
     };
     close_other_instances();
-    lifecycle::uninstall_cleanup(&lock, &|m| log::line(&format!("uninstall: {m}")));
+    // Never under a keyboard update: the agent and its task are what finish
+    // it. Waited for (up to five minutes); one still running then keeps the
+    // agent, its task and its flasher, and the agent's own cleanup removes
+    // them once the app is gone (codex, F4's first round, 2).
+    let mut waited = 0;
+    while ak820_agent_app::firmware::bundle_busy() && waited < 300 {
+        if waited == 0 {
+            log::line("uninstall: a keyboard update is running: waiting for it to end");
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        waited += 2;
+    }
+    if ak820_agent_app::firmware::bundle_busy() {
+        log::line("uninstall: a keyboard update is still running: the agent, its task and its flasher are left to finish it");
+    } else {
+        lifecycle::uninstall_cleanup(&lock, &|m| log::line(&format!("uninstall: {m}")));
+    }
     // the app's own files, only under a root that resolves where it reads
     if let Ok(r) = Roots::get() {
         if Roots::check(&r.app).is_ok() {
@@ -281,7 +312,7 @@ fn close_other_instances() {
             unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
             if pid != me {
                 if let Verdict::Ours(_, image) = identity::classify(pid, &roots) {
-                    if identity::is_under(&image, &roots.velopack) {
+                    if identity::is_under(&image, &roots.velopack) && identity::named_like(&image, lifecycle::APP_EXE) {
                         unsafe {
                             let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
@@ -293,7 +324,7 @@ fn close_other_instances() {
     let Ok(found) = identity::find(&[lifecycle::APP_EXE], &roots) else { return };
     for (_, v) in found {
         if let Verdict::Ours(p, image) = v {
-            if identity::is_under(&image, &roots.velopack) && !p.wait(Duration::from_secs(3)) {
+            if identity::is_under(&image, &roots.velopack) && identity::named_like(&image, lifecycle::APP_EXE) && !p.wait(Duration::from_secs(3)) {
                 let _ = p.terminate();
                 p.wait(Duration::from_secs(2));
             }

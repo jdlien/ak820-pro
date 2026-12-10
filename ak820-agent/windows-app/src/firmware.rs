@@ -51,26 +51,43 @@ pub fn agent_running(status: &AgentStatus) -> bool {
     status.get("pid").and_then(|p| p.parse::<i64>().ok()).is_some_and(|p| runs(p, lifecycle::DAEMON_EXE))
 }
 
-/// An attempt's flasher still running: its writer's PID a live
-/// `sonixflasher.exe`, and no result written.
-fn flasher_runs(attempt: &Path) -> bool {
-    if attempt.join(evidence::RESULT).exists() {
-        return false;
+/// An attempt's writer may still be running: its record's PID alive under
+/// its own start time, and no result of its own (the same PID and start)
+/// written. A record that can't be read, with no result beside it, can't be
+/// told: it counts (codex, F4's first round, 3).
+fn writer_may_run(attempt: &Path) -> bool {
+    let w = match evidence::writer(attempt) {
+        Ok(Some(w)) => w,
+        Ok(None) => return false,
+        Err(_) => return definitely_absent(&attempt.join(evidence::RESULT)) || evidence::result(attempt).is_err(),
+    };
+    if let Ok(Some(r)) = evidence::result(attempt) {
+        if r.pid == w.pid && r.start_sec == w.start_sec && r.start_usec == w.start_usec {
+            return false;
+        }
     }
-    match evidence::writer(attempt) {
-        Ok(Some(w)) => runs(w.pid as i64, fw_hw::FLASHER_EXE),
-        _ => false,
-    }
+    !matches!(fw_hw::liveness(w.pid, (w.start_sec, w.start_usec)), ak820_agent::firmware::finish::Liveness::Dead)
 }
 
-/// An update in flight by what's on disk: a journal in a running phase, or a
-/// flasher of any update still running (one that outlived a hold). Ended
-/// ones (done, cancelled, failed, held) don't count: they'd keep the app's
-/// hands off forever.
-pub fn in_flight_on_disk() -> bool {
+/// What's on disk about updates: a journal in a running phase, and a writer
+/// of any update that may still run (one that outlived its agent, or a
+/// hold). A folder that can't be listed (other than absent) can't be told:
+/// both count.
+struct OnDisk {
+    running_journal: bool,
+    writer: bool,
+}
+
+fn on_disk() -> OnDisk {
+    let mut seen = OnDisk { running_journal: false, writer: false };
     let root = state_dir();
-    let Ok(entries) = std::fs::read_dir(&root) else { return false };
-    for e in entries.flatten() {
+    let entries = match std::fs::read_dir(&root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return seen,
+        Err(_) => return OnDisk { running_journal: true, writer: true },
+    };
+    for e in entries {
+        let Ok(e) = e else { return OnDisk { running_journal: true, writer: true } };
         let name = e.file_name().to_string_lossy().to_string();
         if !txn::valid_id(&name) {
             continue;
@@ -78,25 +95,58 @@ pub fn in_flight_on_disk() -> bool {
         let dir = root.join(&name);
         if let Ok(j) = txn::read_journal(&dir) {
             if RUNNING.contains(&txn::phase_name(&j.phase)) {
-                return true;
+                seen.running_journal = true;
             }
         }
-        if let Ok(attempts) = std::fs::read_dir(&dir) {
-            for a in attempts.flatten() {
-                if a.file_name().to_string_lossy().starts_with("attempt-") && flasher_runs(&a.path()) {
-                    return true;
+        match std::fs::read_dir(&dir) {
+            Ok(attempts) => {
+                for a in attempts.flatten() {
+                    if a.file_name().to_string_lossy().starts_with("attempt-") && writer_may_run(&a.path()) {
+                        seen.writer = true;
+                    }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::NotADirectory => {}
+            Err(_) => seen.writer = true,
         }
     }
-    false
+    seen
 }
 
-/// The one test for everything that could interrupt an update: the switch,
-/// Repair, the refresh after an app update, the flasher's replacement.
+/// An update in flight by what's on disk: a journal in a running phase, or a
+/// writer of any update that may still run. Ended ones (done, cancelled,
+/// failed, held) don't count: they'd keep the app's hands off forever.
+pub fn in_flight_on_disk() -> bool {
+    let d = on_disk();
+    d.running_journal || d.writer
+}
+
+/// The test for everything that could interrupt an update or replace what
+/// it runs: On, Repair, the refresh after an app update, the flasher's
+/// replacement. An update the live agent runs; or a writer that may still
+/// run, whether its agent lives or not (it outlives its agent by design, and
+/// nothing may be replaced under it: codex, F4's first round, 3).
 pub fn busy() -> bool {
     let status = AgentStatus::read();
-    agent_running(&status) && (status.get("firmware_active") == Some("true") || in_flight_on_disk())
+    let d = on_disk();
+    (agent_running(&status) && (status.get("firmware_active") == Some("true") || d.running_journal)) || d.writer
+}
+
+/// Off is refused while any update is unfinished on disk, even with its
+/// agent gone: Off would remove the task that finishes it (its restore).
+/// On and Repair stay possible then, to start the agent that finishes it.
+pub fn off_blocked() -> bool {
+    busy() || on_disk().running_journal
+}
+
+/// An update unfinished on disk with no agent running to finish it, and no
+/// writer still running: On and Repair start the agent as it is, so its
+/// recovery finishes the update, replacing nothing under it (codex, F4's
+/// first round, 3).
+pub fn needs_recovery_start() -> bool {
+    let status = AgentStatus::read();
+    let d = on_disk();
+    !agent_running(&status) && d.running_journal && !d.writer
 }
 
 /// This account's own marker: its agent or its CLI between a claim and the
@@ -123,13 +173,38 @@ pub fn bundle_busy() -> bool {
 /// (ordinary board traffic holds its share for milliseconds). `None`, and
 /// `body` not run, if the lock stays taken or an update is found under it.
 pub fn under_board_lock<T>(body: impl FnOnce() -> T) -> Option<T> {
+    under_board_lock_unless(busy, body)
+}
+
+/// [`under_board_lock`] with its own test of what holds it off (Off's is
+/// [`off_blocked`]).
+pub fn under_board_lock_unless<T>(blocked: fn() -> bool, body: impl FnOnce() -> T) -> Option<T> {
     let lock = radio_lock::take_board_waiting(Duration::from_secs(2)).ok().flatten()?;
-    if busy() {
+    if blocked() {
         return None;
     }
     let out = body();
     drop(lock);
     Some(out)
+}
+
+/// The app's own files about to be replaced (an app update's handoff to
+/// Update.exe): the board lock, for the handoff to hold to this process's
+/// end (its exit lets it go, once Update.exe has the package), so no update
+/// can be claimed between this look and the handoff; refused while any
+/// update of this account's or another's runs (codex, F4's first round, 2).
+/// A handoff that fails drops it at once: held, it would stop the agent's
+/// own traffic. The agent's copy and its flasher live outside the app's
+/// folder, so an update the agent claims after this process ends runs
+/// nothing Update.exe replaces.
+pub fn hold_for_handoff() -> Result<radio_lock::BoardLock, String> {
+    let lock = radio_lock::take_board_waiting(Duration::from_secs(2))
+        .map_err(|e| format!("the keyboard's lock: {e}"))?
+        .ok_or("Not now: the keyboard is busy. Try again in a moment.")?;
+    if bundle_busy() {
+        return Err("Not now: the keyboard's firmware is being updated. Install when it's done.".into());
+    }
+    Ok(lock)
 }
 
 /// What the window says when the hands-off rule holds the switch.
@@ -351,17 +426,35 @@ mod tests {
     }
 
     #[test]
-    fn an_ended_or_absent_attempt_isnt_a_running_flasher() {
+    fn a_writer_runs_by_its_pid_and_start_time_until_its_own_result() {
         let d = std::env::temp_dir().join(format!("ak820-app-attempt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        assert!(!flasher_runs(&d), "no writer.json");
-        // This test process stands in for a writer: not a sonixflasher.exe.
-        let w = format!("{{\"pid\": {}, \"start_sec\": 1, \"start_usec\": 0, \"sha256\": \"ab\"}}", std::process::id());
-        std::fs::write(d.join(evidence::WRITER), w).unwrap();
-        assert!(!flasher_runs(&d), "a PID that isn't the flasher's image");
-        std::fs::write(d.join(evidence::RESULT), "{}").unwrap();
-        assert!(!flasher_runs(&d), "a result written");
+        assert!(!writer_may_run(&d), "no writer.json");
+        // This test process stands in for a writer.
+        let pid = std::process::id() as i32;
+        let (sec, usec) = fw_hw::start_time(pid).unwrap();
+        let record = |s: i64, u: i64| format!("{{\"pid\": {pid}, \"start_sec\": {s}, \"start_usec\": {u}, \"sha256\": \"ab\"}}");
+        std::fs::write(d.join(evidence::WRITER), record(1, 0)).unwrap();
+        assert!(!writer_may_run(&d), "its PID alive under another start time: another process");
+        std::fs::write(d.join(evidence::WRITER), record(sec, usec)).unwrap();
+        assert!(writer_may_run(&d), "alive under its own start time");
+        // A whole result, as the fork writes one (the J run's, 12-09).
+        let result = |p: i32| {
+            format!(
+                "{{\"pid\": {p}, \"start_sec\": {sec}, \"start_usec\": {usec}, \"mode\": \"flash\", \"exit\": 0, \"stage\": \"done\", \"cause\": \"none\", \
+                 \"erase_started\": true, \"programmed\": true, \"checksum\": \"ok\", \"rebooted\": true, \"sha256\": \"ab\", \"detail\": \"\", \
+                 \"parent\": 1, \"ended_sec\": {sec}}}"
+            )
+        };
+        std::fs::write(d.join(evidence::RESULT), result(pid + 4)).unwrap();
+        assert!(matches!(evidence::result(&d), Ok(Some(_))), "the record parses");
+        assert!(writer_may_run(&d), "a result that isn't its own doesn't end it");
+        std::fs::write(d.join(evidence::RESULT), result(pid)).unwrap();
+        assert!(!writer_may_run(&d), "its own result written");
+        std::fs::remove_file(d.join(evidence::RESULT)).unwrap();
+        std::fs::write(d.join(evidence::WRITER), "{ not json").unwrap();
+        assert!(writer_may_run(&d), "a record that can't be read, with no result: it can't be told");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

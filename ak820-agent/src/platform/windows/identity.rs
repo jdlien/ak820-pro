@@ -125,6 +125,18 @@ pub fn is_under(path: &Path, root: &Path) -> bool {
     p.len() > r.len() && r.iter().zip(&p).all(|(a, b)| same_component(a, b))
 }
 
+/// Is this image the program `exe`, by its file name (or a copy of it kept
+/// beside under a suffix, `ak820-agent.exe.old`)? A process found by its
+/// name in a snapshot is opened by PID afterwards, and the PID may by then
+/// be another program's under the same root (the flasher beside the agent,
+/// Velopack's `Update.exe` beside the app): what's ended must be named so
+/// itself (codex, F4's first round, 5).
+pub fn named_like(image: &Path, exe: &str) -> bool {
+    let Some(name) = image.file_name().and_then(|n| n.to_str()) else { return false };
+    let (name, exe) = (name.to_ascii_lowercase(), exe.to_ascii_lowercase());
+    name == exe || name.strip_prefix(&exe).is_some_and(|rest| rest.starts_with('.'))
+}
+
 /// Do two final paths name the same place?
 pub fn same_path(a: &Path, b: &Path) -> bool {
     let (x, y) = (parts(a), parts(b));
@@ -573,6 +585,17 @@ mod tests {
         assert_eq!(strip_verbatim("C:\\Users\\x").unwrap(), "C:\\Users\\x");
         assert!(strip_verbatim("\\\\?\\UNC\\server\\share\\x").is_err());
         assert!(strip_verbatim("\\\\?\\unc\\server\\share\\x").is_err());
+    }
+
+    #[test]
+    fn an_image_is_named_like_its_program_or_a_kept_copy_of_it() {
+        let app = Path::new("C:\\Users\\jd\\AppData\\Local\\ak820pro\\app");
+        assert!(named_like(&app.join("ak820-agent.exe"), "ak820-agent.exe"));
+        assert!(named_like(&app.join("AK820-Agent.EXE"), "ak820-agent.exe"));
+        assert!(named_like(&app.join("ak820-agent.exe.old"), "ak820-agent.exe"));
+        assert!(!named_like(&app.join("sonixflasher.exe"), "ak820-agent.exe"), "the flasher beside it");
+        assert!(!named_like(&app.join("ak820-agent.exex"), "ak820-agent.exe"));
+        assert!(!named_like(Path::new("C:\\x\\Update.exe"), "AK820 Agent.exe"));
     }
 
     #[test]

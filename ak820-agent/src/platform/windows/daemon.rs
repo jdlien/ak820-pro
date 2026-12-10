@@ -291,12 +291,29 @@ fn whose() -> Result<Whose, String> {
 fn watch_installation(log: std::path::PathBuf, names: lifecycle::Names, image: std::path::PathBuf) {
     let _ = std::thread::Builder::new().name("installation".into()).spawn(move || {
         let absent = || matches!(lifecycle::installed(), Ok(false));
+        // Never while a keyboard update is this agent's to finish: its marker
+        // (kept from its claim to its end; one that can't be read counts),
+        // or one its recovery would act on. Looked at again in a minute
+        // (codex, F4's first round, 2).
+        let updating = || {
+            !matches!(super::radio_lock::marked_update(), Ok(None))
+                || crate::firmware::txn::needs_recovery(&crate::firmware::agent::root())
+        };
+        let mut said = false;
         loop {
+            if absent() && updating() {
+                if !said {
+                    Log::at(&log).line("AK820 Agent is no longer installed, but a keyboard update is unfinished: the agent stays until it ends");
+                    said = true;
+                }
+                std::thread::sleep(Duration::from_secs(60));
+                continue;
+            }
             if absent() {
                 std::thread::sleep(Duration::from_secs(60));
                 if absent() {
                     if let Ok(_lock) = lifecycle::LifecycleLock::take(&names, Duration::from_secs(2)) {
-                        if absent() {
+                        if absent() && !updating() {
                             let l = Log::at(&log);
                             l.line("AK820 Agent is no longer installed (its uninstall entry is gone): removing this agent's tasks and stopping");
                             // only what is verified as ours (codex, the code's review, 1)
