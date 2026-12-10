@@ -37,7 +37,20 @@ Hutch's decisions (below).
     it (the Mac's) are unchanged.
   - Round three (`plans/review-codex-firmware-f4-windows-r3-raw.md`): NOT
     READY, its four must-fixes and should-fixes taken in `d9879fd` and
-    `b76487e`. Round four, the last Hutch's rule allows, is running.
+    `b76487e`.
+  - Round four (`plans/review-codex-firmware-f4-windows-r4-raw.md`): NOT
+    READY. Its four must-fixes are taken in `260fe30`:
+    - one look at the model for the page and its choices;
+    - the flasher judged by the file it resolves to;
+    - under the board lock, only a running writer holds maintenance, never
+      the agent's status;
+    - Repair never starts a stale agent copy.
+
+    The morning's scripts now pass only on their own evidence.
+  - **That was the fourth round, Hutch's limit. A fifth, narrow check of
+    `260fe30` is JD's call.** Each round has found less: round four's
+    findings were a race between two reads, a relative path, and two
+    recovery edge cases.
 - **Black now runs v0.6.0's daily release build** (`0xd9f6c353`), with its
   settings.
 - **The morning's two `Fn`+`Esc` presses**, one at a time
