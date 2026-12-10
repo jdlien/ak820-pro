@@ -46,3 +46,14 @@ apply"), one without its time refused, the screen level unchanged at 100%.
 Codex's third round taken (host only; the firmware stays `fc6f70f819`). A
 look (`{"op":"describe","look":true}`) reads white as before, the screen
 100%, the orientation Standard; a look-only flush answers ok.
+
+## 16:53 and 17:01: `c3f86d4763` (`0xdb4d2c30`), then `dce07efebe` (`0x61a0759a`)
+
+The window's changes named in the status band as their Fn keys name them
+(the clock, Music, the screen's level, the power mode); then Jellybean's
+drops under the Saturation setting (between half of it and it). Each by
+`flash.sh` with the agent paused (`flash4.log`, `flash5.log`), every setting
+restored, JD's own changes from the window among them (Jellybean, the
+screen 77%, the clock 12h). The app from `29c2914` after them: JD's copy
+edits (one line each, the clock's and Music's options named in full, the
+power modes as a list with the ladder's numbers).
