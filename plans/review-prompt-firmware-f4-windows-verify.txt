@@ -1,0 +1,54 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+This is the second round on the Windows layer of firmware updates (F4 of plans/FIRMWARE-UPDATE-PLAN.md). Your first round is verbatim in plans/review-codex-firmware-f4-windows-r1-raw.md; its prompt is plans/review-prompt-firmware-f4-windows.txt.
+
+Since that round:
+- d64862a: your verdict (a), run on black with JD's go: history/firmware-f4-window-20261209/README.md and run-j.log, against your pass criteria. The window's debug build (--fw-open) used v0.6.0's own signed feed. The installed agent's task was stopped after 32 KiB programmed, then started again. The same writer (PID and start time) programmed on; the new agent resumed at flashing, saw the checksum OK, restored, and read the token 0xd9f6c353. The read-back matched the transaction's backup. It was warm: v0.6.0's daily build has no jump, so the cold restart waits for JD's Fn+Esc.
+- 737f377 (shared, Windows-only behaviour): txn::rename_durable and the flush after the decision's link.
+- 65aaa89 and b2e5ce8: the Windows and app fixes.
+
+Dispositions of your findings (verify each; say if a disposition is wrong):
+1. P1, a second keyboard inheriting the authorization: DEFERRED, not fixed. The swap must happen on the same port, between the click and the claim (seconds, unless the agent is off), with a keyboard running the same build. That keyboard is then updated with the same image its build selects, and with its own settings backed up and restored: the result is a correct update of the keyboard that is there. The fix (an optional source_id in txn::Request, checked against Finish::keyboard_id_at under the lock) moves a method between shared traits and needs the Mac's re-test. Proposed for after the release.
+2. P1, app update and uninstall: FIXED.
+   - update::hand_off takes the board lock and checks bundle_busy under it (firmware::hold_for_handoff). It holds the lock to the process's exit, and drops it if the handoff fails. Both the window and the weekly check reach the handoff that way.
+   - The weekly check also waits, up to 10 min.
+   - Uninstall waits up to 5 min, then leaves the agent, its task and its flasher in place if an update is still running.
+   - The daemon's own cleanup (daemon.rs watch_installation) never removes itself while its marker is there or txn::needs_recovery holds.
+   - Update.exe applies after the app exits. The agent's copy and its flasher live outside Velopack's folder.
+3. P1, Off, Repair and refresh when the writer outlives the agent: FIXED.
+   - windows-app/src/firmware.rs: writer_may_run judges a writer by its PID and start time (fw_hw::liveness) and by its own result (same PID and start). An unreadable record with no result counts as running; a folder that can't be listed counts too.
+   - busy() includes such a writer whatever the agent's state.
+   - off_blocked() adds any journal in a running phase.
+   - needs_recovery_start(): On and Repair, with an unfinished update and no agent or writer, start the existing task as it is (app.rs start_for_recovery).
+4. P1, non-ASCII paths and locations: MITIGATED in Rust, before the claim and before the jump.
+   - fw_hw::flasher_runs (called before every claim) refuses a flasher path or agent folder outside plain ASCII, and refuses a job with CPU-time limits.
+   - fw_hw::usb_devices refuses a location that isn't a PCIROOT( path under 256 bytes. The pipeline's first look is the claim's, so this fires before the backup and the jump.
+   - The fork's wide-path rewrite is deferred to .13.
+5. P1, PID reuse in cleanup: FIXED by identity::named_like on the daemon, the bundled CLI and the app's other instances. The bench scripts are history; I'll leave them unchanged.
+6. P1, the arrival rule against an unstamped terminal journal: DEFERRED. The request admitted is the owner's own, new, and goes through every check again (source token, location, backup, the decision). Transaction A had stopped before the erase, so the board is as it was. The conservative end-stamp at recovery is shared code. Proposed for after the release.
+7. P1, Windows durability: FIXED for the journal's and backup's renames and the decision's link (737f377). sync_dir stays a no-op on Windows; the claim's mkdir relies on the journal's written-through rename after it.
+8. P2, the window's refusal and retry: FIXED.
+   - .refused is removed only at the end the window shows.
+   - retry() publishes the journal's own phase and notes count.
+   - A late Cancel says whether the stop or the erase stood.
+9. P2, the offer's binding: FIXED. fw_dialog keeps the offer the page shows (the token and the feed, whole). Update builds a Chosen from it, and start() uses only that. The preview is inert.
+10. P2, polling and relaunch: FIXED.
+   - The app's observer polls while the model follows.
+   - firmware-staged\last-request (written before the request is published) brings the last result back after a relaunch, and is cleared when the window closes on that result.
+Others:
+- usb_tree's lookup: FIXED (b2e5ce8). The fork's same pattern is deferred to .13; the fork still requires the location and the exact arrival.
+- The shipped helper's non-strict hid_open: DEFERRED to .13. Only the agent runs that binary, always with --location and --registry-id. Running it by hand isn't a supported path; is that acceptable for the release?
+- The job's CPU-time limits: FIXED.
+- --version's exit status: the check is now the exact banner (fw_hw::expected_banner; the release script the same).
+- Build provenance: FIXED. The script builds from git archive of the commit with make -f Makefile.
+- Source delivery: sonixflasher-SOURCE.txt is staged with the commit, the build command and MSYS2's hidapi package version.
+- Repair reporting success with the flasher not in place: FIXED.
+- An unreadable kept proof: FIXED.
+- The crate versions, deps.lock's pin and the Mac's FLASHER_VERSION: OPEN, waiting on Hutch (the Mac's coordinator) for the release's version and the Mac's re-test of .12.
+
+What I want:
+1. For each disposition, AGREED or NOT, with why.
+2. New findings in the changed code, most severe first, each with file:line and a concrete failure scenario. Above all, anything that could now hold the app's hands off forever, start an agent under a running writer, or leave the board lock held.
+3. A verdict for a release tomorrow of the Windows app with firmware updates, assuming the pin and versions are aligned and the Mac re-tests .12: READY or NOT READY, with the must-fixes.
+
+Be concrete. Cite the code.
