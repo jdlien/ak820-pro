@@ -699,10 +699,11 @@ impl Updater {
         match self.phase.as_str() {
             "" | "claimed" | "verified" => "Checking the firmware…".into(),
             "backed-up" => "Backing up your settings…".into(),
-            // A build without the jump: the agent asks for the keys.
-            "awaiting-bootloader" if self.progress.contains("Fn+Esc") => {
-                "Press Fn+Esc on the keyboard to continue. (Or press Fn and click the knob, then choose Diagnostics > Bootloader.)".into()
-            }
+            // A build without the jump: the agent asks for the keys, in its
+            // own words, worded for the running firmware (the menu's place
+            // before v0.6.0) and for its keymap (Fn+Esc may be remapped).
+            // Every one names Fn+Esc. As the Mac's window (Hutch, 51afb17).
+            "awaiting-bootloader" if self.progress.contains("Fn+Esc") => self.progress.clone(),
             "awaiting-bootloader" => "Putting the keyboard in update mode…".into(),
             // ~25 s on Windows (6 ms a 64-byte feature report), against the
             // Mac's 1.6 s.
@@ -982,8 +983,13 @@ pub(crate) mod tests {
         u.phase = "flashing".into();
         assert!(u.status_line().contains("about half a minute"));
         u.phase = "awaiting-bootloader".into();
-        u.progress = "press Fn+Esc on the keyboard".into();
-        assert!(u.status_line().starts_with("Press Fn+Esc"));
+        // The agent's own words, whichever its keymap and firmware call for.
+        for fn_esc in [None, Some(ak820_agent::firmware::keymap::FnEsc { win: false, mac: false })] {
+            u.progress = ak820_agent::firmware::hw::update_mode_prompt(Some("v0.5.0"), fn_esc);
+            assert_eq!(u.status_line(), u.progress);
+        }
+        u.progress = "the keyboard is leaving for update mode".into();
+        assert_eq!(u.status_line(), "Putting the keyboard in update mode…");
         u.cancelling = true;
         assert_eq!(u.status_line(), "Cancelling…");
         u.step = Step::Finished("app-1".into(), true);
