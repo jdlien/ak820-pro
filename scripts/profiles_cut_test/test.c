@@ -420,7 +420,7 @@ static void restore_sweep(void) {
     for (int i = 0; i < n && i < 160; i++) memcpy(r_log[i], steplog[base + i], sizeof r_log[0]);
     uint8_t ls = last_state(), ll = last_lcd();
     hid(7, 0, 0);
-    bool confirmed = rpt[9] == 1u + PROF_SIDE_MAC && (rpt[10] & (uint8_t)~8u) == 0x84u;   /* settled on the Mac, the switch there (bit 3: sub 9, 12-10) */
+    bool confirmed = rpt[9] == 1u + PROF_SIDE_MAC && (rpt[10] & (uint8_t)~0x18u) == 0x84u;   /* settled on the Mac, the switch there (bits 3-4: subs 9 and 10, 12-10) */
     reboot(true); settle_all();
     int rb = look();
     flip(false); settle_all();
