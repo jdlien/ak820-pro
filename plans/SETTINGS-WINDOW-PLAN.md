@@ -187,9 +187,9 @@ app can update the keyboard first.
    allows a profile restored onto another keyboard someday.
 4. **The window:** its own, from a Settings button (no objection), with the
    orientation in a Troubleshooting section at the end.
-5. **Version 1:** no profile editing (no objection). Profiles come after
-   the release, in two steps (P1, P2 below): less needed now that the window
-   changes any setting directly.
+5. **Version 1:** no profile editing (no objection). Profiles in two steps
+   (P1, P2 below), less needed now that the window changes any setting
+   directly: P1 (the list and Load) in the release (JD, 12-10), P2 after.
 6. **The window's copy (JD):** one line a description unless more is
    warranted; options named in full where the menu relies on a preview (the
    clock, Music, renamed "Music/media info" in the window); the power modes
@@ -258,7 +258,7 @@ app can update the keyboard first.
 - **Windows (Warren), after W3 and W4 settle:** the agent API on a named
   pipe, the window from the same table, the gates on black.
 
-### After the release: profiles
+### Profiles (P1 moved before the release, 12-10: JD)
 
 The firmware already has every operation (`menu/profiles.c`: `prof_load`,
 `prof_save`, `prof_delete`, and the menu's Rename); what makes them fiddly
@@ -268,7 +268,9 @@ rules (a flip settling, a restore open, a wake's recovery), the seven-slot
 limit, and the keyboard's own Profiles page, which must stay in step if it's
 open at the same moment.
 
-- **P1, the list and Load (about an afternoon):** a Profiles section showing
+- **P1, the list and Load: BUILT 12-10** (firmware `f0ac00d0bb`, host
+  `6f764cc`), on white; JD wanted it in the release.
+  Was: a Profiles section showing
   each saved profile's name, which one each side uses, and the `*`. The read
   needs no firmware: the agent already reads the block for backups (subs 0
   and 7). Load is one new sub around `prof_load()`, busy by the same rules

@@ -70,3 +70,12 @@ restore put the Mac's live settings back and the board, reading Windows,
 loaded Windows' Rainbow Slow; the Mac's settings as left are kept (Alphas/
 Mods at value 208 against the profile's 125, so a flip back reads
 "Purple/Blue*").
+
+## 17:31: `f0ac00d0bb` (`0x60e3e196`), profiles' P1
+
+Sub 10 (load a profile) and sub 7's generation; the app and agent from
+`6f764cc` with the window's Profiles section. `flash7.log`: every setting
+restored. Through the agent: `settings get` lists Purple/Blue (the Mac's,
+starred: its brightness 208 against the profile's 125), Rainbow Slow, Bright
+White; `settings load 1` loaded Purple/Blue, the * gone and the brightness
+125; `settings set brightness 208` put JD's back, the * back. No blit stall.
