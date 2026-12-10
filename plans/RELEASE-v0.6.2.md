@@ -93,14 +93,18 @@ Hutch's decisions (below).
 3. **No new firmware** (as in v0.6.1). `deps.lock`'s firmware stays at
    v0.6.0's `b4e2960b4f`, and the feed names v0.6.0's builds.
 4. **The deferred findings** (codex agreed in round two):
-   - A conservative end-stamp for a crashed run's journal.
+   - ~~A conservative end-stamp for a crashed run's journal.~~ Done after
+     the release (Hutch, `365914e`): recovery stamps a finished journal's
+     missing end with its own time, once, under the board lock.
    - The fork's `.13`, which brings three changes:
      - wide paths: for now, non-ASCII and over-long paths are refused before
        anything starts;
      - the device tree's failed lookups;
      - no non-strict open (only the agent runs it, always strict).
-   - The Mac app can send the keyboard's registry ID too (Hutch). Without
-     it, the Mac's requests are checked by build and port, as before.
+   - ~~The Mac app can send the keyboard's registry ID too (Hutch).~~ Done
+     after the release (Hutch, `d20b163`), tested on white. The Mac still
+     lacks Windows' check of the opened handle's USB device
+     (`history/firmware-source-id-mac-20261210/`).
 5. **The clean standard-user install** (F4's gate) needs Windows Sandbox,
    which is off on gremlin. It has been owed for every release since v0.3.0.
    **JD (12-10 08:19): it doesn't gate this one.** Still owed.
