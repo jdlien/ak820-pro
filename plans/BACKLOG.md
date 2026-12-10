@@ -83,7 +83,7 @@ protocol in the agent avoids it. Assets (`flash_assets.bin`, unchanged since
 v0.2.0) stay out unless a release changes them. **Size:** a few days for the
 Rust core and the Mac window; Windows' window after, on the same core.
 
-## A settings window in AK820 Agent (2026-12-08) -- an idea, wanted by JD (12-10) with the screen's orientation in it; not built
+## A settings window in AK820 Agent (2026-12-08) -- BUILT 12-10 (plans/SETTINGS-WINDOW-PLAN.md), on white; its release and Windows owed; profiles in the window after the release (the plan's P1, P2)
 
 **The point:** a window on the computer that shows and explains each of the
 keyboard's settings, with room to say what each one does, not a 12-character

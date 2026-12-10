@@ -187,7 +187,18 @@ app can update the keyboard first.
    allows a profile restored onto another keyboard someday.
 4. **The window:** its own, from a Settings button (no objection), with the
    orientation in a Troubleshooting section at the end.
-5. **Version 1:** no profile editing (no objection).
+5. **Version 1:** no profile editing (no objection). Profiles come after
+   the release, in two steps (P1, P2 below): less needed now that the window
+   changes any setting directly.
+6. **The window's copy (JD):** one line a description unless more is
+   warranted; options named in full where the menu relies on a preview (the
+   clock, Music, renamed "Music/media info" in the window); the power modes
+   as a list with the ladder's numbers.
+7. **Labels on the screen (JD):** a change from the window shows the label
+   its Fn key would (the clock, Music, the screen's level, the power mode;
+   the lighting's already did).
+8. **Jellybean (JD):** its drops take the Saturation setting as their
+   ceiling, between half of it and it.
 
 ## Phases and gates
 
@@ -246,6 +257,28 @@ app can update the keyboard first.
   firmware for real.
 - **Windows (Warren), after W3 and W4 settle:** the agent API on a named
   pipe, the window from the same table, the gates on black.
+
+### After the release: profiles
+
+The firmware already has every operation (`menu/profiles.c`: `prof_load`,
+`prof_save`, `prof_delete`, and the menu's Rename); what makes them fiddly
+is the state around them: each side of the Win/Mac switch has its own
+active profile, the `*` when the live settings differ from it, the busy
+rules (a flip settling, a restore open, a wake's recovery), the seven-slot
+limit, and the keyboard's own Profiles page, which must stay in step if it's
+open at the same moment.
+
+- **P1, the list and Load (about an afternoon):** a Profiles section showing
+  each saved profile's name, which one each side uses, and the `*`. The read
+  needs no firmware: the agent already reads the block for backups (subs 0
+  and 7). Load is one new sub around `prof_load()`, busy by the same rules
+  as sub 9, its label on the screen as the Next and Previous keys name it.
+- **P2, Save, Save new, Rename, Delete:** a sub for each around the
+  firmware's own, and the window's controls. Rename is the payoff: a name
+  typed in a text field, not spelled with the knob. Delete and overwrite
+  ask first, as the menu does.
+
+Each a codex round or two, then JD's use on white.
 - **Codex:** draft 2 once more at most; then W2 and W3 each two to four
   rounds at most, stopping when a round finds no path to a wrong write, a
   lost setting or a stuck keyboard.
