@@ -354,15 +354,38 @@ fn describe_now(wire: &impl Wire) -> Value {
     read().unwrap_or_else(|e| refusal(&format!("the keyboard's settings couldn't be read: {e}"), false))
 }
 
+/// Skipped: a look asked of a firmware without one. Nothing read or written.
+fn skipped() -> Value {
+    json!({ "ok": false, "busy": false, "skipped": true, "why": "this keyboard's firmware can't be read without cancelling an edit on its knob" })
+}
+
+fn fresh(at: u64) -> bool {
+    let now = now_ms();
+    now.saturating_sub(at) <= SET_FRESH_MS && at <= now + 2_000
+}
+
+/// Whether this keyboard's firmware has the look (and sub 9 with it).
+fn has_look(wire: &impl Wire) -> Result<bool, Value> {
+    caps(wire).map(|c| c.editable).map_err(|e| refusal(&format!("the keyboard's settings couldn't be read: {e}"), false))
+}
+
 /// A request answered on the board's handle: the loop's, between its own
 /// transactions. A change is one field, merged by the firmware into what it
 /// has now (sub 9), and its answer is the settings read back after it.
 pub fn answer(wire: &impl Wire, req: &Request) -> Value {
     match *req {
-        Request::Describe => describe_now(wire),
+        Request::Describe { look } => {
+            if look {
+                match has_look(wire) {
+                    Ok(true) => {}
+                    Ok(false) => return skipped(),
+                    Err(v) => return v,
+                }
+            }
+            describe_now(wire)
+        }
         Request::Set { field, value, at } => {
-            let now = now_ms();
-            if now.saturating_sub(at) > SET_FRESH_MS || at > now + 2_000 {
+            if !fresh(at) {
                 return refusal("the change came too late to apply (was the agent paused?): not applied", false);
             }
             match caps(wire) {
@@ -372,10 +395,14 @@ pub fn answer(wire: &impl Wire, req: &Request) -> Value {
             }
             // Busy while a flip of the Win/Mac switch settles (200-300 ms)
             // or a wake's recovery runs: asked again for up to 600 ms.
+            // Fresh again before every write (codex, the code's third review, 2).
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
             let mut sent = profiles::xfer(wire, 9, &[field, value], &[4, 5]);
             while matches!(&sent, Ok(r) if r[6] == profiles::ST_BUSY) && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
+                if !fresh(at) {
+                    return refusal("the change came too late to apply: not applied", false);
+                }
                 sent = profiles::xfer(wire, 9, &[field, value], &[4, 5]);
             }
             match sent {
@@ -384,11 +411,24 @@ pub fn answer(wire: &impl Wire, req: &Request) -> Value {
                 Err(e) => refusal(&format!("the change may not have reached the keyboard: {e}"), false),
             }
         }
-        Request::Flush => match profiles::xfer(wire, 6, &[], &[]) {
+        Request::Flush { look } => {
+            if look {
+                match has_look(wire) {
+                    Ok(true) => {}
+                    Ok(false) => return json!({ "ok": true, "skipped": true }),
+                    Err(v) => return v,
+                }
+            }
+            flush(wire)
+        }
+    }
+}
+
+fn flush(wire: &impl Wire) -> Value {
+    match profiles::xfer(wire, 6, &[], &[]) {
             Ok(r) if r[4] == profiles::ST_OK => json!({ "ok": true }),
             Ok(r) => refusal(&format!("the keyboard couldn't save: {}", profiles::status_name(r[4])), r[4] == profiles::ST_BUSY),
             Err(e) => refusal(&format!("the keyboard couldn't save: {e}"), false),
-        },
     }
 }
 
@@ -403,10 +443,17 @@ pub fn refusal(why: &str, busy: bool) -> Value {
 /// saves now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    Describe,
-    /// `at`: when the window sent it, in Unix ms.
+    /// `look`: the window's own reads (its poll, its return to the front):
+    /// only from a firmware whose read leaves an edit open on the knob alone,
+    /// and skipped on any other, whatever keyboard the window last showed
+    /// (codex, the code's third review, 4).
+    Describe { look: bool },
+    /// `at`: when the user made the change, in Unix ms.
     Set { field: u8, value: u8, at: u64 },
-    Flush,
+    /// `look`: the window's closing save, skipped on a firmware without the
+    /// look (a keyboard swapped in since the change: a flush there would
+    /// cancel its knob edit; codex, the code's third review, 1).
+    Flush { look: bool },
 }
 
 /// A change older than this is refused, never applied: its sender gave up
@@ -421,9 +468,10 @@ fn now_ms() -> u64 {
 
 pub fn parse(line: &str) -> Result<Request, String> {
     let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("not a request: {e}"))?;
+    let look = v.get("look").and_then(Value::as_bool).unwrap_or(false);
     match v.get("op").and_then(Value::as_str) {
-        Some("describe") => Ok(Request::Describe),
-        Some("flush") => Ok(Request::Flush),
+        Some("describe") => Ok(Request::Describe { look }),
+        Some("flush") => Ok(Request::Flush { look }),
         Some("set") => {
             let key = v.get("key").and_then(Value::as_str).ok_or("a change names its key")?;
             let field = FIELDS.iter().find(|&&(k, _)| k == key).map(|&(_, f)| f).ok_or_else(|| format!("no setting {key:?}"))?;
@@ -698,8 +746,8 @@ mod tests {
 
     #[test]
     fn requests_parse_strictly() {
-        assert_eq!(parse(r#"{"op":"describe"}"#), Ok(Request::Describe));
-        assert_eq!(parse(r#"{"op":"flush"}"#), Ok(Request::Flush));
+        assert_eq!(parse(r#"{"op":"describe"}"#), Ok(Request::Describe { look: false }));
+        assert_eq!(parse(r#"{"op":"flush"}"#), Ok(Request::Flush { look: false }));
         assert_eq!(parse(r#"{"op":"set","key":"hue","value":17,"at":5}"#), Ok(Request::Set { field: 3, value: 17, at: 5 }));
         assert_eq!(parse(r#"{"op":"set","key":"orientation","value":2,"at":5}"#), Ok(Request::Set { field: 15, value: 2, at: 5 }));
         assert!(parse(r#"{"op":"set","key":"hue","value":17}"#).is_err(), "a change carries its time");
@@ -739,7 +787,7 @@ mod tests {
         let mut seen = 0;
         server.serve(|r| {
             seen += 1;
-            assert_eq!(r, &Ok(Request::Describe));
+            assert_eq!(r, &Ok(Request::Describe { look: false }));
             describe(&white(), Caps::default())
         });
         assert_eq!(seen, 1);
@@ -769,8 +817,9 @@ mod tests {
         flushes: std::cell::Cell<u32>,
         /// Sub 9 answers busy this many times first (a flip settling).
         busy_left: std::cell::Cell<u32>,
-        /// Sub 4's `[4]` as last asked: 1 a look.
+        /// Sub 4's `[4]` as last asked: 1 a look; and the sub 4s asked.
         look: std::cell::Cell<u8>,
+        reads: std::cell::Cell<u32>,
         queue: std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>,
     }
 
@@ -784,6 +833,7 @@ mod tests {
                 flushes: Default::default(),
                 busy_left: Default::default(),
                 look: Default::default(),
+                reads: Default::default(),
                 queue: Default::default(),
             }
         }
@@ -796,6 +846,7 @@ mod tests {
             match r[3] {
                 4 => {
                     self.look.set(r[4]);
+                    self.reads.set(self.reads.get() + 1);
                     r[4..4 + REC].copy_from_slice(&*self.live.borrow());
                     r[31] = 0;
                 }
@@ -847,7 +898,7 @@ mod tests {
     #[test]
     fn a_change_is_one_field_and_answers_with_the_settings_read_back() {
         let kb = Kb::new(true);
-        let d = answer(&kb, &Request::Describe);
+        let d = answer(&kb, &Request::Describe { look: false });
         assert_eq!(d["editable"], true);
         assert_eq!(find(&d, "orientation")["display"], "Standard");
         let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() });
@@ -861,10 +912,10 @@ mod tests {
         assert_eq!(d["ok"], false);
         assert!(d["why"].as_str().unwrap().contains("invalid"), "{d}");
         assert_eq!(kb.live.borrow()[PR_LCD], 100);
-        assert_eq!(answer(&kb, &Request::Flush)["ok"], true);
+        assert_eq!(answer(&kb, &Request::Flush { look: false })["ok"], true);
         assert_eq!(kb.flushes.get(), 1);
         // The window's read is a look: an edit open on the knob is left alone.
-        answer(&kb, &Request::Describe);
+        answer(&kb, &Request::Describe { look: false });
         assert_eq!(kb.look.get(), 1);
         // A flip settling: asked again until it's done.
         kb.busy_left.set(3);
@@ -891,7 +942,7 @@ mod tests {
         let mut replies = Vec::new();
         for _ in 0..6 {
             let (rt, rr) = std::sync::mpsc::channel();
-            qt.send(Pending { request: Ok(Request::Flush), reply: rt }).unwrap();
+            qt.send(Pending { request: Ok(Request::Flush { look: false }), reply: rt }).unwrap();
             replies.push(rr);
         }
         let mut n = 0;
@@ -914,9 +965,15 @@ mod tests {
     #[test]
     fn an_older_firmware_is_read_only_and_never_sent_a_change() {
         let kb = Kb::new(false);
-        let d = answer(&kb, &Request::Describe);
+        let d = answer(&kb, &Request::Describe { look: false });
         assert_eq!(d["editable"], false);
         assert!(d["sections"].as_array().unwrap().iter().all(|s| s["title"] != "Troubleshooting"));
+        // The window's looks and its closing save: skipped, nothing read or
+        // written (sub 4 would cancel an edit on the knob, sub 6 too).
+        let reads = kb.reads.get();
+        assert_eq!(answer(&kb, &Request::Describe { look: true })["skipped"], true);
+        assert_eq!(answer(&kb, &Request::Flush { look: true })["skipped"], true);
+        assert_eq!((kb.flushes.get(), kb.reads.get()), (0, reads));
         let d = answer(&kb, &Request::Set { field: 3, value: 17, at: now_ms() });
         assert_eq!(d["ok"], false);
         assert_eq!(kb.sets.get(), 0, "sub 9 never sent");

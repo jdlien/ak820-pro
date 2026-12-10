@@ -11,6 +11,8 @@ struct SettingsDescription: Decodable {
     let sections: [SettingsSection]?
     let why: String?
     let busy: Bool?
+    /// A look asked of a firmware without one: nothing was read.
+    let skipped: Bool?
 }
 
 struct SettingsSection: Decodable, Identifiable {
@@ -120,7 +122,7 @@ final class KeyboardSettings: ObservableObject {
     /// Changes waiting to go: the latest value of each setting. One request
     /// is in flight at a time, so a slider dragged quickly sends only what
     /// it's at when the keyboard is ready for more.
-    private var pending: [String: Int] = [:]
+    private var pending: [String: (value: Int, at: Int)] = [:]
     private var inFlight = false
     /// The window closed with changes made: the keyboard's deferred saves
     /// now, once every change has gone (codex, the code's review, 5).
@@ -149,7 +151,7 @@ final class KeyboardSettings: ObservableObject {
             Task { @MainActor in
                 guard let self, !self.busy, self.dragging == 0 else { return }
                 guard case .loaded(let d) = self.state, d.editable == true else { return }
-                self.refresh()
+                self.refresh(look: true)
             }
         }
     }
@@ -166,8 +168,11 @@ final class KeyboardSettings: ObservableObject {
     }
 
     /// One setting changed: queued, and sent when nothing else is in flight.
+    /// The change's time is the user's, kept while it waits: the agent
+    /// refuses one older than 8 s, so a change made before a pause (a flash's)
+    /// never lands after it (codex, the code's third review, 2).
     func set(_ key: String, _ value: Int) {
-        pending[key] = max(0, min(255, value))
+        pending[key] = (max(0, min(255, value)), Int(Date().timeIntervalSince1970 * 1000))
         changed = true
         pump()
     }
@@ -176,12 +181,12 @@ final class KeyboardSettings: ObservableObject {
     /// firmware whose read leaves an edit open on the knob alone.
     func refreshIfQuiet() {
         guard !busy, dragging == 0, case .loaded(let d) = state, d.editable == true else { return }
-        refresh()
+        refresh(look: true)
     }
 
     private func pump() {
         guard !inFlight else { return }
-        guard let (key, value) = pending.first else {
+        guard let (key, change) = pending.first else {
             if flushOwed {
                 inFlight = true
                 Task {
@@ -190,9 +195,11 @@ final class KeyboardSettings: ObservableObject {
                     // code's second review, 3).
                     var why: String?
                     do {
-                        let data = try await AgentSocket.ask(#"{"op":"flush"}"#)
+                        // A look: skipped by a keyboard without one, a
+                        // different keyboard plugged in since the change.
+                        let data = try await AgentSocket.ask(#"{"op":"flush","look":true}"#)
                         let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
-                        if !d.ok { why = Self.sentence(d.why ?? "The keyboard couldn't save.") }
+                        if !d.ok && d.skipped != true { why = Self.sentence(d.why ?? "The keyboard couldn't save.") }
                     } catch {
                         why = error.localizedDescription
                     }
@@ -208,10 +215,7 @@ final class KeyboardSettings: ObservableObject {
         inFlight = true
         Task {
             do {
-                // When it was sent: the agent refuses a change older than 8 s,
-                // so one given up on is never applied later.
-                let at = Int(Date().timeIntervalSince1970 * 1000)
-                let req = try JSONSerialization.data(withJSONObject: ["op": "set", "key": key, "value": value, "at": at])
+                let req = try JSONSerialization.data(withJSONObject: ["op": "set", "key": key, "value": change.value, "at": change.at])
                 let data = try await AgentSocket.ask(String(decoding: req, as: UTF8.self))
                 let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
                 if d.ok {
@@ -228,11 +232,15 @@ final class KeyboardSettings: ObservableObject {
         }
     }
 
-    func refresh() {
+    /// `look`: the window's own reads after the first: skipped, the window
+    /// left as it is, by a keyboard whose read would cancel an edit on its
+    /// knob (codex, the code's third review, 4).
+    func refresh(look: Bool = false) {
         Task {
             do {
-                let data = try await AgentSocket.ask(#"{"op":"describe"}"#)
+                let data = try await AgentSocket.ask(look ? #"{"op":"describe","look":true}"# : #"{"op":"describe"}"#)
                 let d = try JSONDecoder().decode(SettingsDescription.self, from: data)
+                if d.skipped == true { return }
                 if d.ok {
                     state = .loaded(d)
                 } else {
