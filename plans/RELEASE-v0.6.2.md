@@ -25,11 +25,25 @@ Hutch's decisions (below).
     for the black run; NOT READY for a release.
   - Its Windows findings are fixed (`65aaa89`, `b2e5ce8`), plus one shared
     change with Windows-only behaviour (`737f377`, durable renames).
-  - Round two is running.
+  - Round two (`plans/review-codex-firmware-f4-windows-r2-raw.md`): NOT
+    READY. Its findings are fixed in `5ae8c18`, among them:
+    - uninstall's and the agent's own cleanup under the board lock;
+    - the bundled CLI never changing the keyboard;
+    - the recovery start decided under the locks;
+    - the fork's real limits.
+
+    One shared change (`c3c39c2`): the request names the keyboard the
+    window showed, checked by the agent before the claim. Requests without
+    it (the Mac's) are unchanged.
+  - Round three is running (Hutch's rule allows two to four).
 - **Black now runs v0.6.0's daily release build** (`0xd9f6c353`), with its
   settings.
-  - The cold-restart read-back is owed: JD's next `Fn`+`Esc` or unplug.
-  - Black is also ready to test this release's own update through `Fn`+`Esc`.
+- **The morning's one `Fn`+`Esc`**
+  (`history/firmware-f4-fnesc-20261210/run.sh`) takes black back to dev
+  through the debug CLI. It covers three checks:
+  - a release build through `Fn`+`Esc` on Windows;
+  - J's restore still held;
+  - a hands-free cold restart and read-back.
 
 ## Decisions for JD and Hutch
 
@@ -50,12 +64,18 @@ Hutch's decisions (below).
      `release-windows.ps1` refuses a release that isn't on `deps.lock`'s pin.
 3. **No new firmware** (as in v0.6.1). `deps.lock`'s firmware stays at
    v0.6.0's `b4e2960b4f`, and the feed names v0.6.0's builds.
-4. **The deferred findings** (codex's round one; see round two's verdict):
-   - Binding the source keyboard's registry ID into the request (a swap of
-     two same-build keyboards on one port, within seconds).
+4. **The deferred findings** (codex agreed in round two):
    - A conservative end-stamp for a crashed run's journal.
-   - The fork's wide-path build (`.13`). For now, non-ASCII paths are
-     refused before anything starts.
+   - The fork's `.13`, which brings three changes:
+     - wide paths: for now, non-ASCII and over-long paths are refused before
+       anything starts;
+     - the device tree's failed lookups;
+     - no non-strict open (only the agent runs it, always strict).
+   - The Mac app can send the keyboard's registry ID too (Hutch). Without
+     it, the Mac's requests are checked by build and port, as before.
+5. **The clean standard-user install** (F4's gate) needs Windows Sandbox,
+   which is off on gremlin. It has been owed for every release since v0.3.0.
+   JD decides whether it gates this one.
 
 ## The day (if v0.6.2 for both)
 
