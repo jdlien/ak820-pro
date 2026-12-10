@@ -50,7 +50,7 @@ The cost:
 - **The release scripts:** one build instead of two.
 - **Both apps:** the screen question only for builds from before this.
 
-## Firmware updates from AK820 Agent (2026-12-08) -- wanted, after v0.6.0; not built
+## Firmware updates from AK820 Agent (2026-12-08) -- BUILT AND RELEASED in v0.6.2 (12-10), Mac and Windows (`plans/FIRMWARE-UPDATE-PLAN.md`, `plans/RELEASE-v0.6.2.md`); the notes below are the idea as first written
 
 **Why:** the app's update guard tells an owner "this update needs keyboard
 firmware v0.6.0", and then the only way to get it is `flash.sh` from a
