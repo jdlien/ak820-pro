@@ -17,3 +17,17 @@ Checked through the installed agent (AK820 Agent built from `2d4f44e`):
 flush`, done; `settings set screen 101`, refused as invalid, nothing
 changed. This build's sub 7 has bit 3 but not `[11]`, so the window shows
 no orientation row; `48b767fb72` adds `[11]`.
+
+## 15:56: the jump build of `c5f7068ccb` (`0x0a974348`)
+
+The branch with sub 7's `[11]` and codex's first-round fixes (sub 9 busy
+while a flip settles, sub 4's look, the menu's full redraw at a flip).
+`flash.sh` with the agent paused (`flash2.log`): every setting restored and
+read back. The app and agent from `f93fba5` installed after it.
+
+Through the installed agent: `settings get` shows Troubleshooting, Screen
+orientation Standard (sub 7's `[11]`). `settings set orientation 2`, read
+back Flipped; three seconds later `settings set orientation 1`, read back
+Standard. The health counters before and after the pair are the same: no
+blit timeout, never-started, stall, lost IRQ or unknown. Whether the panel
+repainted the right way up each time needs JD's eye (owed).
