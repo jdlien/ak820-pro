@@ -1,5 +1,10 @@
 # v0.6.2: the release checklist (draft, 12-10 morning)
 
+**Released 12-10:** tagged at `94edcac`, the firmware feed on the release,
+the Mac's DMG and appcast (Hutch, `ecda75c`), and Windows uploaded at
+~08:53 and installed on gremlin through the app's own update
+(`history/windows-v062-release-20261210/`).
+
 Windows gets firmware updates from the app (F4 of
 [`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md)): the Mac's v0.6.1
 feature, through the same shared code.

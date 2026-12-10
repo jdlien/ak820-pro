@@ -501,10 +501,16 @@ function Get-PublishedHash([string]$name) {
     Remove-Item $tmp
     return $h
 }
+# Windows' own OpenSSH, by its full path: run from Git Bash, `sftp` is MSYS2's, which reads a
+# backslash in a batch file's quoted path as an escape and drops it (v0.6.2's first upload
+# stopped at its first put, nothing sent). The batch's paths use forward slashes too, which
+# either reads the same.
+$Sftp = Join-Path $env:SystemRoot "System32\OpenSSH\sftp.exe"
 function Invoke-Sftp([string[]]$lines, [string]$what) {
+    if (-not (Test-Path $Sftp)) { throw "no Windows OpenSSH sftp at $Sftp" }
     $batchFile = Join-Path $Dist "upload.sftp"
     $lines | Set-Content $batchFile -Encoding ascii
-    Invoke-Checked $what { sftp -F none -i $ReleaseKey -o IdentitiesOnly=yes -o User=ak820-release -b $batchFile jdlien.com:/win/ }
+    Invoke-Checked $what { & $Sftp -F none -i $ReleaseKey -o IdentitiesOnly=yes -o User=ak820-release -b $batchFile jdlien.com:/win/ }
 }
 # A package is immutable: absent, it is published; the same bytes, skipped; other bytes, the
 # run stops. Everything goes up under a fixed temporary name first (a cut upload never shows
@@ -521,7 +527,7 @@ elseif ($have -ne (Get-FileHash $Package -Algorithm SHA256).Hash) { throw "$pkgN
 else { Note "$pkgName is already published, the same bytes" }
 foreach ($f in $Setup, $Sums, $Sig, $Manifest, $Index) { $order.Add($f) }
 Step "uploading"
-Invoke-Sftp @($order | ForEach-Object { "put `"$_`" `"$(Split-Path -Leaf $_).uploading`"" }) "sftp (staging)"
+Invoke-Sftp @($order | ForEach-Object { "put `"$($_ -replace '\\', '/')`" `"$(Split-Path -Leaf $_).uploading`"" }) "sftp (staging)"
 foreach ($f in $order) {
     $n = Split-Path -Leaf $f
     if ((Get-PublishedHash "$n.uploading") -ne (Get-FileHash $f -Algorithm SHA256).Hash) { throw "$n.uploading as served isn't what was put: nothing renamed" }
