@@ -572,7 +572,7 @@ static void test_hid_live(void) {
     int ext = fk_external[ME_DOM_RGB];
     CHECK(hid(6, 0, 0) && rpt[4] == PROF_OK && fk_flushes == 1 && fk_external[ME_DOM_RGB] == ext + 1);
     /* An unknown sub: unhandled (9 is the setter since 12-10). Dev's 0x40 save and 0x41 delete. */
-    CHECK(!hid(10, 0, 0) && !hid(0x43, 0, 0));
+    CHECK(!hid(11, 0, 0) && !hid(0x43, 0, 0));
     CHECK(hid(0x40, 1, 0) && rpt[5] == PROF_OK && prof_active() == 1);
     CHECK(hid(0x41, 1, 0) && rpt[5] == PROF_OK && prof_active() == 0xFF);
     /* P5b: the flush writes the pending active slot too. */
@@ -1256,7 +1256,7 @@ static void test_music(void) {
  * a recovery; nothing changed on a refusal. */
 static void test_set_field(void) {
     reset();
-    CHECK(hid(7, 0, 0) && (rpt[10] & 8u) && rpt[11] == ENV_ORIENT_STANDARD);
+    CHECK(hid(7, 0, 0) && (rpt[10] & 8u) && (rpt[10] & 16u) && rpt[11] == ENV_ORIENT_STANDARD);
     fk_orient = ENV_ORIENT_FLIPPED;
     CHECK(hid(7, 0, 0) && rpt[11] == ENV_ORIENT_FLIPPED);
     fk_orient = 0;
@@ -1304,6 +1304,35 @@ static void test_set_field(void) {
     CHECK(hid(9, PSET_HUE, 3) && rpt[6] == PROF_BUSY && fk_rgb.h == 2);
     ticks(3);
     CHECK(hid(9, PSET_HUE, 3) && rpt[6] == PROF_OK && fk_rgb.h == 3);
+    prof_test_reset();
+}
+
+/* 12-10, sub 10 (the settings window's P1): a slot loaded as the menu's Load
+ * does, named, the menu told; empty and past-the-end slots refused; busy while
+ * a flip settles; sub 7's generation moved by a save and by the load. */
+static void test_load(void) {
+    reset();
+    fk_rgb.h = 11;
+    CHECK(prof_save(0, NULL) == PROF_OK);
+    fk_rgb.h = 22;
+    CHECK(prof_save(1, NULL) == PROF_OK);
+    settle();
+    CHECK(hid(7, 0, 0));
+    uint8_t g0 = rpt[12];
+    (void)prof_take_changed();
+    fk_switched = 0;
+    int ext = fk_external[ME_DOM_RGB];
+    CHECK(hid(10, 0, 0) && rpt[5] == PROF_OK && fk_rgb.h == 11 && prof_active() == 0);
+    CHECK(fk_switched == 1 && fk_sw_slot == 0 && prof_take_changed() && fk_external[ME_DOM_RGB] == ext + 1);
+    CHECK(hid(7, 0, 0) && rpt[12] != g0);
+    CHECK(hid(10, 2, 0) && rpt[5] == PROF_INVALID && fk_rgb.h == 11 && fk_switched == 1);   /* empty */
+    CHECK(hid(10, PROF_USER, 0) && rpt[5] == PROF_BAD && fk_rgb.h == 11);                   /* the last record's */
+    prof_switch(false);
+    ticks(3);
+    prof_switch(true);
+    CHECK(hid(10, 1, 0) && rpt[5] == PROF_BUSY && fk_rgb.h != 22);   /* a flip settling */
+    ticks(3);
+    CHECK(hid(10, 1, 0) && rpt[5] == PROF_OK && fk_rgb.h == 22 && prof_active() == 1);
     prof_test_reset();
 }
 
@@ -1365,6 +1394,7 @@ int main(void) {
     test_music();
     test_set_field();
     test_orientation();
+    test_load();
     if (fails) {
         printf("%d check(s) failed\n", fails);
         return 1;
