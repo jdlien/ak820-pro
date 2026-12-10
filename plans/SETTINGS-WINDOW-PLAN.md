@@ -1,8 +1,8 @@
 # A settings window in AK820 Agent, and the screen's orientation (2026-12-10)
 
-**Draft 2, after codex's review of draft 1** (NOT READY, four must-fixes and
-a should-fix, all taken below and listed at the end; at most one more round,
-then hardware). The backlog's two entries, together: "A settings window in
+**Draft 3, after codex's two reviews** (each NOT READY; every finding taken,
+listed at the end). The plan's reviews are done; the rest are on the code,
+W2 and W3, two to four rounds each. The backlog's two entries, together: "A settings window in
 AK820 Agent" and "One firmware for both screens" (`plans/BACKLOG.md`).
 
 ## The goal
@@ -51,7 +51,7 @@ between its own, as it does the firmware update's.
     current value. An older firmware leaves out what it lacks, by the
     record's fallbacks (`FALLBACKS`) and the token.
   - `set`: one field and its value, merged by the firmware into whatever
-    the keyboard has at that moment (a new sub 8, below), never a whole
+    the keyboard has at that moment (a new sub 9, below), never a whole
     record read earlier. Between a read and a write the Win/Mac switch can
     load the other side's settings, and a whole record would then write
     one side's settings onto the other (codex, 1). The answer is the record
@@ -64,7 +64,9 @@ between its own, as it does the firmware update's.
 - **Into the loop, not beside it.** The socket's thread only queues a
   request (coalesced: the latest value per field) and wakes the agent's
   loop. The loop serves it between complete clock and text transactions,
-  on the board handle it already owns. Nothing opens the keyboard from the
+  each request on a handle of its own opened as theirs are
+  (`open_noting`), closed before the next one. On the Mac a handle held
+  longer would block the clock's next open (codex, second review, 3). Nothing opens the keyboard from the
   socket's thread: on the Mac that would seize raw HID from a clock sync
   coming due (codex, 3).
 - **Busy** throughout `FirmwareTick::Busy`, recovery's wait included, and
@@ -90,16 +92,20 @@ between its own, as it does the firmware update's.
 - **Opened from** a Settings button in the main window's Keyboard row; its
   own window, like the firmware update's.
 
-### Sub 8: set one field (firmware)
+### Sub 9: set one field (firmware)
 
-`[0x07, 0x13, 0x10, 8, field, value...]`. The firmware applies one field
+`[0x07, 0x13, 0x10, 9, field, value...]`. Not sub 8: a dev build from
+10-31 (`f70c493e0e`) took sub 8 as the settings' owner, so a probe there
+could change it (codex, second review, 1). The firmware applies one field
 (hue alone, say) with the same setter the menu uses, saved deferred as
 today, against its current state: no read-modify-write on the host. The
-answer is a status (applied, refused, or applied but skipped). Older
-firmware answers it unhandled (`0xFF`), and that's how the agent learns the
-keyboard can't take edits.
+answer is a status (applied, refused, or applied but skipped). **The agent never probes it.** The capability is read-only: a bit in
+sub 7's reply (the geometry's flags byte, `[10]`), clear on every firmware
+before it. Before reading or applying, sub 9 cancels any on-board preview:
+otherwise reading back afterwards cancels a preview and restores the saved
+lighting over the change (codex, second review, 2).
 
-**So editing needs the next firmware.** On a keyboard without sub 8, the
+**So editing needs the next firmware.** On a keyboard without sub 9, the
 window shows the settings read-only, with the Firmware row's update: the
 app can update the keyboard first.
 
@@ -107,10 +113,17 @@ app can update the keyboard first.
 
 - **What it sets:** MADCTL and INVON at boot, and on a change: `0x68` with
   INVON (the default panel, JD's and gremlin's), or `0xA8` without (fpb's
-  panel; `docs/display.md`, "Panel variant"). A change redraws the screen.
-- **Where it's kept:** two of the live record's spare bits (the readout
-  byte's bits 5-7 or the clock byte's are clear today; which pair is decided
-  in W2), so every backup and restore carries it:
+  panel; `docs/display.md`, "Panel variant"). A change sends INVOFF
+  explicitly when it goes to fpb's, since the panel may already have had
+  INVON, then redraws the screen. An animation's start and stop write
+  MADCTL too, so both use the effective orientation, not the build's
+  (codex, second review, 5).
+- **Where it's kept:** in EEPROM, in two bits of a byte the live record
+  is assembled from (the readout byte's bits 5-6 or the clock byte's,
+  decided in W2). The record carries them, so every backup and restore
+  does too. The byte's other setters (the clock, Music, the font, the
+  readout) rebuild it today and would clear the bits, so each is changed
+  to keep them, masked (codex, second review, 4). The values:
   - `00`: the build's own default. Every record from before has it, so an
     old fpb backup restored onto a new fpb build stays right side up
     (codex, 4).
@@ -121,7 +134,7 @@ app can update the keyboard first.
   recomputing each record's CRC: Rust's `FALLBACKS` and the Python tools'
   (codex, 4). Without that, a restore onto an older build fails, and its
   profiles can stay unpublished.
-- **`describe` goes by capability, never by values:** sub 8 answered, and
+- **`describe` goes by capability, never by values:** sub 9 answered, and
   the build's token. A zero in the bits says nothing about support.
 - **Its words:** "Screen orientation", with the choices "Standard" and
   "Flipped".
@@ -175,7 +188,7 @@ app can update the keyboard first.
   The gate on white: every field read correctly while the clock syncs and
   the now-playing text runs; a firmware update makes it busy.
 - **W2, the firmware:**
-  - sub 8;
+  - sub 9;
   - the orientation's two bits, MADCTL and INVON at run time, the redraw;
   - the menu item;
   - the profile and Reset rules.
@@ -183,21 +196,26 @@ app can update the keyboard first.
   On the host: the fallbacks clearing the bits, in Rust and Python.
 
   The gates on white (a dev build):
-  - each field set by sub 8 while the switch flips back and forth: never one
+  - each field set by sub 9 while the switch flips back and forth: never one
     side's settings on the other;
   - both orientations by the menu (white has one panel, but the flip shows:
     upside down and inverted);
   - an update and a restore keeping it, and an old fpb-style backup (`00`)
     restoring to the build's default;
   - a profile load and Reset settings not touching it;
+  - every setting sharing its byte changed, then a cold boot, with the
+    orientation intact;
+  - an animation started and stopped with it flipped;
+  - a host hue change with an on-board saturation preview open, read back
+    and kept;
   - a restore onto an older build dropping the bits, the profiles
     published.
-- **W3, the agent's write side:** `set` by sub 8, the coalescing,
+- **W3, the agent's write side:** `set` by sub 9, the coalescing,
   `flush`, the statuses. `ak820 settings set FIELD VALUE`. The gate: a hue
   dragged while the clock syncs, with no failed sync and one write after
   the drag.
 - **W4, the Mac window:** the table-driven window, live, the flush on
-  close, read-only without sub 8. The gate is JD's use of it on white,
+  close, read-only without sub 9. The gate is JD's use of it on white,
   every field.
 - **W5, the release:** firmware v0.7.0 (both builds, the setting's
   defaults) and both apps. It's also the first time the app updates owners'
@@ -211,7 +229,7 @@ app can update the keyboard first.
 ## Codex's review of draft 1 (12-10, NOT READY), and what changed
 
 1. **A whole record read earlier can overwrite newer settings** (a
-   Win/Mac flip between the read and the apply): the new sub 8, one field
+   Win/Mac flip between the read and the apply): the new sub 9, one field
    merged by the firmware.
 2. **The restore's `apply_live` is wrong for a slider** (a flush each time,
    fields dropped on a refusal): a sub-8 path with its statuses, the flush
@@ -223,3 +241,18 @@ app can update the keyboard first.
    builds.
 5. **S0 couldn't reach deep sleep as written:** it reproduces the original
    sequence on battery.
+
+## Codex's review of draft 2 (12-10, NOT READY), and what changed
+
+1. **Sub 8 was taken by a dev build** (the settings' owner): the setter is
+   sub 9, and the capability is a read-only bit in sub 7's reply, never a
+   probe.
+2. **A readback could undo the edit** (an open preview restored over it):
+   sub 9 cancels previews first, and W2 gates on it.
+3. **A handle per request:** opened as the clock's is, and closed before
+   the next transaction (as W1 does).
+4. **The orientation needs a home that survives a reboot:** EEPROM bits,
+   kept by every setter of their byte, and W2 gates on a cold boot.
+5. **Animations wrote the build's MADCTL:** both writes use the effective
+   orientation, and INVOFF is explicit.
+
