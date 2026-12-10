@@ -35,15 +35,17 @@ Hutch's decisions (below).
     One shared change (`c3c39c2`): the request names the keyboard the
     window showed, checked by the agent before the claim. Requests without
     it (the Mac's) are unchanged.
-  - Round three is running (Hutch's rule allows two to four).
+  - Round three (`plans/review-codex-firmware-f4-windows-r3-raw.md`): NOT
+    READY, its four must-fixes and should-fixes taken in `d9879fd` and
+    `b76487e`. Round four, the last Hutch's rule allows, is running.
 - **Black now runs v0.6.0's daily release build** (`0xd9f6c353`), with its
   settings.
-- **The morning's one `Fn`+`Esc`**
-  (`history/firmware-f4-fnesc-20261210/run.sh`) takes black back to dev
-  through the debug CLI. It covers three checks:
-  - a release build through `Fn`+`Esc` on Windows;
-  - J's restore still held;
-  - a hands-free cold restart and read-back.
+- **The morning's two `Fn`+`Esc` presses**, one at a time
+  (`history/firmware-f4-fnesc-20261210/run.sh 1`, then `run.sh 2`):
+  1. J's cold read-back: black sent back from update mode with nothing
+     erased, then its settings compared with the window's run's backup.
+  2. A release build through `Fn`+`Esc` on Windows, back to dev through the
+     debug CLI, then a hands-free cold restart and read-back.
 
 ## Decisions for JD and Hutch
 
