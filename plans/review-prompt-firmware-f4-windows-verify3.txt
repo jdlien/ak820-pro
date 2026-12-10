@@ -1,0 +1,36 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+This is the fourth and last round on the Windows layer of firmware updates (F4 of plans/FIRMWARE-UPDATE-PLAN.md). Hutch's rule for this layer is two to four codex rounds. Your earlier rounds:
+- plans/review-codex-firmware-f4-windows-r1-raw.md;
+- plans/review-codex-firmware-f4-windows-r2-raw.md;
+- plans/review-codex-firmware-f4-windows-r3-raw.md (NOT READY; its prompt is plans/review-prompt-firmware-f4-windows-verify2.txt).
+Since round three: d9879fd (shared, behaviour only where a request names its keyboard) and b76487e (Windows, app, the morning's scripts). git show them.
+
+Your round three's must-fixes, and what was done:
+1. Source binding:
+   - (a) Before the click: fw_dialog refresh keeps choices_for, the (token, keyboard (location, arrival))` the page's choices were made for. Any other offer key resets the flavour to its default and drop_macros to false, and builds a new page.
+   - (b) After the click: on Windows, agent.rs checks the opened board before any backup through Device::usb_identity (usb_tree::device_of_interface: the USB device node above the handle's interface, with its first location path and its LastArrivalDate). Both must equal the request's location and source_id.
+   - hw.rs Hw::source_id: await_bootloader takes as its source only the keyboard with that ID at the location.
+   - None (the CLI, the Mac's app) changes nothing.
+2. A writer's placement: fw_hw::writer_placed, called in flasher_runs before every claim, requires the file name sonixflasher.exe and a final path not under Velopack's root.
+3. An unreadable journal: OnDisk.unreadable now holds off_blocked() alone. busy() and needs_recovery_start() read only a journal definitely in a running phase.
+4. Repair's recovery start (app.rs start_for_recovery):
+   - It starts the task only if it's ours and enabled and its executable (lifecycle::copy_path) is there. A start that fails, a missing executable, or a missing or disabled task goes to the verified switch_on and install_flasher, still under the board lock, with no writer established.
+   - await_recovery_agent requires firmware::agent_proven(since): a status written after the start, with a live process under its PID, named as the agent, whose creation time equals the required pid_created.
+   - A start that isn't proved sets RECOVERY_START_FAILED, so the next Repair reinstalls.
+Should-fixes:
+- known() is a pure look; only the window's reattach forgets a pointer to nothing.
+- On teardown, an end is acknowledged only if the last page shown was Kind::Ended.
+- The uninstall hook's waits are 15 s for the board and 20 s for the lifecycle lock.
+- writer_may_run's absent-record shortcut needs a not-started or result file that is positively there.
+- plain_paths checks the longest evidence temporary (firmware\<64>\attempt-99\.writer-result.json.<10 digits>.tmp) with the image.
+Hardware: the morning run is now two presses (history/firmware-f4-fnesc-20261210/run.sh and send-back.ps1):
+- Step 1, J's cold comparison: JD's Fn+Esc with no update running, then --reboot-only (nothing erased, a cold start), then J's own backup compared.
+- Step 2, the release build through Fn+Esc: the debug CLI back to dev, then the dev build's hands-free cold restart and read-back.
+
+What I want:
+1. Each item above: AGREED or NOT, with why.
+2. New findings in the changed code, limited to what could flash the wrong device or unverified bytes, lose a backup, leave a keyboard erased with no way back, kill or orphan a writer, deadlock or leave a lock held, or hold the app's hands off with no way out. Give file:line and a concrete scenario for each.
+3. The verdict for a Windows release tomorrow (with the pin, versions and the Mac's re-test aligned, the morning's two runs passing, and the clean install JD's call): READY or NOT READY. List only must-fixes the release needs; put the rest under should-fix, for after it.
+
+Be concrete. Cite the code.
