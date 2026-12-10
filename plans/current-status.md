@@ -8,27 +8,34 @@ look there for the detail behind anything summarized here.
 
 ## Where things stand
 
-**Firmware updates from AK820 Agent (F2), as of 05:40 12-09: passed on
-white.** First run on hardware that morning, with JD's go: every CLI case
-(a real flash through the dev jump in 18 s, a forced checksum failure
-reflashed from the verified image, a replaced and a short image refused
-before the erase, a Cancel in update mode, a killed restore resumed) and the
-agent's own cases (its job torn down mid-programming by `kickstart -k` and by
-the app's unregister and register, and restarted before the restore), each
-read back identical after a restart
-([`../history/firmware-f2-white-20261209/`](../history/firmware-f2-white-20261209/README.md));
-S1 part two passed on the installed app
-([`../history/firmware-s1-part2-20261209/`](../history/firmware-s1-part2-20261209/README.md)).
-**F3's core passed 06:14 12-09: JD updated white from the window**, twice;
-a release build through `Fn`+`Esc` passed between. The window is now its
-own movable window with the text cut down (`e0db7ba`, `83a1e49`; the
-details in the README's "Updating the firmware from the app"). **White runs
-the v0.6.0 release build (`0xd9f6c353`); Buzz runs AK820 Agent built from
-`83a1e49` with `FirmwareUpdatesEnabled` on** (v0.6.0's copy is in
-`~/Documents/ak820pro-app-v0.6.0/`). v0.6.0's own signed feed is on the
-v0.6.0 release. Next: JD's call on v0.6.1 with the update switched on by default.
-Codex's review loop is stopped (seventeen verifies, every finding taken). The
-plan: [`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md).
+**v0.6.2, released 12-10 on both platforms: firmware updates from the app.**
+The Mac (F2, F3) and Windows (F4, Warren's) run one shared update core
+(`ak820-agent/src/firmware/`). Each platform was proven on its own keyboard:
+- the Mac on white: `history/firmware-f2-white-20261209/`,
+  `history/firmware-flasher-012-white-20261210/`,
+  `history/firmware-agent-062-mac-20261210/`;
+- Windows on black: `history/firmware-f4-*`,
+  `history/windows-v062-release-20261210/`.
+
+No new firmware: the feed on v0.6.2 names v0.6.0's builds. The flasher is
+the fork's `ak820pro.12` (`deps.lock`). v0.6.1 is a tag whose Mac release
+never went out.
+
+**White runs `b4e2960b4f` dev (`0xf14ac342`).** JD's Mac runs the app built
+from `83a1e49`; Sparkle offers it 0.6.2. **Black runs its dev build**
+(`0x265f9aef`) on gremlin's installed 0.6.2.
+
+Owed:
+- libusb's source beside the DMG (the LGPL; the download needs JD's OK);
+- `release-macos.sh` onto `diskutil image create` (hdiutil's create is
+  deprecated);
+- the update prompt naming the menu route first when the keymap has
+  remapped `Fn`+`Esc`;
+- the Mac's requests naming their keyboard by registry ID (Windows' do);
+- codex's deferred should-fixes (`plans/RELEASE-v0.6.2.md`);
+- the clean-Windows install.
+
+The plan: [`FIRMWARE-UPDATE-PLAN.md`](FIRMWARE-UPDATE-PLAN.md).
 
 **The firmware is feature-complete for JD's board, and released.**
 [v0.5.0](https://github.com/jdlien/ak820-pro/releases/tag/v0.5.0) went out
