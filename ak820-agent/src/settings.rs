@@ -223,7 +223,7 @@ pub fn describe(rec: &[u8; REC], caps: Caps) -> Value {
                 "hue-offset",
                 rec[PR_SPEED],
                 format!("+{}", degrees(rec[PR_SPEED])),
-                "Alphas/Mods lights the modifier keys in a second color, this many degrees around the color wheel from the first.",
+                "Modifier keys' color, in degrees from the main hue.",
             );
             c["value"] = json!(degrees(rec[PR_SPEED]));
             // The second colour itself, for a swatch: the hue moved by the
