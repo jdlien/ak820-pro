@@ -537,6 +537,7 @@ pub fn firmware_update(flags: &[&str]) -> Result<(), String> {
         id: id.clone(),
         source_token: format!("0x{token:08x}"),
         location: location.clone(),
+        source_id: None,
         tag: tag.clone(),
         flavor,
         unknown_confirmed: confirm,

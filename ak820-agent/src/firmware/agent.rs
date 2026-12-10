@@ -38,6 +38,13 @@ pub struct AppRequest {
     pub feed_sig: String,
 }
 
+/// Exactly one keyboard at `location`, and it's the one with registry entry
+/// `want`.
+fn source_still_there(snap: &hw::UsbSnapshot, location: &str, want: u64) -> bool {
+    let here: Vec<u64> = snap.keyboards.iter().filter(|(l, _)| l == location).map(|(_, id)| *id).collect();
+    here == [want]
+}
+
 pub fn root() -> PathBuf {
     plat::state_dir().join("firmware")
 }
@@ -902,6 +909,18 @@ fn run_request(
     if !blockers.is_empty() {
         return Err(format!("earlier updates aren't finished: {blockers:?}"));
     }
+    // The very keyboard the window showed, by its registry entry, alone at
+    // its port: one replaced since (unplugged and another put in) isn't it,
+    // whatever its build (codex, F4's second round). Checked under the board
+    // lock, before anything is claimed or opened.
+    if let Some(want) = app.request.source_id {
+        if !source_still_there(&hw::UsbSnapshot::now()?, &app.request.location, want) {
+            return Err(
+                "the keyboard at that USB port isn't the one the window showed (it was unplugged or replaced since): nothing was opened; start the update again"
+                    .into(),
+            );
+        }
+    }
     set_status(id, "claimed", "opening the keyboard");
     let dev = plat::open_board().map_err(|e| format!("the keyboard: {e}"))?;
     let say = |m: &str| {
@@ -977,6 +996,21 @@ pub fn settle_own(root: &Path, dir: &Path, lock: &txn::BoardLock, flasher: &Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_source_keyboard_is_the_one_alone_at_its_port_by_its_registry_entry() {
+        let snap = |k: &[(&str, u64)]| hw::UsbSnapshot { keyboards: k.iter().map(|(l, i)| (l.to_string(), *i)).collect(), bootloaders: vec![] };
+        assert!(source_still_there(&snap(&[("A", 7), ("B", 9)]), "A", 7));
+        assert!(!source_still_there(&snap(&[("A", 8)]), "A", 7), "another plugged in at the port since");
+        assert!(!source_still_there(&snap(&[("B", 7)]), "A", 7), "not at the port");
+        assert!(!source_still_there(&snap(&[]), "A", 7), "gone");
+        assert!(!source_still_there(&snap(&[("A", 7), ("A", 7)]), "A", 7), "not alone there");
+        // A request without one is unchanged: no field written, none read.
+        let r = txn::tests::request("app-1");
+        assert!(!serde_json::to_string(&r).unwrap().contains("source_id"));
+        let with: txn::Request = serde_json::from_str(&serde_json::to_string(&r).unwrap().replacen('{', "{\"source_id\": 5,", 1)).unwrap();
+        assert_eq!(with.source_id, Some(5));
+    }
 
     #[test]
     fn a_writer_tests_length_is_60_s_or_what_its_file_says_and_nothing_else() {

@@ -59,6 +59,13 @@ pub struct Request {
     /// location.
     pub source_token: String,
     pub location: String,
+    /// The keyboard the window showed, by its registry entry (on Windows its
+    /// arrival time): checked before the claim, so another keyboard of the
+    /// same build plugged in at that port since isn't updated in its place
+    /// (codex, F4's second round). Absent from a request that doesn't carry
+    /// it (the Mac's app, for now), which is checked by build and port alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<u64>,
     pub tag: String,
     pub flavor: String,
     /// The owner confirmed updating a build the release doesn't name.
@@ -1220,6 +1227,7 @@ pub mod tests {
             id: id.into(),
             source_token: "0xd9f6c353".into(),
             location: "0x01120000".into(),
+            source_id: None,
             tag: "v0.6.1".into(),
             flavor: "daily".into(),
             unknown_confirmed: false,
