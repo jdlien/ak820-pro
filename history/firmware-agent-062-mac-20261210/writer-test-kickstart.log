@@ -1,0 +1,10 @@
+08:36:08 agent PID before: 45189
+08:36:08 wrote requests/s062.writer-test
+08:36:09 agent log: firmware: writer test s062: started PID 45613 (60 s, opening nothing) by agent PID 45189
+08:36:19 writer PID 45613 alive before the teardown: 45613 Thu 10 Dec 08:36:09 2026    
+08:36:19 launchctl kickstart -k gui/501/com.jdlien.ak820pro.app.agent
+08:36:29 writer PID 45613 alive after the teardown: 45613 Thu 10 Dec 08:36:09 2026    
+08:36:29 agent PID after: 46069
+08:36:29 agent log: 2026-12-10 08:36:28 firmware: writer test s062: its launcher (agent PID 45189) is gone and the writer (PID 45613, started 1796913369.077851) runs on, seen by agent PID 46069
+08:37:14 agent log: 2026-12-10 08:37:14 firmware: writer test s062: launched by agent PID 45189, reconciled by agent PID 46069; writer.json PID 45613 started 1796913369.077851; result exit 0 at done (the same process), complete; no exit record; it was seen running after its launcher (agent PID 45189) was gone: it outlived it
+08:37:14 evidence: coordinator flasher.log launcher reconciled survived writer-result.json writer.json 

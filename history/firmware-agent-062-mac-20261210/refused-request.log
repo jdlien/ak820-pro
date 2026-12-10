@@ -1,0 +1,5 @@
+08:37:21 request ref062: 0xf14ac342 at 51589632 to v0.6.99 (via-dev-b4e2960b4f-20261208-121033.bin)
+journal: {'failed': {'at': 'verified', 'why': "the firmware feed's signature doesn't verify"}} attempts 0
+decision journal.json 
+2026-12-10 08:37:22 firmware: ref062: updating to v0.6.99 (daily)
+2026-12-10 08:37:22 firmware: ref062: not flashed: Stopped(Failed { at: "verified", why: "the firmware feed's signature doesn't verify" })
