@@ -137,7 +137,9 @@ echo "    $REPORTED"
 case "$REPORTED" in *dirty*) [ "$ALLOW_DIRTY" = 1 ] || { echo "the binary says dirty" >&2; exit 1; } ;; esac
 
 echo "==> disk image"
-hdiutil create -volname "AK820 Agent" -srcfolder "$STAGE" -ov -format UDZO "$DMG" -quiet
+# diskutil's image create (hdiutil's is deprecated); it doesn't overwrite.
+rm -f "$DMG"
+diskutil image create from --format UDZO --volumeName "AK820 Agent" "$STAGE" "$DMG" >/dev/null
 codesign --force --timestamp --sign "$SHA1" "$DMG"
 codesign --verify --strict "$DMG"
 echo "    Gatekeeper now (expected to say Unnotarized until --submit):"

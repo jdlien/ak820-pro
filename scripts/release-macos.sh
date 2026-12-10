@@ -112,7 +112,11 @@ echo "==> the disk image"
 STAGE="$DIST/stage"; mkdir -p "$STAGE"
 ditto "$APP" "$STAGE/AK820 Agent.app"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "AK820 Agent" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+# diskutil's image create, not hdiutil's (deprecated): an APFS volume, which
+# the app's macOS 15 floor reads, zlib-compressed and read-only (UDZO). It
+# doesn't overwrite, so a leftover image goes first.
+rm -f "$DMG"
+diskutil image create from --format UDZO --volumeName "AK820 Agent" "$STAGE" "$DMG" >/dev/null
 rm -rf "$STAGE"
 codesign --force --timestamp --sign "$SHA" "$DMG"
 notarize "$DMG"
