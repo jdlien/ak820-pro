@@ -123,27 +123,34 @@ app can update the keyboard first.
   profiles can stay unpublished.
 - **`describe` goes by capability, never by values:** sub 8 answered, and
   the build's token. A zero in the bits says nothing about support.
+- **Its words:** "Screen orientation", with the choices "Standard" and
+  "Flipped".
 - **Not a preference:**
   - loading a profile keeps the current orientation, whatever the profile
     holds;
   - Reset settings leaves it;
-  - saving a profile may store it, and a load ignores it.
-- **In the menu too,** next to Screen: the fallback without the app, and the
-  first install's fix.
+  - saving a profile stores it, and a load ignores it. A profile restored
+    onto another keyboard (if that's ever allowed) can't flip its screen.
+    The live record, not the profiles, keeps it across updates.
+- **In the keyboard's menu, under Diagnostics:** a fix for a wrong screen,
+  not a setting to change often, and it keeps the Screen page one click
+  from brightness. It's the fallback without the app, and the first
+  install's fix. In the app's window it's in a Troubleshooting section at
+  the end, for the same reason.
 - **The builds:** daily and fpb stay, differing only in the setting's
   default, so nothing in the feed, the updater or the release scripts
   changes. One file for both panels is a later step, once owners are on
   firmware that has the setting.
 
-## Open questions for JD
+## Decided (12-10)
 
-1. **The setting's name and choices.** Proposed: "Screen orientation",
-   with "Standard" and "Flipped (for the other panel)". It's the panel's
-   rotation and its colours together.
-2. **The window's place:** its own window from a Settings button (as
-   proposed), or a section of the main window.
-3. **Version 1 without profile editing:** profiles stay in the keyboard's
-   menu.
+1. **Names (JD):** "Screen orientation": "Standard" and "Flipped".
+2. **The menu (JD):** under Diagnostics, not Screen.
+3. **Profiles (JD's question):** stored, and ignored at a load. That
+   allows a profile restored onto another keyboard someday.
+4. **The window:** its own, from a Settings button (no objection), with the
+   orientation in a Troubleshooting section at the end.
+5. **Version 1:** no profile editing (no objection).
 
 ## Phases and gates
 
