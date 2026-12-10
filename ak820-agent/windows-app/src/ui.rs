@@ -45,6 +45,8 @@ pub enum Hit {
     Repair,
     Check,
     Install,
+    /// The Firmware row's button: the firmware update's window.
+    Firmware,
     OpenLog,
     Help,
 }
@@ -62,6 +64,9 @@ pub struct View {
     pub now_playing: Option<(bool, String, String)>,
     pub clock: String,
     pub firmware: String,
+    /// The Firmware row's button ("Update to v0.6.1…", "Updating…",
+    /// "Finish…"), opening the firmware window.
+    pub firmware_button: Option<String>,
     pub healthy: Option<bool>,
     pub bluetooth: String,
     pub updates: String,
@@ -525,7 +530,12 @@ fn paint(win: &mut Window) -> windows::core::Result<f32> {
     row(y, '\u{E121}', ORANGE, "Clock", &view.clock, right)?;
     y += ROW_H;
     hairline(y)?;
-    row(y, '\u{E930}', match view.healthy { Some(true) => GREEN, Some(false) => RED, None => GRAY }, "Firmware", &view.firmware, right)?;
+    let mut fw_right = right;
+    if let Some(label) = &view.firmware_button {
+        let bw = button(label, right, y + ROW_H / 2.0, Hit::Firmware, &mut hits)?;
+        fw_right = right - bw - 8.0;
+    }
+    row(y, '\u{E930}', match view.healthy { Some(true) => GREEN, Some(false) => RED, None => GRAY }, "Firmware", &view.firmware, fw_right)?;
     y += ROW_H + 14.0;
 
     // Why an update check or install failed, whole, wrapped under its row.

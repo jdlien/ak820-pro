@@ -135,6 +135,206 @@ pub fn under_board_lock<T>(body: impl FnOnce() -> T) -> Option<T> {
 /// What the window says when the hands-off rule holds the switch.
 pub const HELD: &str = "A keyboard update is running: the agent can't be switched off, on or repaired until it ends.";
 
+// ---- What the firmware window reads from disk (Firmware.swift's statics) ----
+
+/// The app's request inbox.
+pub fn inbox() -> PathBuf {
+    state_dir().join("requests")
+}
+
+/// Not there, by the file system's own answer, not by a look that failed.
+pub fn definitely_absent(p: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn is_file(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// The owner's Cancel took this request's claim: its decision is Cancel,
+/// and no journal was ever written beside it.
+pub fn cancelled_before_claim(id: &str) -> bool {
+    let dir = state_dir().join(id);
+    txn::decision(&dir) == Ok(Some(txn::Decision::Cancel)) && definitely_absent(&dir.join("journal.json"))
+}
+
+/// An update runs in a live agent: its status says so, written in the last
+/// minute by a process still running (a dead one's stale word doesn't hold
+/// the app forever).
+pub fn active(status: &AgentStatus) -> bool {
+    status.get("firmware_active") == Some("true")
+        && status.modified.and_then(|m| m.elapsed().ok()).is_some_and(|a| a < Duration::from_secs(60))
+        && agent_running(status)
+}
+
+/// Every update's journal; `None` if one can't be read (other than one
+/// proved to need none: the owner's Cancel before any claim, or a bare
+/// claim recovery marked settled), since it could be the one that matters.
+pub fn all_journals() -> Option<Vec<(String, txn::Journal)>> {
+    let root = state_dir();
+    let entries = match std::fs::read_dir(&root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let name = e.ok()?.file_name().to_string_lossy().to_string();
+        if !txn::valid_id(&name) {
+            continue;
+        }
+        let dir = root.join(&name);
+        match txn::journal_state(&dir) {
+            Ok(txn::JournalState::Read(j)) => out.push((name, *j)),
+            Ok(txn::JournalState::Missing) if is_file(&dir.join(txn::OWNER_CANCEL)) || is_file(&dir.join("recovered")) => {}
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// One of its attempts may have run: anything but a spawn proved to have
+/// failed (`not-started`, and neither the writer's record nor a result).
+fn may_have_flashed(id: &str, j: &txn::Journal) -> bool {
+    (1..=j.attempts).any(|k| {
+        let a = state_dir().join(id).join(format!("attempt-{k}"));
+        let never = is_file(&a.join(evidence::NOT_STARTED))
+            && definitely_absent(&a.join(evidence::WRITER))
+            && definitely_absent(&a.join(evidence::RESULT));
+        !never
+    })
+}
+
+/// A later update (this account's, or another's by its machine-wide
+/// record) may have flashed the keyboard since `id` began: its backup isn't
+/// offered over the newer settings, as the agent refuses it. A record that
+/// can't be read counts.
+pub fn superseded(id: &str, j: &txn::Journal, journals: &[(String, txn::Journal)]) -> bool {
+    let since = j.first_run_ns();
+    journals.iter().any(|(o, oj)| o != id && oj.first_run_ns() > since && may_have_flashed(o, oj))
+        || !matches!(radio_lock::flashed_elsewhere_since(since), Ok(None))
+}
+
+/// Ended where the owner can finish it: held (Try Again), or failed in its
+/// restore (Restore Again).
+pub fn finishable(p: &txn::Phase) -> bool {
+    match p {
+        txn::Phase::Held { .. } => true,
+        txn::Phase::Failed { at, .. } => at == "restoring",
+        _ => false,
+    }
+}
+
+/// The newest of the app's updates the owner can finish, if no later flash
+/// overtook it.
+pub fn recoverable() -> Option<String> {
+    let journals = all_journals()?;
+    let mut best: Option<(std::time::SystemTime, String)> = None;
+    for (id, j) in &journals {
+        if !id.starts_with("app-") || !finishable(&j.phase) || superseded(id, j, &journals) {
+            continue;
+        }
+        let m = std::fs::metadata(state_dir().join(id).join("journal.json"))
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(b, _)| m > *b) {
+            best = Some((m, id.clone()));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// The request of the newest update (the CLI's too), if it stopped because
+/// the macros won't fit. One that can't be read could be the newest: then
+/// nothing.
+pub fn newest_macro_stop() -> Option<txn::Request> {
+    let journals = all_journals()?;
+    let (_, j) = journals.iter().max_by_key(|(_, j)| j.claimed_ns.unwrap_or(0))?;
+    match &j.phase {
+        txn::Phase::Failed { why, .. } if why.contains("the macros use") => Some(j.request.clone()),
+        _ => None,
+    }
+}
+
+/// The app request the agent takes next: the oldest still in the inbox and
+/// not answered (the agent's order: modification time, then ID).
+pub fn queued_request() -> Option<String> {
+    let inbox = inbox();
+    let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for e in std::fs::read_dir(&inbox).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(id) = name.strip_suffix(".json") else { continue };
+        if !id.starts_with("app-") || !txn::valid_id(id) || inbox.join(format!("{id}.refused")).exists() {
+            continue;
+        }
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if m.file_type().is_file() {
+            found.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), id.to_string()));
+        }
+    }
+    found.into_iter().min().map(|(_, id)| id)
+}
+
+/// A keyboard some update still claims: in flight, held (it may be erased),
+/// failed in its restore, an unreadable journal or one beside an attempt,
+/// or another account's; any update of this account's, the app's or the
+/// CLI's. "Unplug it" is never said for one of these.
+pub fn claimed() -> bool {
+    if in_flight_on_disk() || other_account_updating() || own_marker() {
+        return true;
+    }
+    let root = state_dir();
+    let entries = match std::fs::read_dir(&root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    for e in entries {
+        let Ok(e) = e else { return true };
+        let name = e.file_name().to_string_lossy().to_string();
+        if !txn::valid_id(&name) {
+            continue;
+        }
+        let dir = root.join(&name);
+        if let Ok(txn::JournalState::Read(j)) = txn::journal_state(&dir) {
+            if finishable(&j.phase) {
+                return true;
+            }
+            continue;
+        }
+        // Unreadable, or beside an attempt, or not listable: it can't be told.
+        let Ok(names) = std::fs::read_dir(&dir) else { return true };
+        if names.flatten().any(|n| n.file_name().to_string_lossy().starts_with("attempt-")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A keyboard in update mode on USB, and none on its firmware, from the
+/// device tree with nothing opened.
+pub fn in_update_mode() -> bool {
+    let n = |vid, pid| fw_hw::usb_devices(vid, pid).map(|v| v.len()).unwrap_or(0);
+    n(fw_hw::SONIX_VID, fw_hw::BOOTLOADER_PID) > 0 && n(fw_hw::KEYBOARD_VID, fw_hw::KEYBOARD_PID) == 0
+}
+
+/// The keyboard's USB location as the device tree has it (its first
+/// location path, as the agent matches it), opening nothing: exactly one
+/// keyboard, or none.
+pub fn keyboard_location() -> Option<String> {
+    match fw_hw::usb_locations(fw_hw::KEYBOARD_VID, fw_hw::KEYBOARD_PID).ok()?.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Firmware updates offered from the app: on unless switched off
+/// (`HKCU\Software\AK820Agent`, `FirmwareUpdatesEnabled` = 0), as the Mac's
+/// `FirmwareUpdatesEnabled` default.
+pub fn updates_enabled() -> bool {
+    crate::ui::read_dword("Software\\AK820Agent", "FirmwareUpdatesEnabled") != Some(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

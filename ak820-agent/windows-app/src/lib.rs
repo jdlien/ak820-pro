@@ -5,6 +5,8 @@
 pub mod app;
 pub mod dialog;
 pub mod firmware;
+pub mod fw_dialog;
+pub mod fw_update;
 pub mod log;
 pub mod manifest;
 pub mod model;

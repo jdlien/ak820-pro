@@ -29,6 +29,41 @@ pub struct Snapshot {
     /// Is the running copy this version's agent? `None`: not installed, or
     /// no copy.
     pub copy_current: Option<bool>,
+    /// The keyboard's firmware updates, as seen on disk and on USB.
+    pub fw: FwSeen,
+}
+
+/// What the Firmware row needs to know of updates (the Mac's
+/// `firmwareText` and its button), looked at by the observer.
+#[derive(Clone, Default)]
+pub struct FwSeen {
+    /// An update runs in the live agent.
+    pub active: bool,
+    /// The keyboard is in update mode, and none on its firmware.
+    pub update_mode: bool,
+    /// In update mode, an update may still be writing (its agent finishes
+    /// it): never "unplug" then.
+    pub writing: bool,
+    /// In update mode, an update still claims it.
+    pub claimed: bool,
+    /// An update of the app's ended where the owner can finish it.
+    pub finishable: bool,
+    /// A request published and not yet taken.
+    pub queued: bool,
+}
+
+fn fw_seen(status: &AgentStatus) -> FwSeen {
+    use crate::firmware as fw;
+    let active = fw::active(status);
+    let update_mode = !active && fw::in_update_mode();
+    FwSeen {
+        active,
+        update_mode,
+        writing: update_mode && (fw::in_flight_on_disk() || fw::other_account_updating()),
+        claimed: update_mode && fw::claimed(),
+        finishable: !active && fw::recoverable().is_some(),
+        queued: fw::queued_request().is_some(),
+    }
 }
 
 #[derive(Clone)]
@@ -120,14 +155,17 @@ fn observe() -> Snapshot {
         (Some(o), Ok(true)) if o.copy => Some(!copy_differs()),
         _ => None,
     };
-    Snapshot { status, observed, observe_error, findings, copy_current }
+    let fw = fw_seen(&status);
+    Snapshot { status, observed, observe_error, findings, copy_current, fw }
 }
 
-/// The observer: every two seconds, then a poke.
+/// The observer: every two seconds, then a poke. The firmware feed is read
+/// again every six hours.
 pub fn start_observer() {
     std::thread::Builder::new()
         .name("observer".into())
         .spawn(|| loop {
+            crate::fw_update::check_feed(false);
             let snap = observe();
             shared().lock().unwrap().snap = snap;
             poke();
@@ -465,7 +503,10 @@ pub fn view() -> View {
         },
         (None, false, _) => "Off".into(),
     };
-    let toggle_enabled = installed && !busy && snap.observed.is_some() && !o.foreign && (on || snap.findings.is_empty());
+    // Never switched under a keyboard update (the switch itself refuses one
+    // under the board lock; this says so before it's tried).
+    let toggle_enabled = installed && !busy && !snap.fw.active && snap.observed.is_some() && !o.foreign && (on || snap.findings.is_empty());
+    let (firmware, firmware_button) = firmware_row(snap, fresh, t.firmware);
     let (updates, update_button) = match &s.updates {
         Updates::Idle => (update::own_version().map(|v| format!("Version {v}")).unwrap_or_else(|| "Development build".into()), Some(("Check", Hit::Check))),
         Updates::Unavailable(_) => ("Development build".into(), None),
@@ -492,13 +533,53 @@ pub fn view() -> View {
         keyboard: t.keyboard,
         now_playing: t.now_playing,
         clock: t.clock,
-        firmware: t.firmware,
+        firmware,
+        firmware_button,
         healthy: t.healthy,
         bluetooth: t.bluetooth,
         updates,
         update_button,
         update_detail,
     }
+}
+
+/// The Firmware row (the Mac's `firmwareText` and its button): in update
+/// mode, whether an update still owns the keyboard; an update to finish;
+/// else the build and its health, with the window's button for an update
+/// running, waiting, to finish or on offer.
+fn firmware_row(snap: &Snapshot, fresh: bool, build: String) -> (String, Option<String>) {
+    let fw = &snap.fw;
+    let text = if fw.update_mode {
+        // Never "unplug" while an update's writer may run, or its agent will
+        // finish it.
+        if fw.writing {
+            "Updating: keep it plugged in".to_string()
+        } else if fw.claimed {
+            "Update unfinished: keep it plugged in".into()
+        } else {
+            "In update mode: slider to cable, unplug 10 s".into()
+        }
+    } else if fw.finishable {
+        "Update unfinished".into()
+    } else {
+        build
+    };
+    let mine = matches!(crate::fw_update::lock().step, crate::fw_update::Step::Downloading | crate::fw_update::Step::Waiting(_));
+    let button = if fw.active || mine {
+        Some("Updating…".to_string())
+    } else if fw.queued {
+        // Asked for and not yet taken: its window, and its Cancel, are
+        // reachable.
+        Some("Waiting…".into())
+    } else if fw.finishable {
+        Some("Finish…".into())
+    } else if fresh {
+        crate::fw_update::offer(snap.status.current_build_token())
+            .map(|o| if o.unknown { "Update…".to_string() } else { format!("Update to {}…", o.tag) })
+    } else {
+        None
+    };
+    (text, button)
 }
 
 pub fn on_hit(hwnd: HWND, h: Hit) {
@@ -509,8 +590,13 @@ pub fn on_hit(hwnd: HWND, h: Hit) {
             switch(!on);
         }
         Hit::Repair => switch(true),
-        Hit::Check => check_updates(),
+        // The app's update and the keyboard's firmware, both looked for now.
+        Hit::Check => {
+            check_updates();
+            crate::fw_update::check_feed(true);
+        }
         Hit::Install => offer_install(Some(hwnd)),
+        Hit::Firmware => crate::fw_dialog::show(hwnd),
         Hit::OpenLog => crate::dialog::open(&model::log_path().to_string_lossy()),
         Hit::Help => crate::dialog::open("https://github.com/jdlien/ak820-pro#readme"),
     }

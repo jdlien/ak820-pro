@@ -63,13 +63,16 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let weekly = args.iter().any(|a| a == "--update-check");
+    // A debug build's previews do nothing, so they open beside the app.
+    let preview = cfg!(debug_assertions) && args.iter().any(|a| a == "--preview" || a == "--fw-preview");
     // One window or check per user; a second launch brings the window forward.
-    let Some(_instance) = single_instance() else {
+    let _instance = single_instance();
+    if _instance.is_none() && !preview {
         if !weekly {
             ui::activate_existing();
         }
         return;
-    };
+    }
     if weekly {
         weekly_check();
     } else {
@@ -128,6 +131,7 @@ fn window() {
                 now_playing: Some((true, "Time Passing By".into(), "Timecop1983".into())),
                 clock: "In sync (2 ms)".into(),
                 firmware: "v0.5.0 · healthy".into(),
+                firmware_button: Some("Update to v0.6.1…".into()),
                 healthy: Some(true),
                 bluetooth: "Not in use".into(),
                 updates: "Up to date (0.6.0)".into(),
@@ -138,6 +142,29 @@ fn window() {
         );
         ui::show(hwnd);
         ui::run();
+        return;
+    }
+    // A debug build's firmware window, one page in a set state, over the
+    // main window: nothing fetched, followed or sent to the agent.
+    // `--fw-preview intro|steps|ended|failed|stopped`.
+    #[cfg(debug_assertions)]
+    if let Some(i) = std::env::args().position(|a| a == "--fw-preview") {
+        use ak820_agent_app::fw_update::{self, Step};
+        let page = std::env::args().nth(i + 1).unwrap_or_else(|| "intro".into());
+        let feed = fw_update::preview_feed();
+        let notes = vec!["backed up build 0x265f9aef".to_string(), "flashed v0.6.0 daily (attempt 1)".into(), "restored the keymap, the lighting and the profiles".into()];
+        match page.as_str() {
+            "steps" => fw_update::preview(feed, Step::Waiting("app-preview-1".into()), "flashing", 3, vec![]),
+            "ended" => fw_update::preview(feed, Step::Finished("app-preview-1".into(), true), "done", 5, notes),
+            "stopped" => {
+                fw_update::preview(feed, Step::Finished("app-preview-1".into(), false), "failed", 4, notes);
+                fw_update::lock().progress = "The update stopped: the keyboard didn't come back after the flash".into();
+            }
+            "failed" => fw_update::preview(feed, Step::Failed("Connect exactly one AK820 Pro by USB, then try again.".into()), "", 0, vec![]),
+            _ => fw_update::preview(feed, Step::Idle, "", 0, vec![]),
+        }
+        ui::show(hwnd);
+        ak820_agent_app::fw_dialog::show(hwnd);
         return;
     }
     app::set_window(hwnd);
