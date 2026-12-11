@@ -1,0 +1,18 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+A second, narrow round on the Windows half of the settings window. Your first round is plans/review-codex-settings-window-windows-r1-raw.md (NOT READY, three must-fixes; its prompt is plans/review-prompt-settings-window-windows.txt, whose bar still applies). Its fixes are in 7019d94: git show it. Nothing else in the Windows half changed since but 0356893 (a debug-only snapshot from a saved answer, and the main window told only when the settings window's work is done).
+
+JD's instruction: more rounds only while they find serious issues. A must-fix needs BOTH the harm and the realistic, step-by-step trigger the first prompt describes; anything else is a should-fix with a one-line reason. An empty must-fix list is an acceptable answer.
+
+What 7019d94 did:
+1. windows-app/src/settings_window.rs: Shown (the row's name, crc and the switch's side) is taken at the click, before the "..." menu or any dialog, and given to Model::profile (kb_settings.rs), which now takes the side as an argument instead of reading the model's. Save as New and Reset take the side at their click too. Load has no dialog and takes the model's side at the click.
+2. settings_window.rs: WARNING, set before the failed save's warning opens and cleared after it closes, is part of busy(); the owner's refresh is posted only when busy() is false, and again after the warning. app.rs's on_close() and close_if_due() wait on busy().
+3. ak820-agent/src/platform/windows/settings_pipe.rs connect(): after the owner check, identity::integrity_of() (identity.rs) reads the pipe's mandatory label; below medium (0x2000) is refused. A test makes a low-labelled pipe under the name and checks the client refuses it and writes nothing.
+Should-fixes taken: app.rs offer_install() refuses the install if the window is still busy after 30 s; pump()'s spawn failure is answered through WM_SETTINGS_DONE like a worker's.
+
+What I want:
+1. Each of your three must-fixes: AGREED or NOT, with why. NOT only if what's left meets the bar.
+2. New must-fixes in 7019d94's changed code that meet the bar, with file:line and the trigger.
+3. The verdict for the next Windows release: READY or NOT READY.
+
+Be concrete. Cite the code.
