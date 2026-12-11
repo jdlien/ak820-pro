@@ -162,20 +162,29 @@ impl Model {
         self.queue(key.to_string(), json!({ "op": "set", "key": key, "value": v }));
     }
 
-    /// A saved profile loaded, its own key, so a second click replaces a
-    /// first still waiting.
+    /// A saved profile loaded (no dialog: the side is the click's).
     pub fn load(&mut self, slot: u8) {
         let side = self.side;
         self.queue("\0load".into(), json!({ "op": "load", "slot": slot, "side": side }));
     }
 
+    /// The Win/Mac switch's side the window shows now: taken at a click,
+    /// before any dialog, and given back to [`Model::profile`] after it.
+    pub fn side(&self) -> u64 {
+        self.side
+    }
+
     /// A profile saved (a slot; none, a new one, named if given), renamed,
-    /// deleted, or Reset settings: each its own request, in order. `crc`: the
-    /// profile as shown when the user chose it, so the keyboard refuses a
-    /// write to a slot that has changed since.
-    pub fn profile(&mut self, op: &str, slot: Option<u8>, name: Option<&str>, crc: Option<u64>) {
+    /// deleted, or Reset settings: each its own request, in order. `crc` and
+    /// `side`: the profile and the switch's side as shown when the user
+    /// chose it, before any dialog, so the keyboard refuses a write to a slot
+    /// that has changed since, or for a side the switch has left. A poll
+    /// while the dialog is open moves the window's side; taken after it,
+    /// Replace could save the other side's settings over the profile (codex,
+    /// the Windows review, 1).
+    pub fn profile(&mut self, op: &str, slot: Option<u8>, name: Option<&str>, crc: Option<u64>, side: u64) {
         self.writes += 1;
-        let mut body = json!({ "op": op, "side": self.side });
+        let mut body = json!({ "op": op, "side": side });
         if let Some(s) = slot {
             body["slot"] = json!(s);
         }
@@ -362,9 +371,9 @@ mod tests {
         m.start();
         req(&mut m);
         m.done(Ok(loaded(true, 2)));
-        m.profile("rename", Some(1), Some("Night"), Some(0x5c));
-        m.profile("save", None, None, None);
-        m.profile("delete", Some(4), None, Some(7));
+        m.profile("rename", Some(1), Some("Night"), Some(0x5c), 2);
+        m.profile("save", None, None, None, 2);
+        m.profile("delete", Some(4), None, Some(7), 2);
         let ops: Vec<Value> = (0..3)
             .map(|_| {
                 let r = req(&mut m);
@@ -383,6 +392,25 @@ mod tests {
         assert!(ops[1].get("crc").is_none());
     }
 
+    /// Save clicked on Windows, the switch flipped to the Mac while the
+    /// confirmation is open, the poll moving the window's side: Replace sends
+    /// the side seen at the click, which the keyboard refuses (codex, the
+    /// Windows review, 1).
+    #[test]
+    fn a_profile_write_keeps_the_side_seen_at_the_click() {
+        let mut m = Model::default();
+        m.start();
+        req(&mut m);
+        m.done(Ok(loaded(true, 1)));
+        let at_click = m.side();
+        m.poll();
+        req(&mut m);
+        m.done(Ok(loaded(true, 2))); // the flip, seen by the poll
+        assert_eq!(m.side(), 2);
+        m.profile("save", Some(0), None, Some(9), at_click);
+        assert_eq!(req(&mut m)["side"], 1);
+    }
+
     #[test]
     fn a_setting_is_never_merged_across_a_load_or_a_write() {
         let mut m = Model::default();
@@ -394,7 +422,7 @@ mod tests {
         m.set("screen", 5);
         req(&mut m); // screen in flight
         m.set("hue", 1);
-        m.profile("save", Some(0), None, Some(9));
+        m.profile("save", Some(0), None, Some(9), 2);
         m.set("hue", 2);
         m.set("hue", 3); // after the barrier: merged with hue 2
         assert_eq!(m.shown("hue"), Some(3));
@@ -416,7 +444,7 @@ mod tests {
         m.start();
         req(&mut m);
         m.done(Ok(loaded(true, 2)));
-        m.profile("save", None, Some("Night"), None);
+        m.profile("save", None, Some("Night"), None, 2);
         req(&mut m);
         let mut d = loaded(true, 2);
         d["ok"] = json!(false);

@@ -554,11 +554,20 @@ pub fn offer_install(owner: Option<HWND>) {
             });
             // Nor under the settings window's last change: the handoff ends
             // this process (moments: each request is bounded by 12 s).
-            let mut waited = 0;
-            while crate::settings_window::busy() && waited < 30 {
-                std::thread::sleep(Duration::from_millis(500));
-                waited += 1;
-            }
+            // Still busy after half a minute: not installed, said, rather
+            // than ending the app under a change (codex, the settings
+            // window's Windows review).
+            let r = r.and_then(|file| {
+                let mut waited = 0;
+                while crate::settings_window::busy() && waited < 60 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    waited += 1;
+                }
+                if crate::settings_window::busy() {
+                    return Err("Not installed: Keyboard Settings is still saving a change. Try again in a moment.".to_string());
+                }
+                Ok(file)
+            });
             match r.and_then(|file| update::hand_off(&offer, &file).map(|_| ())) {
                 Ok(()) => {}
                 Err(e) => {

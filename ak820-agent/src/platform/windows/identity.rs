@@ -291,6 +291,50 @@ pub fn owned_by_current_user(h: HANDLE) -> Result<bool, String> {
     Ok(same)
 }
 
+/// The kernel object's integrity: its mandatory label's level (0x1000 low,
+/// 0x2000 medium, 0x3000 high), an object without a label being medium. A
+/// process confined to low integrity still has this user's SID, so the owner
+/// alone doesn't tell its named pipe from the agent's: its label does, since
+/// what it makes is labelled low (codex, the settings window's Windows
+/// review, 3). The handle needs `READ_CONTROL`.
+pub fn integrity_of(h: HANDLE) -> Result<u32, String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows::Win32::Security::{
+        GetAce, GetSidSubAuthority, GetSidSubAuthorityCount, ACE_HEADER, ACL, LABEL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, SYSTEM_MANDATORY_LABEL_ACE,
+    };
+    const MEDIUM: u32 = 0x2000;
+    const LABEL_ACE: u8 = 0x11; // SYSTEM_MANDATORY_LABEL_ACE_TYPE
+    let mut sacl: *mut ACL = std::ptr::null_mut();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let r = unsafe { GetSecurityInfo(h, SE_KERNEL_OBJECT, LABEL_SECURITY_INFORMATION, None, None, None, Some(&mut sacl), Some(&mut sd)) };
+    if r != ERROR_SUCCESS {
+        return Err(format!("its integrity: {}", windows::core::Error::from_hresult(r.to_hresult())));
+    }
+    let mut level = MEDIUM;
+    if !sacl.is_null() {
+        for i in 0..u32::from(unsafe { (*sacl).AceCount }) {
+            let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+            if unsafe { GetAce(sacl, i, &mut ace) }.is_err() || ace.is_null() {
+                continue;
+            }
+            if unsafe { (*(ace as *const ACE_HEADER)).AceType } != LABEL_ACE {
+                continue;
+            }
+            let label = ace as *const SYSTEM_MANDATORY_LABEL_ACE;
+            let sid = PSID(unsafe { std::ptr::addr_of!((*label).SidStart) } as *mut _);
+            let n = unsafe { *GetSidSubAuthorityCount(sid) };
+            if n > 0 {
+                level = unsafe { *GetSidSubAuthority(sid, u32::from(n) - 1) };
+            }
+            break;
+        }
+    }
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    Ok(level)
+}
+
 /// Security attributes for a per-user named object: a protected DACL
 /// granting this user and SYSTEM, no one else (the plan's "Identity": the
 /// lifecycle mutex and the managed daemon's stop event).

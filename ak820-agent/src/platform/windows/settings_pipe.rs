@@ -73,12 +73,13 @@ struct Security {
 unsafe impl Send for Security {}
 
 impl Security {
-    fn new() -> Result<Security, String> {
+    /// `label`: an SDDL SACL part, empty but for the tests' low-integrity impostor.
+    fn new(label: &str) -> Result<Security, String> {
         use windows::Win32::Security::Authorization::{
             ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
         };
         let sid = identity::user_sid()?;
-        let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
+        let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid}){label}"));
         let mut sd = PSECURITY_DESCRIPTOR::default();
         unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None) }
             .map_err(|e| format!("the pipe's security descriptor: {e}"))?;
@@ -160,8 +161,12 @@ impl Drop for Instance {
 /// stops reading never holds the listener). Fails at once if the name is
 /// taken.
 pub fn listen(path: &Path, conn: Arc<dyn Fn(std::fs::File) + Send + Sync>) -> Result<(), String> {
+    listen_labelled(path, conn, "")
+}
+
+fn listen_labelled(path: &Path, conn: Arc<dyn Fn(std::fs::File) + Send + Sync>, label: &str) -> Result<(), String> {
     let name = wide(&name(path)?);
-    let sec = Security::new()?;
+    let sec = Security::new(label)?;
     let first = Instance::create(&name, &sec, true)?;
     std::thread::Builder::new()
         .name("settings".into())
@@ -262,6 +267,13 @@ pub fn connect(path: &Path, within: Duration) -> Result<Client, String> {
         Ok(false) => return close("the settings pipe isn't this account's agent's: not used".into()),
         Err(e) => return close(format!("the settings pipe's owner: {e}")),
     }
+    // And made at medium integrity or above: a process confined to low has
+    // this user's SID too, and could take the name while the agent is off.
+    match identity::integrity_of(h) {
+        Ok(level) if level >= 0x2000 => {}
+        Ok(_) => return close("the settings pipe was made by a lower-integrity process, not the agent: not used".into()),
+        Err(e) => return close(format!("the settings pipe's integrity: {e}")),
+    }
     let event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
         Ok(e) => e,
         Err(e) => return close(format!("an event: {e}")),
@@ -349,5 +361,45 @@ impl Client {
                 return String::from_utf8(answer).map_err(|_| "the agent's answer isn't text".into());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pipe labelled low, as a process confined to low integrity makes it,
+    /// under the agent's name and owned by this user: the client refuses it
+    /// before writing anything (codex, the settings window's Windows review,
+    /// 3). The agent's own, unlabelled, passes.
+    #[test]
+    fn a_low_integrity_pipe_under_the_name_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ak820-pipe-low-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let low = dir.join("low.sock");
+        let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = wrote.clone();
+        listen_labelled(
+            &low,
+            Arc::new(move |f: std::fs::File| {
+                use std::io::Read;
+                let mut b = [0u8; 1];
+                if (&f).read(&mut b).unwrap_or(0) > 0 {
+                    seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }),
+            "S:(ML;;NW;;;LW)",
+        )
+        .unwrap();
+        let e = connect(&low, Duration::from_secs(2)).err().expect("refused");
+        assert!(e.contains("lower-integrity"), "{e}");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst), "nothing written to it");
+        // The agent's kind: accepted.
+        let ok = dir.join("ok.sock");
+        listen(&ok, Arc::new(|_f: std::fs::File| {})).unwrap();
+        assert!(connect(&ok, Duration::from_secs(2)).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

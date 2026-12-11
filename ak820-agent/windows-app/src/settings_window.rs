@@ -74,6 +74,8 @@ const VALUE_W: f32 = 44.0;
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// The worker's answer, taken by the window at `WM_SETTINGS_DONE`.
 static ANSWER: Mutex<Option<Result<Value, String>>> = Mutex::new(None);
+/// A failed save's warning open: the quit waits for it too.
+static WARNING: AtomicBool = AtomicBool::new(false);
 
 /// What can be clicked.
 #[derive(Clone, Debug, PartialEq)]
@@ -163,7 +165,7 @@ fn redraw() {
 /// A change or the closing flush still to go: the app's quit and its update
 /// wait for them.
 pub fn busy() -> bool {
-    BUSY.load(Ordering::Relaxed)
+    BUSY.load(Ordering::Relaxed) || WARNING.load(Ordering::Relaxed)
 }
 
 /// Send the model's next request, if it has one and none is out: on a thread
@@ -181,7 +183,12 @@ fn pump() {
         }
     });
     if sent.is_err() {
-        model(|m| m.done(Err("the app couldn't start a request".into())));
+        // Answered as a worker would, so its effect and the next request
+        // follow as ever.
+        *ANSWER.lock().unwrap() = Some(Err("the app couldn't start a request".into()));
+        unsafe {
+            let _ = PostMessageW(Some(h), WM_SETTINGS_DONE, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -956,26 +963,30 @@ fn fire(hit: Hit, rect_at: D2D_RECT_F) {
             }
         }
         Hit::Load(slot) => model(|m| m.load(slot)),
-        Hit::Save(slot) => save_here(hwnd, slot),
+        Hit::Save(slot) => save_here(hwnd, slot, shown_profile(slot)),
         Hit::More(slot) => {
+            // What the row showed at the click, before the menu and its
+            // dialog: a poll meanwhile mustn't make it the newer one's.
+            let shown = shown_profile(slot);
             let picked = menu(
                 hwnd,
                 screen_point(hwnd, &rect_at, scroll),
                 &[(1, "Rename…", false), (2, "Save Current Settings Here…", false), (0, "", false), (3, "Delete…", false)],
             );
             match picked {
-                1 => rename(hwnd, slot),
-                2 => save_here(hwnd, slot),
+                1 => rename(hwnd, slot, shown),
+                2 => save_here(hwnd, slot, shown),
                 3 => {
-                    let (name, crc) = shown_profile(slot);
+                    let Shown { name, crc, side } = shown;
                     if crate::dialog::confirm(Some(hwnd), &format!("Delete “{name}”?"), "Its settings stay as they are; only the saved profile goes.", "Delete") {
-                        model(|m| m.profile("delete", Some(slot), None, crc));
+                        model(|m| m.profile("delete", Some(slot), None, crc, side));
                     }
                 }
                 _ => {}
             }
         }
         Hit::SaveNew => {
+            let side = model(|m| m.side());
             let name = crate::dialog::ask_name(
                 Some(hwnd),
                 "Save as New Profile",
@@ -984,15 +995,16 @@ fn fire(hit: Hit, rect_at: D2D_RECT_F) {
                 "Save",
             );
             match name {
-                Some(n) if n.is_empty() => model(|m| m.profile("save", None, None, None)),
-                Some(n) => model(|m| m.profile("save", None, Some(&n), None)),
+                Some(n) if n.is_empty() => model(|m| m.profile("save", None, None, None, side)),
+                Some(n) => model(|m| m.profile("save", None, Some(&n), None, side)),
                 None => {}
             }
         }
         Hit::Action(key) => {
+            let side = model(|m| m.side());
             let explain = field(&key).and_then(|f| f["explain"].as_str().map(String::from)).unwrap_or_default();
             if crate::dialog::confirm(Some(hwnd), "Reset every setting to its default?", &explain, "Reset Settings") {
-                model(|m| m.profile(&key, None, None, None));
+                model(|m| m.profile(&key, None, None, None, side));
             }
         }
         Hit::TryAgain => model(Model::retry),
@@ -1002,24 +1014,31 @@ fn fire(hit: Hit, rect_at: D2D_RECT_F) {
     redraw();
 }
 
-/// A profile's name and crc as the window shows it, taken at the click,
-/// before any dialog: the keyboard refuses the write if the slot has changed
-/// since (a poll during the dialog doesn't make it the newer one's).
-fn shown_profile(slot: u8) -> (String, Option<u64>) {
-    let f = profile_field(slot);
-    let name = f.as_ref().and_then(|f| f["name"].as_str().map(String::from)).unwrap_or_default();
-    (name, f.and_then(|f| f["crc"].as_u64()))
+/// A profile's name and crc, and the switch's side, as the window shows
+/// them, taken at the click, before any menu or dialog: the keyboard refuses
+/// the write if the slot or the side has changed since (a poll during the
+/// dialog doesn't make it the newer one's; codex, the Windows review, 1).
+struct Shown {
+    name: String,
+    crc: Option<u64>,
+    side: u64,
 }
 
-fn save_here(hwnd: HWND, slot: u8) {
-    let (name, crc) = shown_profile(slot);
+fn shown_profile(slot: u8) -> Shown {
+    let f = profile_field(slot);
+    let name = f.as_ref().and_then(|f| f["name"].as_str().map(String::from)).unwrap_or_default();
+    Shown { name, crc: f.and_then(|f| f["crc"].as_u64()), side: model(|m| m.side()) }
+}
+
+fn save_here(hwnd: HWND, slot: u8, shown: Shown) {
+    let Shown { name, crc, side } = shown;
     if crate::dialog::confirm(Some(hwnd), &format!("Replace “{name}” with the current settings?"), "", "Replace") {
-        model(|m| m.profile("save", Some(slot), None, crc));
+        model(|m| m.profile("save", Some(slot), None, crc, side));
     }
 }
 
-fn rename(hwnd: HWND, slot: u8) {
-    let (name, crc) = shown_profile(slot);
+fn rename(hwnd: HWND, slot: u8, shown: Shown) {
+    let Shown { name, crc, side } = shown;
     // An unnamed one's "Profile n" isn't offered back as its name.
     let initial = if name.starts_with("Profile ") && name.chars().count() <= 9 { "" } else { name.as_str() };
     if let Some(n) = crate::dialog::ask_name(
@@ -1029,7 +1048,7 @@ fn rename(hwnd: HWND, slot: u8) {
         initial,
         "Rename",
     ) {
-        model(|m| m.profile("rename", Some(slot), Some(&n), crc));
+        model(|m| m.profile("rename", Some(slot), Some(&n), crc, side));
     }
 }
 
@@ -1270,6 +1289,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             #[cfg(debug_assertions)]
             snapshot_if_asked();
             let owner = with(|w| w.owner);
+            // A failed save's warning holds the quit until it's dismissed:
+            // the app's close mustn't take it down with its owner (codex, the
+            // Windows review, 2).
+            let failed = match effect {
+                Some(Effect::SaveFailed(why)) => {
+                    WARNING.store(true, Ordering::Relaxed);
+                    Some(why)
+                }
+                None => None,
+            };
             if let (Some(o), false) = (owner, busy()) {
                 // The app's pending close, waiting for the last change: told
                 // once the window's work is done, not at every answer of a
@@ -1278,13 +1307,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     let _ = PostMessageW(Some(o), ui::WM_APP_REFRESH, WPARAM(0), LPARAM(0));
                 }
             }
-            if let Some(Effect::SaveFailed(why)) = effect {
+            if let Some(why) = failed {
                 let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
                 crate::dialog::warn(
                     if visible { Some(hwnd) } else { owner },
                     "The keyboard didn't save your last change",
                     &format!("{why} It may be undone when the keyboard next starts. Open Keyboard Settings to check it."),
                 );
+                WARNING.store(false, Ordering::Relaxed);
+                if let (Some(o), false) = (owner, busy()) {
+                    unsafe {
+                        let _ = PostMessageW(Some(o), ui::WM_APP_REFRESH, WPARAM(0), LPARAM(0));
+                    }
+                }
             }
             LRESULT(0)
         }
