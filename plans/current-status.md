@@ -13,10 +13,16 @@ look there for the detail behind anything summarized here.
 AK820 Agent's Keyboard Settings edits every live setting through the agent
 (a socket; HC_PROFILES sub 9, one field at a time), and the orientation
 (Standard, Flipped) is a setting in the window and in the menu's
-Diagnostics. Built and on white (firmware branch `settings-window`, a
-`build.sh jump` build: dev no longer fits), codex's three code rounds taken.
-Owed: JD's eye on the flip's repaint and his use of the window, the hand
-gates, S0, Windows (Warren), the release (firmware v0.7.0).
+Diagnostics. Profiles too: the list, Load, Save, Save as New, Rename,
+Delete, and Reset settings (subs 10 and 11). Built and on white (firmware
+branch `settings-window` at `ebabf5f4cf`, a `build.sh jump` build: dev no
+longer fits; the app from `c5aa26c`); codex's rounds on the code, P1 and P2
+taken. Windows built by Warren overnight (a named pipe, the window in
+Direct2D), checked live on black on the same firmware (`3aedc14`,
+`history/settings-window-black-20261210/`); his codex round on it running.
+Owed: JD's use of both windows (Save, Save as New, Delete and Reset not yet
+run on a real keyboard), the hand gates, S0, the release (firmware v0.7.0,
+both apps).
 
 **v0.6.2, released 12-10 on both platforms: firmware updates from the app.**
 The Mac (F2, F3) and Windows (F4, Warren's) run one shared update core
