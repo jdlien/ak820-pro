@@ -4337,7 +4337,8 @@ static void test_profiles(void) {
     CHECK(sub5_screen() == SC_PSLOT && sub5_cursor() == 0x61);
     CHECK(prof_sub(0x41, 6, 0) == PROF_OK && prof_sub(0x41, 5, 0) == PROF_OK);
     m_tick_settle();
-    m_hold();
+    /* 12-10: its own profile deleted, the page goes back to Profiles by
+     * itself (codex, P2's review, 3: a Save there would bring it back). */
     CHECK(sub5_screen() == SC_PROF && sub5_cursor() == 6 && row_bad(6, PNEW, MENU_LIT) == 0);
     m_click();   /* Profile 6 again */
     m_to_pnew();

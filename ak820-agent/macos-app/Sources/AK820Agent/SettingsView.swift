@@ -173,16 +173,16 @@ struct ProfileRow: View {
                     let k = keyboardName(v)
                     if k != v { newName = k }
                 }
-            Button("Rename") { settings.profile("rename", slot: field.raw, name: newName) }
+            Button("Rename") { settings.profile("rename", slot: field.raw, name: newName, crc: field.crc) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Up to 12 characters, as the keyboard's screen shows them. Leave it empty for “Profile \(field.raw + 1)”.")
         }
         .confirmationDialog("Replace “\(field.name)” with the current settings?", isPresented: $confirmSave) {
-            Button("Replace") { settings.profile("save", slot: field.raw) }
+            Button("Replace") { settings.profile("save", slot: field.raw, crc: field.crc) }
         }
         .confirmationDialog("Delete “\(field.name)”?", isPresented: $confirmDelete) {
-            Button("Delete", role: .destructive) { settings.profile("delete", slot: field.raw) }
+            Button("Delete", role: .destructive) { settings.profile("delete", slot: field.raw, crc: field.crc) }
         } message: {
             Text("Its settings stay as they are; only the saved profile goes.")
         }

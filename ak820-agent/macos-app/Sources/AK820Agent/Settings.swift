@@ -48,6 +48,8 @@ struct SettingsField: Decodable, Identifiable {
     let modified: Bool?
     /// The other side of the switch uses this profile: its name.
     let other_side: String?
+    /// A profile's crc, sent back with a write to it.
+    let crc: Int?
     var id: String { key }
 }
 
@@ -142,8 +144,12 @@ final class KeyboardSettings: ObservableObject {
     /// write's side is the one seen at the click, not at the send.
     private var pending: [(key: String, body: [String: Any], at: Int)] = []
     private var writes = 0
+    /// A setting's earlier value still waiting is dropped, but never across
+    /// a Load or a profile's write queued after it: that one takes the
+    /// settings as they were when it was asked for (codex, P2's review, 2).
     private func queue(_ key: String, _ body: [String: Any]) {
-        pending.removeAll { $0.key == key }
+        let barrier = pending.lastIndex { $0.key.hasPrefix("\u{0}") } ?? -1
+        pending = pending.enumerated().filter { i, p in p.key != key || i <= barrier }.map(\.element)
         pending.append((key, body, Int(Date().timeIntervalSince1970 * 1000)))
     }
     /// The switch's side the window last saw, sent with a load: the keyboard
@@ -217,11 +223,12 @@ final class KeyboardSettings: ObservableObject {
 
     /// A profile saved (a slot; none, a new one, with its name if given),
     /// renamed, deleted, or Reset settings: each its own request, in order.
-    func profile(_ op: String, slot: Int? = nil, name: String? = nil) {
+    func profile(_ op: String, slot: Int? = nil, name: String? = nil, crc: Int? = nil) {
         writes += 1
         var body: [String: Any] = ["op": op, "side": side]
         if let slot { body["slot"] = slot }
         if let name { body["name"] = name }
+        if let crc { body["crc"] = crc }   // the profile as shown: refused if its slot has changed since
         queue("\u{0}w\(writes)", body)
         changed = true
         pump()
@@ -275,6 +282,9 @@ final class KeyboardSettings: ObservableObject {
                     side = d.side ?? 0
                     lastError = nil
                 } else {
+                    // A refusal that read the settings anyway (a Save as New
+                    // saved but not named) shows them.
+                    if d.sections != nil { state = .loaded(d); side = d.side ?? 0 }
                     lastError = Self.sentence(d.why ?? "The keyboard didn't take the change.")
                 }
             } catch {

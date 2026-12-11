@@ -1373,6 +1373,16 @@ static void test_write(void) {
     CHECK(wr11(PWR_RENAME, 5, 0, "Nope") && rpt[31] == PROF_INVALID);       /* an empty slot */
     CHECK(wr11(PWR_RENAME, 0, 0, "") && rpt[31] == PROF_OK && prof_slot(0, r) &&
           (prof_name(0, r, nm), strcmp(nm, "Profile 1") == 0));
+    /* The slot checked against the crc the host showed (codex, P2's review,
+     * 1): a stale one refused, nothing deleted; the right one taken. */
+    CHECK(prof_slot(1, r));
+    memset(rpt, 0, sizeof rpt);
+    rpt[0] = 0x07; rpt[1] = 0x13; rpt[2] = 0x10; rpt[3] = 11;
+    rpt[4] = PWR_DELETE; rpt[5] = 1; rpt[19] = 1; rpt[20] = (uint8_t)(r[PR_CRC] ^ 0x5A);
+    CHECK(prof_hid(rpt) && rpt[31] == PROF_TOKEN && prof_slot(1, r));
+    rpt[3] = 11; rpt[4] = PWR_DELETE; rpt[5] = 1; rpt[19] = 1; rpt[20] = r[PR_CRC];
+    CHECK(prof_hid(rpt) && rpt[31] == PROF_OK && !prof_slot(1, r));
+    CHECK(wr11(PWR_SAVE, 0xFF, 0, NULL) && rpt[31] == PROF_OK && rpt[30] == 1);   /* slot 1 again */
     /* Delete: the side forgets it. */
     CHECK(wr11(PWR_DELETE, 1, 0, NULL) && rpt[31] == PROF_OK && !prof_slot(1, r) && fk_done_op == PWR_DELETE);
     /* Seven saved: Save new refused, nothing written. */

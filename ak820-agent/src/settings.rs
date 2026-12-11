@@ -271,6 +271,10 @@ fn profiles_section(block: &[u8], live: &[u8; REC], c: Caps) -> Value {
         let mut f = field(&format!("profile-{slot}"), &name, "profile", slot as u8, String::new(), &summary);
         f["active"] = json!(is_active);
         f["modified"] = json!(is_active && differs(live, r));
+        // Its crc: a write names the profile it was shown by it, and the
+        // keyboard refuses one whose slot has since changed (codex, P2's
+        // review, 1).
+        f["crc"] = json!(r[26]);
         if usize::from(other) == slot {
             f["other_side"] = json!(other_name);
         }
@@ -593,7 +597,7 @@ pub fn answer(wire: &impl Wire, req: &Request, cache: &mut ProfileCache) -> Valu
                 Err(e) => refusal(&format!("the load may not have reached the keyboard: {e}"), false),
             }
         }
-        Request::Write { op, slot, name, side, at } => {
+        Request::Write { op, slot, name, side, at, crc } => {
             if !fresh(at) {
                 return refusal("the change came too late to apply (was the agent paused?): not applied", false);
             }
@@ -602,9 +606,12 @@ pub fn answer(wire: &impl Wire, req: &Request, cache: &mut ProfileCache) -> Valu
                 Ok(_) => return refusal("this keyboard's firmware can't change profiles from the app", false),
                 Err(e) => return refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
             }
-            let mut body = [0u8; 15];
+            let mut body = [0u8; 17];
             body[..3].copy_from_slice(&[op, slot, side]);
-            body[3..].copy_from_slice(&name);
+            body[3..15].copy_from_slice(&name);
+            if let Some(c) = crc {
+                body[15..].copy_from_slice(&[1, c]);
+            }
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
             let mut sent = profiles::xfer(wire, 11, &body, &[4]);
             while matches!(&sent, Ok(r) if r[31] == profiles::ST_BUSY) && std::time::Instant::now() < deadline {
@@ -620,12 +627,23 @@ pub fn answer(wire: &impl Wire, req: &Request, cache: &mut ProfileCache) -> Valu
                 if r[31] == profiles::ST_OK && name[0] != 0 {
                     let mut b = body;
                     b[..2].copy_from_slice(&[2, r[30]]);
-                    sent = profiles::xfer(wire, 11, &b, &[4]);
+                    b[15..].copy_from_slice(&[0, 0]);   // the slot just saved: no crc to check
+                    let saved = r[30];
+                    let named = profiles::xfer(wire, 11, &b, &[4]);
+                    if !matches!(&named, Ok(n) if n[31] == profiles::ST_OK) {
+                        // Saved, not named: said so, or a retry would save
+                        // a second one (codex, P2's review, 4).
+                        let mut v = describe_now(wire, cache);
+                        v["ok"] = json!(false);
+                        v["why"] = json!(format!("saved as Profile {}, but the name didn't take: rename it", saved + 1));
+                        return v;
+                    }
                 }
             }
             match sent {
                 Ok(r) if r[31] == profiles::ST_OK || r[31] == profiles::ST_OK_EFFECT_SKIPPED => describe_now(wire, cache),
                 Ok(r) if r[31] == 1 => refusal("the Win/Mac switch moved since: not done", false),
+                Ok(r) if r[31] == 2 => refusal("that profile has changed since it was shown: not done", false),
                 Ok(r) if r[31] == profiles::ST_INVALID && op == 1 => refusal("all seven profiles are saved: delete one first", false),
                 Ok(r) => refusal(&format!("the keyboard didn't do it: {}", profiles::status_name(r[31])), r[31] == profiles::ST_BUSY),
                 Err(e) => refusal(&format!("the change may not have reached the keyboard: {e}"), false),
@@ -681,7 +699,7 @@ pub enum Request {
     /// A profile's write (sub 11): `op` PWR_* (1 save, 2 rename, 3 delete,
     /// 4 Reset settings), `slot` (a save's 0xFF the first free), a rename's
     /// name (ASCII 0x20-0x7E, NUL-padded), `side` and `at` as a load's.
-    Write { op: u8, slot: u8, name: [u8; 12], side: u8, at: u64 },
+    Write { op: u8, slot: u8, name: [u8; 12], side: u8, at: u64, crc: Option<u8> },
 }
 
 /// A change older than this is refused, never applied: its sender gave up
@@ -724,7 +742,8 @@ pub fn parse(line: &str) -> Result<Request, String> {
             }
             let at = v.get("at").and_then(Value::as_u64).ok_or("a profile's change carries when it was sent (\"at\", Unix ms)")?;
             let side = v.get("side").and_then(Value::as_u64).filter(|&n| n <= 2).unwrap_or(0) as u8;
-            Ok(Request::Write { op: code, slot, name, side, at })
+            let crc = v.get("crc").and_then(Value::as_u64).filter(|&n| n <= 255).map(|n| n as u8);
+            Ok(Request::Write { op: code, slot, name, side, at, crc })
         }
         Some("load") => {
             let slot = v.get("slot").and_then(Value::as_u64).filter(|&n| n < 7).ok_or("a load names its slot, 0-6")? as u8;
@@ -946,7 +965,10 @@ pub fn lines(d: &Value) -> Vec<String> {
         for f in s["fields"].as_array().into_iter().flatten() {
             if f["kind"] == "profile" {
                 let mark = if f["active"] == true { if f["modified"] == true { "*" } else { "<" } } else if f.get("other_side").is_some() { "~" } else { " " };
-                out.push(format!("  {} {:<14} {}", mark, f["name"].as_str().unwrap_or("?"), f["explain"].as_str().unwrap_or("")));
+                // The slot as the CLI's commands number it (1-7), gaps and all
+                // (codex, P2's review, 5).
+                let slot = f["raw"].as_u64().unwrap_or(0) + 1;
+                out.push(format!("  {} {} {:<14} {}", mark, slot, f["name"].as_str().unwrap_or("?"), f["explain"].as_str().unwrap_or("")));
             } else {
                 out.push(format!("  {:<16} {}", f["name"].as_str().unwrap_or("?"), f["display"].as_str().unwrap_or("?")));
             }
@@ -1243,6 +1265,7 @@ mod tests {
                     r[6..6 + n].copy_from_slice(&b[p * 26..p * 26 + n]);
                 }
                 11 if self.load && r[6] != 0 && r[6] != 2 => r[31] = 1,   // the switch is on the Mac
+                11 if self.load && r[19] == 1 && self.block.borrow()[2 + usize::from(r[5]) * REC + 26] != r[20] => r[31] = 2,
                 11 if self.load => {
                     let (op, slot) = (r[4], r[5]);
                     let mut b = self.block.borrow_mut();
@@ -1486,7 +1509,13 @@ mod tests {
         assert_eq!(names(&d).len(), 3);
         let d = answer(&kb, &w("rename", json!({ "slot": 2, "name": "Desk lamp" })), &mut cache);
         assert_eq!(names(&d), ["Purple/Blue", "Profile 2", "Desk lamp"]);
-        let d = answer(&kb, &w("delete", json!({ "slot": 1 })), &mut cache);
+        // A delete for the profile once shown in slot 1, but the slot's crc
+        // since changed: refused, nothing deleted.
+        let crc1 = kb.block.borrow()[2 + REC + 26];
+        let d = answer(&kb, &w("delete", json!({ "slot": 1, "crc": crc1 ^ 0x5A })), &mut cache);
+        assert!(d["why"].as_str().unwrap().contains("changed since"), "{d}");
+        assert_eq!(names(&answer(&kb, &Request::Describe { look: true }, &mut cache)).len(), 3);
+        let d = answer(&kb, &w("delete", json!({ "slot": 1, "crc": crc1 })), &mut cache);
         assert_eq!(names(&d), ["Purple/Blue", "Desk lamp"]);
         assert_eq!(section(&d, "Profiles")["full"], false);
         // The side seen: refused once the switch has left it.
