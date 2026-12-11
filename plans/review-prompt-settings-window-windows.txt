@@ -1,0 +1,29 @@
+Read only files inside C:\Users\jdlien\code\ak820-pro; do not search or list anything outside it. AGENTS.md points at CLAUDE.md.
+
+A first review of the Windows half of the settings window (plans/SETTINGS-WINDOW-PLAN.md: read its Status, "How it works" and "Decided"). The Mac half had codex rounds of its own; the shared agent code (ak820-agent/src/settings.rs) is reviewed there. Review only the Windows half:
+
+1. The agent's named pipe, standing for the Mac's 0600 socket beside the status file:
+   - ak820-agent/src/platform/windows/settings_pipe.rs (new): the name (per user and status folder), the security descriptor (owner and DACL the user's alone), FILE_FLAG_FIRST_PIPE_INSTANCE, the next instance made before a connected one is handed off, the client's owner check before it writes, its overlapped reads and writes with a deadline.
+   - ak820-agent/src/settings.rs: only the #[cfg(windows)] parts (start, ask, converse) and ANSWER_WITHIN.
+   - ak820-agent/src/platform/windows/identity.rs: owned_by_current_user().
+   - ak820-agent/src/platform/windows/cli.rs: `ak820 settings ...`.
+2. The window, in ak820-agent/windows-app/src:
+   - kb_settings.rs (new): the model, a port of macos-app/Sources/AK820Agent/Settings.swift's KeyboardSettings: one request in flight, the queue in the user's order with its barrier at a Load or a profile write, each change's "at" from the user's moment, the side and crc taken at the click, looks only on editable firmware, the closing flush only after a change.
+   - settings_window.rs (new): the window drawn from the agent's describe JSON with Direct2D, its controls, the worker thread per request, the 1 s poll while visible, close (hidden, the model lives on), and the debug-only snapshot.
+   - dialog.rs: confirm(), warn(), ask_name() and its in-memory dialog template.
+   - app.rs: the Settings button, on_close() and close_if_due() waiting for the window's last change, offer_install() waiting before the handoff.
+   - ui.rs: only the visibility changes and the Keyboard row's button.
+
+The commits: 7efdf2f (the pipe), 51e3f29 and 3c5fcb2 (the window). git show them. history/settings-window-black-20261210/README.md is the live check on black.
+
+The bar. Report a must-fix only when it has BOTH:
+- a harm: a setting the user didn't choose written to the keyboard (an old value, the other side of the Win/Mac switch's, another profile's), a profile overwritten, renamed or deleted that the user didn't pick, a change the user made silently lost, the app or the agent hung or crashed, the agent's clock or text starved, another account or a sandboxed process able to read or drive this user's keyboard settings, or memory unsafety; and
+- a realistic trigger: a sequence a user can reach in ordinary use (dragging, clicking fast, closing the window or the app mid-change, a flip of the Win/Mac switch, a keyboard unplugged or swapped, the agent switched off or updating, a second account on the PC, sleep and wake), stated step by step. Not one that needs an administrator or a local attacker running as this user, or a millisecond race no ordinary sequence repeats.
+Anything else, however correct, goes under should-fix with a one-line reason why it's unlikely or harmless. An empty must-fix list is an acceptable answer. Don't report differences from the Mac that are deliberate and noted in the code (a read from before a waiting change is dropped; the flush is marked sent at its send).
+
+What I want:
+1. Must-fixes meeting the bar, each with file:line and the step-by-step trigger.
+2. Should-fixes, one line each.
+3. A verdict for putting this in the next Windows release: READY or NOT READY.
+
+Be concrete. Cite the code.
