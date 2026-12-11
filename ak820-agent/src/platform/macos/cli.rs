@@ -81,6 +81,7 @@ pub fn main() -> ExitCode {
         ["settings", "set", key, value] => settings_set(key, value),
         ["settings", "flush"] => settings_ask(r#"{"op":"flush"}"#, false),
         ["settings", "load", slot] => settings_load(slot),
+        ["settings", "profile", op, rest @ ..] => settings_profile(op, rest),
         ["firmware", "status"] => firmware_status(),
         ["firmware", "cancel", id] => firmware_cancel(id),
         ["firmware", "resume", flags @ ..] => firmware_resume(flags),
@@ -108,7 +109,7 @@ pub fn main() -> ExitCode {
             _ => Err("radio anchor takes 1-500 samples".into()),
         },
         _ => {
-            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--drop-macros] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG | settings get [--json] | settings set KEY VALUE | settings load SLOT | settings flush");
+            eprintln!("usage: ak820 --version | list | info | health [--crash] [--stalls] [--rows] [--isr] [--sched [--window SECS]] [--json] [--raw] | lighting | selftest | clock [--raw] [--anyway] | probe [--seconds N] [--applescript] [--dylib PATH] | install [--in-place] [--clock] [--radio] [--lockchan] [--dylib PATH] | uninstall | status | lockchan check | lockchan send [--repeat N] ARTIST TITLE | lockchan clear | lockchan anchor N | radio anchor N | firmware backup DIR [--anyway] | firmware restore DIR [--anyway] [--any-port] | firmware show DIR | firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json] | firmware update --feed FILE --sig FILE --image FILE [--flavor F] [--confirm-unknown] [--drop-macros] [--flasher PATH] [--anyway] | firmware status | firmware cancel ID | firmware resume [--flasher PATH] [--anyway] | firmware retry ID [--flasher PATH] [--anyway] | firmware check-feed FEED SIG | settings get [--json] | settings set KEY VALUE | settings load SLOT | settings profile save|rename|delete|reset [SLOT] [NAME] | settings flush");
             eprintln!("(install, uninstall and status change LaunchAgents and touch no board; lockchan send and clear write the board's LED report over BLE, a development check; firmware restore writes the keymap, the lighting and the settings; firmware update flashes the keyboard; every other command only reads the board)");
             return ExitCode::from(2);
         }
@@ -826,6 +827,25 @@ fn settings_load(slot: &str) -> Result<(), String> {
     let n: u8 = slot.parse().ok().filter(|n| (1..=7).contains(n)).ok_or_else(|| format!("{slot:?} isn't a profile, 1-7"))?;
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     settings_ask(&serde_json::json!({ "op": "load", "slot": n - 1, "at": at }).to_string(), false)
+}
+
+/// `ak820 settings profile OP [SLOT] [NAME]`: a profile saved (no slot: a new
+/// one), renamed, deleted, or Reset settings, through the running agent as
+/// the window does it; SLOT 1-7 as the menu numbers them. The side the
+/// switch is on is read first and sent, as the window sends the side it saw.
+fn settings_profile(op: &str, rest: &[&str]) -> Result<(), String> {
+    let sock = super::daemon::state_dir().join("settings.sock");
+    let side = crate::settings::ask(&sock, r#"{"op":"describe","look":true}"#)?["side"].as_u64().unwrap_or(0);
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let mut v = serde_json::json!({ "op": op, "at": at, "side": side });
+    if let Some(slot) = rest.first() {
+        let n: u64 = slot.parse().ok().filter(|n| (1..=7).contains(n)).ok_or_else(|| format!("{slot:?} isn't a profile, 1-7"))?;
+        v["slot"] = serde_json::json!(n - 1);
+    }
+    if let Some(name) = rest.get(1) {
+        v["name"] = serde_json::json!(name);
+    }
+    settings_ask(&v.to_string(), false)
 }
 
 fn settings_ask(request: &str, json: bool) -> Result<(), String> {

@@ -118,6 +118,8 @@ pub struct Caps {
     pub load: bool,
     pub gen: u8,
     pub side: u8,
+    /// Sub 11, a profile's write (`[10]` bit 5): save, rename, delete, reset.
+    pub write: bool,
 }
 
 pub fn caps(wire: &impl Wire) -> Result<Caps, ProfilesError> {
@@ -131,6 +133,7 @@ pub fn caps(wire: &impl Wire) -> Result<Caps, ProfilesError> {
                 load,
                 gen: if load { r[12] } else { 0 },
                 side: r[9],
+                write: load && r[10] & 0x20 != 0,
             })
         }
         Err(ProfilesError::Unhandled) => Ok(Caps::default()),
@@ -273,13 +276,14 @@ fn profiles_section(block: &[u8], live: &[u8; REC], c: Caps) -> Value {
         }
         fields.push(f);
     }
+    let full = fields.len() >= USER;
     // Titled by the switch's side (JD): which side's choice the check is.
     let title = match c.side {
         1 => "Profiles (Windows)",
         2 => "Profiles (Mac)",
         _ => "Profiles",
     };
-    let mut out = json!({ "title": title, "fields": fields });
+    let mut out = json!({ "title": title, "fields": fields, "full": full });
     if fields_empty(&out) {
         out["note"] = json!("No profiles saved yet. Save them in the keyboard's menu (Fn and a knob click, then Profiles).");
     }
@@ -438,6 +442,16 @@ pub fn describe_with(rec: &[u8; REC], caps: Caps, block: Option<&[u8]>) -> Value
     // 12-10: the orientation, last: a fix for a wrong screen, not a setting
     // to change often. Only a firmware that has it says what the panel is.
     let mut trouble = Vec::new();
+    if caps.write {
+        trouble.push(field(
+            "reset",
+            "Reset settings",
+            "action",
+            0,
+            String::new(),
+            "Every setting back to its default. Profiles and the screen orientation are kept.",
+        ));
+    }
     if caps.orient == 1 || caps.orient == 2 {
         trouble.push(choice(
             "orientation",
@@ -460,7 +474,7 @@ pub fn describe_with(rec: &[u8; REC], caps: Caps, block: Option<&[u8]>) -> Value
     .into_iter()
     .flatten()
     .collect();
-    let mut out = json!({ "ok": true, "editable": caps.editable, "sections": sections, "side": caps.side });
+    let mut out = json!({ "ok": true, "editable": caps.editable, "sections": sections, "side": caps.side, "profile_writes": caps.write });
     if !caps.editable {
         out["not_editable"] = json!(NOT_EDITABLE);
     }
@@ -579,6 +593,44 @@ pub fn answer(wire: &impl Wire, req: &Request, cache: &mut ProfileCache) -> Valu
                 Err(e) => refusal(&format!("the load may not have reached the keyboard: {e}"), false),
             }
         }
+        Request::Write { op, slot, name, side, at } => {
+            if !fresh(at) {
+                return refusal("the change came too late to apply (was the agent paused?): not applied", false);
+            }
+            match caps(wire) {
+                Ok(c) if c.write => {}
+                Ok(_) => return refusal("this keyboard's firmware can't change profiles from the app", false),
+                Err(e) => return refusal(&format!("the keyboard's settings couldn't be read: {e}"), false),
+            }
+            let mut body = [0u8; 15];
+            body[..3].copy_from_slice(&[op, slot, side]);
+            body[3..].copy_from_slice(&name);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+            let mut sent = profiles::xfer(wire, 11, &body, &[4]);
+            while matches!(&sent, Ok(r) if r[31] == profiles::ST_BUSY) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if !fresh(at) {
+                    return refusal("the change came too late to apply: not applied", false);
+                }
+                sent = profiles::xfer(wire, 11, &body, &[4]);
+            }
+            // A save with a name (Save as New): the rename after it, on the
+            // slot the keyboard chose ([30]).
+            if let (1, Ok(r)) = (op, &sent) {
+                if r[31] == profiles::ST_OK && name[0] != 0 {
+                    let mut b = body;
+                    b[..2].copy_from_slice(&[2, r[30]]);
+                    sent = profiles::xfer(wire, 11, &b, &[4]);
+                }
+            }
+            match sent {
+                Ok(r) if r[31] == profiles::ST_OK || r[31] == profiles::ST_OK_EFFECT_SKIPPED => describe_now(wire, cache),
+                Ok(r) if r[31] == 1 => refusal("the Win/Mac switch moved since: not done", false),
+                Ok(r) if r[31] == profiles::ST_INVALID && op == 1 => refusal("all seven profiles are saved: delete one first", false),
+                Ok(r) => refusal(&format!("the keyboard didn't do it: {}", profiles::status_name(r[31])), r[31] == profiles::ST_BUSY),
+                Err(e) => refusal(&format!("the change may not have reached the keyboard: {e}"), false),
+            }
+        }
         Request::Flush { look } => {
             if look {
                 match has_look(wire) {
@@ -626,6 +678,10 @@ pub enum Request {
     /// switch's side the window saw (`describe`'s, 1 Windows, 2 the Mac, 0
     /// any), which the firmware checks at the load.
     Load { slot: u8, side: u8, at: u64 },
+    /// A profile's write (sub 11): `op` PWR_* (1 save, 2 rename, 3 delete,
+    /// 4 Reset settings), `slot` (a save's 0xFF the first free), a rename's
+    /// name (ASCII 0x20-0x7E, NUL-padded), `side` and `at` as a load's.
+    Write { op: u8, slot: u8, name: [u8; 12], side: u8, at: u64 },
 }
 
 /// A change older than this is refused, never applied: its sender gave up
@@ -644,6 +700,32 @@ pub fn parse(line: &str) -> Result<Request, String> {
     match v.get("op").and_then(Value::as_str) {
         Some("describe") => Ok(Request::Describe { look }),
         Some("flush") => Ok(Request::Flush { look }),
+        Some(op @ ("save" | "rename" | "delete" | "reset")) => {
+            let code = match op {
+                "save" => 1,
+                "rename" => 2,
+                "delete" => 3,
+                _ => 4,
+            };
+            let slot = match (op, v.get("slot").and_then(Value::as_u64)) {
+                ("reset", _) => 0,
+                ("save", None) => 0xFF,
+                (_, Some(n)) if n < 7 => n as u8,
+                _ => return Err(format!("a {op} names its slot, 0-6")),
+            };
+            let mut name = [0u8; 12];
+            // A rename's name, or a save's (Save as New, named in one go).
+            if op == "rename" || (op == "save" && v.get("name").is_some()) {
+                let n = v.get("name").and_then(Value::as_str).ok_or("a rename carries its name")?;
+                if n.len() > 12 || !n.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+                    return Err("a profile's name is up to 12 plain ASCII characters".into());
+                }
+                name[..n.len()].copy_from_slice(n.as_bytes());
+            }
+            let at = v.get("at").and_then(Value::as_u64).ok_or("a profile's change carries when it was sent (\"at\", Unix ms)")?;
+            let side = v.get("side").and_then(Value::as_u64).filter(|&n| n <= 2).unwrap_or(0) as u8;
+            Ok(Request::Write { op: code, slot, name, side, at })
+        }
         Some("load") => {
             let slot = v.get("slot").and_then(Value::as_u64).filter(|&n| n < 7).ok_or("a load names its slot, 0-6")? as u8;
             let at = v.get("at").and_then(Value::as_u64).ok_or("a load carries when it was sent (\"at\", Unix ms)")?;
@@ -1073,7 +1155,7 @@ mod tests {
                     r[4] = 0;
                 }
                 7 => {
-                    let flags = 0x80 | if self.sub9 { 8 } else { 0 } | if self.load { 0x10 } else { 0 };
+                    let flags = 0x80 | if self.sub9 { 8 } else { 0 } | if self.load { 0x30 } else { 0 };
                     r[4..13].copy_from_slice(&[8, 27, 9, 26, 0xA4, 2, flags, self.orient.get(), self.gen.get()]);
                 }
                 0 => {
@@ -1082,6 +1164,39 @@ mod tests {
                     let n = 26.min(b.len() - p * 26);
                     r[5] = 0;
                     r[6..6 + n].copy_from_slice(&b[p * 26..p * 26 + n]);
+                }
+                11 if self.load && r[6] != 0 && r[6] != 2 => r[31] = 1,   // the switch is on the Mac
+                11 if self.load => {
+                    let (op, slot) = (r[4], r[5]);
+                    let mut b = self.block.borrow_mut();
+                    let free = (0..7).find(|&s| b[2 + s * REC] == 0);
+                    let slot = usize::from(if op == 1 && slot == 0xFF { free.map_or(0xFF, |s| s as u8) } else { slot });
+                    r[31] = match op {
+                        1 if slot == 0xFF => 4,
+                        1 => {
+                            let mut rec = *self.live.borrow();
+                            rec[PR_FIELDS] = 0x3F;
+                            rec[26] = crate::firmware::profiles::crc8(&rec[1..26]);
+                            b[2 + slot * REC..2 + (slot + 1) * REC].copy_from_slice(&rec);
+                            0
+                        }
+                        2 => {
+                            let o = 2 + slot * REC;
+                            b[o + PR_FIELDS] |= 0x40;
+                            let name: Vec<u8> = r[7..19].to_vec();
+                            b[o + 14..o + 26].copy_from_slice(&name);
+                            let crc = crate::firmware::profiles::crc8(&b[o + 1..o + 26]);
+                            b[o + 26] = crc;
+                            0
+                        }
+                        3 => {
+                            b[2 + slot * REC] = 0;
+                            0
+                        }
+                        _ => 0,
+                    };
+                    r[30] = slot as u8;
+                    self.gen.set(self.gen.get() + 1);
                 }
                 10 if self.load && r[5] != 0 && r[5] != 2 => r[5] = 1,   // the switch is on the Mac
                 10 if self.load => {
@@ -1266,5 +1381,45 @@ mod tests {
         assert_eq!(d["ok"], false);
         assert_eq!(kb.live.borrow()[PR_HUE], 0);
         assert!(parse(r#"{"op":"load","slot":7,"at":1}"#).is_err(), "the eighth record isn't a profile");
+    }
+
+    #[test]
+    fn a_profile_saved_renamed_and_deleted_from_the_window() {
+        let kb = Kb::new(true);
+        let mut cache = ProfileCache::default();
+        let d = answer(&kb, &Request::Describe { look: true }, &mut cache);
+        assert_eq!(d["profile_writes"], true);
+        assert!(section(&d, "Troubleshooting")["fields"].as_array().unwrap().iter().any(|f| f["key"] == "reset"));
+        let names = |d: &Value| -> Vec<String> {
+            section(d, "Profiles")["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(&d), ["Purple/Blue", "Profile 2"]);
+        let w = |op: &str, extra: Value| {
+            let mut v = json!({ "op": op, "at": now_ms(), "side": 2 });
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            parse(&v.to_string()).unwrap()
+        };
+        let d = answer(&kb, &w("save", json!({})), &mut cache);
+        assert_eq!(names(&d), ["Purple/Blue", "Profile 2", "Profile 3"], "{d}");
+        let d = answer(&kb, &w("save", json!({ "name": "Night" })), &mut cache);
+        assert_eq!(names(&d), ["Purple/Blue", "Profile 2", "Profile 3", "Night"], "saved and named in one go");
+        let d = answer(&kb, &w("delete", json!({ "slot": 3 })), &mut cache);
+        assert_eq!(names(&d).len(), 3);
+        let d = answer(&kb, &w("rename", json!({ "slot": 2, "name": "Desk lamp" })), &mut cache);
+        assert_eq!(names(&d), ["Purple/Blue", "Profile 2", "Desk lamp"]);
+        let d = answer(&kb, &w("delete", json!({ "slot": 1 })), &mut cache);
+        assert_eq!(names(&d), ["Purple/Blue", "Desk lamp"]);
+        assert_eq!(section(&d, "Profiles")["full"], false);
+        // The side seen: refused once the switch has left it.
+        let mut v = json!({ "op": "delete", "slot": 0, "at": now_ms(), "side": 1 });
+        let d = answer(&kb, &parse(&v.to_string()).unwrap(), &mut cache);
+        assert!(d["why"].as_str().unwrap().contains("switch moved"), "{d}");
+        // Names the keyboard can't show, refused before anything is sent.
+        v = json!({ "op": "rename", "slot": 0, "name": "Thirteen chars", "at": 1 });
+        assert!(parse(&v.to_string()).is_err());
+        v = json!({ "op": "rename", "slot": 0, "name": "Café", "at": 1 });
+        assert!(parse(&v.to_string()).is_err());
     }
 }

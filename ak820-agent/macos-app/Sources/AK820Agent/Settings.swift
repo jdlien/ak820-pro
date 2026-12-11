@@ -15,6 +15,8 @@ struct SettingsDescription: Decodable {
     let skipped: Bool?
     /// The Win/Mac switch's side: 1 Windows, 2 the Mac.
     let side: Int?
+    /// The firmware saves, renames and deletes profiles (sub 11).
+    let profile_writes: Bool?
 }
 
 struct SettingsSection: Decodable, Identifiable {
@@ -22,6 +24,8 @@ struct SettingsSection: Decodable, Identifiable {
     let fields: [SettingsField]
     /// A line under the section (the profiles').
     let note: String?
+    /// The profiles': all seven saved.
+    let full: Bool?
     var id: String { title }
 }
 
@@ -134,10 +138,13 @@ final class KeyboardSettings: ObservableObject {
     /// In the order of the user's actions, a setting moved to the end when
     /// it changes again: a slider's last value still waiting can't be sent
     /// after a Load and undo part of it (codex, P1's review, 3).
-    private var pending: [(key: String, value: Int, at: Int)] = []
-    private func queue(_ key: String, _ value: Int) {
+    /// Each with its request as the user made it: a load's or a profile
+    /// write's side is the one seen at the click, not at the send.
+    private var pending: [(key: String, body: [String: Any], at: Int)] = []
+    private var writes = 0
+    private func queue(_ key: String, _ body: [String: Any]) {
         pending.removeAll { $0.key == key }
-        pending.append((key, value, Int(Date().timeIntervalSince1970 * 1000)))
+        pending.append((key, body, Int(Date().timeIntervalSince1970 * 1000)))
     }
     /// The switch's side the window last saw, sent with a load: the keyboard
     /// refuses one for a side it has left (codex, P1's review, 1).
@@ -195,7 +202,7 @@ final class KeyboardSettings: ObservableObject {
     /// refuses one older than 8 s, so a change made before a pause (a flash's)
     /// never lands after it (codex, the code's third review, 2).
     func set(_ key: String, _ value: Int) {
-        queue(key, max(0, min(255, value)))
+        queue(key, ["op": "set", "key": key, "value": max(0, min(255, value))])
         changed = true
         pump()
     }
@@ -203,7 +210,19 @@ final class KeyboardSettings: ObservableObject {
     /// A saved profile loaded, queued as a change (its own key, so a second
     /// click replaces a first still waiting).
     func load(_ slot: Int) {
-        queue("\u{0}load", slot)
+        queue("\u{0}load", ["op": "load", "slot": slot, "side": side])
+        changed = true
+        pump()
+    }
+
+    /// A profile saved (a slot; none, a new one, with its name if given),
+    /// renamed, deleted, or Reset settings: each its own request, in order.
+    func profile(_ op: String, slot: Int? = nil, name: String? = nil) {
+        writes += 1
+        var body: [String: Any] = ["op": op, "side": side]
+        if let slot { body["slot"] = slot }
+        if let name { body["name"] = name }
+        queue("\u{0}w\(writes)", body)
         changed = true
         pump()
     }
@@ -243,13 +262,11 @@ final class KeyboardSettings: ObservableObject {
             return
         }
         pending.removeFirst()
-        let key = change.key
         inFlight = true
         Task {
             do {
-                let body: [String: Any] = key == "\u{0}load"
-                    ? ["op": "load", "slot": change.value, "side": side, "at": change.at]
-                    : ["op": "set", "key": key, "value": change.value, "at": change.at]
+                var body = change.body
+                body["at"] = change.at
                 let req = try JSONSerialization.data(withJSONObject: body)
                 let data = try await AgentSocket.ask(String(decoding: req, as: UTF8.self))
                 let d = try JSONDecoder().decode(SettingsDescription.self, from: data)

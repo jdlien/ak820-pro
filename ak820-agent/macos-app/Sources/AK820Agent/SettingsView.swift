@@ -68,10 +68,15 @@ struct SettingsWindow: View {
                 Section {
                     ForEach(s.fields) { f in
                         if f.kind == "profile" {
-                            ProfileRow(field: f)
+                            ProfileRow(field: f, writes: d.profile_writes == true)
+                        } else if f.kind == "action" {
+                            ActionRow(field: f)
                         } else {
                             SettingRow(field: f, editable: d.editable == true)
                         }
+                    }
+                    if s.title.hasPrefix("Profiles") && d.profile_writes == true {
+                        SaveNewRow(full: s.full == true)
                     }
                 } header: {
                     Text(s.title)
@@ -86,20 +91,54 @@ struct SettingsWindow: View {
     }
 }
 
-/// A saved profile: a check on the one the Win/Mac switch's side uses, a `*`
-/// when its settings have changed since (the menu's), what it holds, and Load
-/// (Reload for the one in use with a `*`: it puts the profile back).
+/// A profile's name as the keyboard's screen can show it: up to 12 plain
+/// ASCII characters (the firmware refuses anything else).
+func keyboardName(_ s: String) -> String {
+    String(String(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value <= 0x7E }).prefix(12))
+}
+
+/// A saved profile: a check on the one the Win/Mac switch's side uses,
+/// "(modified)" when its settings have changed since, the other side's tag,
+/// what it holds. Load, or for the one in use with changes, Reload and Save;
+/// its menu holds Rename, Save here and Delete, each asking first where the
+/// keyboard's menu does (overwriting, deleting).
 struct ProfileRow: View {
     let field: SettingsField
+    let writes: Bool
     @ObservedObject var settings = KeyboardSettings.shared
+    @State private var renaming = false
+    @State private var newName = ""
+    @State private var confirmSave = false
+    @State private var confirmDelete = false
 
     var body: some View {
         let active = field.active == true, modified = field.modified == true
         LabeledContent {
-            if active && !modified {
-                Text("In use").foregroundStyle(.secondary)
-            } else {
-                Button(active ? "Reload" : "Load") { settings.load(field.raw) }
+            HStack(spacing: 8) {
+                if active && !modified {
+                    Text("In use").foregroundStyle(.secondary)
+                } else {
+                    Button(active ? "Reload" : "Load") { settings.load(field.raw) }
+                }
+                if writes && active && modified {
+                    Button("Save") { confirmSave = true }
+                }
+                if writes {
+                    Menu {
+                        Button("Rename…") {
+                            newName = field.name.hasPrefix("Profile ") && field.name.count <= 9 ? "" : field.name
+                            renaming = true
+                        }
+                        Button("Save Current Settings Here…") { confirmSave = true }
+                        Divider()
+                        Button("Delete…", role: .destructive) { confirmDelete = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
             }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -127,6 +166,85 @@ struct ProfileRow: View {
                     }
                 }
             }
+        }
+        .alert("Rename “\(field.name)”", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+                .onChange(of: newName) { _, v in
+                    let k = keyboardName(v)
+                    if k != v { newName = k }
+                }
+            Button("Rename") { settings.profile("rename", slot: field.raw, name: newName) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Up to 12 characters, as the keyboard's screen shows them. Leave it empty for “Profile \(field.raw + 1)”.")
+        }
+        .confirmationDialog("Replace “\(field.name)” with the current settings?", isPresented: $confirmSave) {
+            Button("Replace") { settings.profile("save", slot: field.raw) }
+        }
+        .confirmationDialog("Delete “\(field.name)”?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) { settings.profile("delete", slot: field.raw) }
+        } message: {
+            Text("Its settings stay as they are; only the saved profile goes.")
+        }
+    }
+}
+
+/// The Profiles section's last row: the current settings as a new profile,
+/// named here or left as "Profile n". Greyed out with all seven saved.
+struct SaveNewRow: View {
+    let full: Bool
+    @ObservedObject var settings = KeyboardSettings.shared
+    @State private var naming = false
+    @State private var name = ""
+
+    var body: some View {
+        HStack {
+            if full {
+                Text("All seven profiles are saved. Delete one to save another.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Save as New Profile…") {
+                name = ""
+                naming = true
+            }
+            .disabled(full)
+        }
+        .alert("Save as New Profile", isPresented: $naming) {
+            TextField("Name", text: $name)
+                .onChange(of: name) { _, v in
+                    let k = keyboardName(v)
+                    if k != v { name = k }
+                }
+            Button("Save") {
+                if name.isEmpty { settings.profile("save") } else { settings.profile("save", name: name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The current settings, as a profile this side of the Win/Mac switch then uses. Up to 12 characters; empty for “Profile n”.")
+        }
+    }
+}
+
+/// A one-off action (Reset settings), asked first.
+struct ActionRow: View {
+    let field: SettingsField
+    @ObservedObject var settings = KeyboardSettings.shared
+    @State private var confirming = false
+
+    var body: some View {
+        LabeledContent {
+            Button("Reset…") { confirming = true }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(field.name)
+                Text(field.explain).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .confirmationDialog("Reset every setting to its default?", isPresented: $confirming) {
+            Button("Reset Settings", role: .destructive) { settings.profile(field.key) }
+        } message: {
+            Text(field.explain)
         }
     }
 }
