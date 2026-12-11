@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_OVERHANG_METRICS,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -465,6 +465,27 @@ impl Painter<'_> {
         Some((layout, m.height))
     }
 
+    /// A tag: `s` small in a capsule `TAG_H` high from (`x`, `top`), its
+    /// letters' ink centred in it, not their line box (which keeps room for
+    /// descenders "Mac" doesn't have, so it sat low); drawn only when it ends
+    /// before `max_right`.
+    fn tag(&self, s: &str, x: f32, top: f32, max_right: f32, c: Color) -> windows::core::Result<()> {
+        const TAG_H: f32 = 17.0;
+        const BOX_W: f32 = 300.0;
+        let t = ui::wide(s);
+        let layout = unsafe { self.dw.CreateTextLayout(&t, &self.fmt.small, BOX_W, TAG_H)? };
+        let o: DWRITE_OVERHANG_METRICS = unsafe { layout.GetOverhangMetrics()? };
+        // The ink's box in the layout's own coordinates.
+        let (left, right, ink_top, bottom) = (-o.left, BOX_W + o.right, -o.top, TAG_H + o.bottom);
+        let w = (right - left + 14.0).round();
+        if right <= left || x + w >= max_right {
+            return Ok(());
+        }
+        let r = rect(x, top, w, TAG_H);
+        self.outline(r, TAG_H / 2.0, c.a(0.5))?;
+        self.draw_layout(&layout, x + w / 2.0 - (left + right) / 2.0, top + TAG_H / 2.0 - (ink_top + bottom) / 2.0, c)
+    }
+
     fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: Color) -> windows::core::Result<()> {
         let b = self.brush(c)?;
         unsafe { self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE) };
@@ -704,12 +725,7 @@ fn draw_profile(p: &Painter, f: &Value, writes: bool, x: f32, y: f32, w: f32, hi
         tx += mw + 8.0;
     }
     if let Some(other) = f["other_side"].as_str() {
-        let (ow, _) = measure(p.dw, &p.fmt.small, other, 200.0);
-        if tx + ow + 12.0 < bx {
-            let r = rect(tx, ny + 3.0, ow + 12.0, 17.0);
-            p.outline(r, 8.5, p.pal.secondary.a(0.5))?;
-            p.text(other, &p.fmt.small, rect(r.left + 6.0, r.top, ow + 2.0, 17.0), p.pal.secondary)?;
-        }
+        p.tag(other, tx, ny + 3.0, bx, p.pal.secondary)?;
     }
     let explain = f["explain"].as_str().unwrap_or("");
     if !explain.is_empty() {
@@ -1384,7 +1400,8 @@ fn render_png(path: &std::path::Path, dark: bool) -> windows::core::Result<()> {
     let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
     let fmt = make_formats(&dw)?;
     let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
-    let scale = 1.5f32;
+    // AK820_SNAPSHOT_SCALE: a closer look at small drawing.
+    let scale = std::env::var("AK820_SNAPSHOT_SCALE").ok().and_then(|s| s.parse::<f32>().ok()).filter(|s| (1.0..=6.0).contains(s)).unwrap_or(1.5);
     let props = D2D1_RENDER_TARGET_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
         dpiX: 96.0 * scale,
