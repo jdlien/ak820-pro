@@ -4,28 +4,47 @@
 
 # AK820 Pro — the "Jackrabbit" firmware
 
-Replacement firmware for the **AJAZZ AK820 Pro**, built on QMK. Remap any
-key, layer or the knob in VIA, from a browser. And the keyboard's 0.85″
-screen becomes something you will actually look at: a clock set from your
-computer to within milliseconds, the song that is playing, the battery left
-in hours, and a menu for every setting, driven by the knob. On battery,
-expect a week or more between charges with the lights on, and two to four
-weeks in the power-saving modes, from figures measured on the bench rather
-than guessed.
+Replacement firmware for the **AJAZZ AK820 Pro**, built on QMK, and
+**AK820 Agent**, its companion app for macOS and Windows. Change every
+setting from your computer or from a menu on the keyboard, keep sets of
+settings as profiles, and update the firmware from the app. Remap any key,
+layer or the knob in VIA, from a browser. The keyboard's 0.85″ screen
+becomes something you will actually look at: a clock set from your computer
+to within milliseconds, the song that is playing, and the battery left in
+hours. On battery, expect a week or more between charges with the lights
+on, and two to four weeks in the power-saving modes, from figures measured
+on the bench rather than guessed.
 
-**[Download](https://github.com/jdlien/ak820-pro/releases)** ·
+**[Download the app](https://downloads.jdlien.com/)** ·
+**[Releases](https://github.com/jdlien/ak820-pro/releases)** ·
 **[Battery calculator](https://jdlien.github.io/ak820-pro/power/)** ·
 **[Get started](#get-started)** ·
 **[Before you flash](#before-you-flash)**
 
 ## Features
 
+### Every setting from your computer
+
+<p align="center">
+  <img src="docs/images/settings-mac.png" alt="Keyboard Settings on a Mac" width="380">
+  <img src="docs/images/settings-windows.png" alt="Keyboard Settings on Windows" width="300">
+</p>
+
+AK820 Agent's **Keyboard Settings** window (Settings… in the app's Keyboard
+row) changes everything the keyboard's own menu does, live as you move the
+controls: the lighting, the screen, the clock, how a song is shown, the
+battery readout, the font, the lock and charging lights, and the power mode.
+Each setting says in a line what it does, and the keyboard's screen names
+each change, as its Fn keys do. Your profiles are there too: load, save,
+rename and delete them. It works over the USB cable. Above: macOS on the
+left, Windows on the right.
+
 ### Remap anything with VIA
 
 Every key, every layer and the knob, remapped live in
 [VIA](https://usevia.app) from Chrome or Edge, on macOS, Windows or Linux.
-No rebuild and nothing to install, and `flash.sh` keeps your layout across
-firmware updates. Setup takes a minute: [Remap in VIA](#3-remap-in-via).
+No rebuild and nothing to install, and firmware updates keep your
+layout. Setup takes a minute: [Remap in VIA](#3-remap-in-via).
 
 ### The screen
 
@@ -44,14 +63,14 @@ Above, on JD's board: the Mac side and Bluetooth slot 1, the artist and the
 title, the time into the track in the clock's place while it plays, and the
 battery at 57% with 63 hours of use left in Balanced (the bulb).
 
-The clock and the song come from a small agent on your computer
-([below](#now-playing-and-the-clock-wired-or-wireless)). Without it the
-keyboard works normally, and the clock runs on its own.
+The clock and the song come from AK820 Agent on your computer
+([below](#ak820-agent-now-playing-the-clock-and-firmware-updates)). Without
+it the keyboard works normally, and the clock runs on its own.
 
 ### A menu on the keyboard
 
 `Fn` + a click of the knob opens it. Turn to move, click to choose, hold to
-go back. Every setting is here, so you never need software or a shortcut
+go back. Every setting is here, so you never need the app or a shortcut
 list:
 
 <p align="center">
@@ -74,8 +93,8 @@ list:
   left, the song with the clock kept in its place, or no song at all. A
   preview under the choices shows each one.
 - **Profiles**, **Font**, **Reset settings**, **Diagnostics** (system info,
-  the health counters and the bootloader) and **Help** (the shortcuts, and a
-  QR code back to this page).
+  the health counters, the screen's orientation and the bootloader) and
+  **Help** (the shortcuts, and a QR code back to this page).
 
 Typing still works with the menu open, and it closes itself after a minute
 idle. Screenshots are the firmware's own frames, rendered by its host test.
@@ -83,9 +102,10 @@ idle. Screenshots are the firmware's own frames, rendered by its host test.
 ### Profiles
 
 Save up to seven sets of settings: the lighting, the screen's level, the
-indicators, the clock, the battery readout, the font and the Music setting. Resting on a
-profile for 0.3 s previews it, and a profile can be renamed by typing on the
-keyboard. `Fn`+`A` and `Fn`+`S` step to the previous and next one.
+indicators, the clock, the battery readout, the font and the Music setting.
+Manage them from the keyboard's menu or from the app. On the keyboard,
+resting on a profile for 0.3 s previews it, and a profile can be renamed by
+typing. `Fn`+`A` and `Fn`+`S` step to the previous and next one.
 
 **Each side of the Win/Mac switch remembers its own settings.** Flip the
 switch and the other side comes back as you left it, saved as a profile or
@@ -151,11 +171,13 @@ charge.
 [battery calculator](https://jdlien.github.io/ak820-pro/power/).** What each
 feature costs, and how all of it was measured: [docs/power.md](docs/power.md).
 
-### Now playing and the clock, wired or wireless
+### AK820 Agent: now playing, the clock and firmware updates
 
-`ak820-agent` is one small native program for macOS and Windows. It shows
-the track playing on your computer and keeps the keyboard's clock right, and
-it works in every connection mode:
+AK820 Agent is a small native app for macOS and Windows. Switch it on once,
+and its agent runs in the background from then on, at every login; the
+window is for the settings and for checking on it. It shows the track
+playing on your computer and keeps the keyboard's clock right, in every
+connection mode:
 
 - **over the USB cable**, the clock lands within a few milliseconds;
 - **over the 2.4G dongle**, with the cable out;
@@ -164,7 +186,9 @@ it works in every connection mode:
 
 It reads the system's own now-playing service (MediaRemote on macOS, SMTC on
 Windows), so Spotify, Apple Music, foobar2000 and any browser show up
-without per-app support.
+without per-app support. The app updates itself, and offers each new
+firmware release in its Firmware row
+([below](#updating-the-firmware-from-the-app)).
 
 ### Brightness, finely tuned, with no flicker
 
@@ -181,13 +205,16 @@ a product.
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | The firmware, VIA | ✓ | ✓ | ✓ |
-| Building and flashing | ✓ | ✓ (MSYS2) | not tested |
-| The agent (now playing, clock) | build it yourself | ✓ from [Releases](https://github.com/jdlien/ak820-pro/releases) | none |
+| AK820 Agent (settings, now playing, clock, firmware updates) | ✓ macOS 15 or later, Apple silicon | ✓ | none |
+| The first flash from stock (a clone of this repository) | ✓ | ✓ (MSYS2) | not tested |
 
 - **VIA macros are effectively gone.** The profiles take the EEPROM's space,
   leaving VIA's macro buffer 18 bytes.
-- **There are two panel revisions.** If the screen comes up upside down or
-  colour-inverted, use the `-fpb` binary. Nothing is wrong with your board.
+- **There are two screen panels.** If the screen comes up upside down with
+  its colours inverted, choose **Flipped** under Screen orientation: in the
+  app's Keyboard Settings (Troubleshooting) or the keyboard's menu
+  (Diagnostics). It's kept through firmware updates. Nothing is wrong with
+  your board. (The `-fpb` build starts flipped.)
 - **The battery figures come from one keyboard, one pack, at room
   temperature.** Another unit, an older pack or a cold room will differ.
 - Known issues: [plans/BACKLOG.md](plans/BACKLOG.md).
@@ -197,7 +224,10 @@ a product.
 **Read [Before you flash](#before-you-flash) first**: save the stock image,
 because once it is overwritten there is no reading it back.
 
-### 1. Flash the firmware
+### 1. Flash the firmware, once
+
+The first flash from the stock firmware is done from a clone of this
+repository. After that, AK820 Agent installs updates (step 2).
 
 macOS (Tahoe 26.x, Apple Silicon or Intel) with Homebrew, or Windows 11 from
 the **MSYS2 MinGW 64-bit** shell (`winget install MSYS2.MSYS2`; not Git Bash,
@@ -220,9 +250,10 @@ git clone https://github.com/jdlien/ak820-pro && cd ak820-pro
 **From stock, the first time,** put the board in the bootloader by hand (see
 below) and add `--no-backup`, since stock has nothing to back up.
 
-**Later updates, on a Mac:** with the keyboard on USB, AK820 Agent (step 2)
-offers newer releases in its Firmware row. It does the backup, the flash and
-the restore itself, from a signed list of releases, with no clone needed.
+**Later updates:** with the keyboard on USB, AK820 Agent (step 2) offers
+newer releases in its Firmware row, on macOS and Windows. It does the
+backup, the flash and the restore itself, from a signed list of releases,
+with no clone needed.
 
 Then write the screen's fonts and icons, once, and power-cycle the board
 afterwards (slider to `cable`, unplug ~10 s):
@@ -235,7 +266,30 @@ Windows has four traps that all look like something else (CRLF, the venv's
 name, `PATH` order, a macOS-only flag). They are written up in
 [docs/hardware.md](docs/hardware.md#building-and-flashing-on-windows-msys2).
 
-### 2. Install the agent
+### 2. Install AK820 Agent
+
+Download it from **[downloads.jdlien.com](https://downloads.jdlien.com/)**
+(the Mac's disk image is also on
+[Releases](https://github.com/jdlien/ak820-pro/releases)).
+
+- **macOS** (15 or later, Apple silicon): open the disk image, drag AK820
+  Agent to Applications, open it from there, and turn on the switch at the
+  top. For the song over Bluetooth, click **Allow…** on its Bluetooth row
+  and turn AK820 Agent on in the Input Monitoring list that opens.
+  [`ak820-agent/INSTALL-macos.txt`](ak820-agent/INSTALL-macos.txt) has the
+  details.
+- **Windows:** run `AK820Agent-win-Setup.exe` (signed; no administrator
+  needed), then turn on the switch at the top of the window.
+
+With the keyboard on USB, **Settings…** in the Keyboard row opens Keyboard
+Settings. Give the clock ~15 minutes after the first install: it slews
+rather than jumping, and learns the USB timing as it goes. Closing the
+window leaves the agent running.
+
+<details>
+<summary>Without the app: the agent from the command line</summary>
+
+Use the app or this, not both.
 
 **Windows:** take the zip from
 [Releases](https://github.com/jdlien/ak820-pro/releases), unzip it anywhere,
@@ -245,8 +299,7 @@ and from a terminal in that folder (not elevated):
 .\ak820 install --clock --radio --lockchan
 ```
 
-**macOS:** no build is published yet, so build it from the clone (Rust
-needed):
+**macOS:** build it from the clone (Rust needed):
 
 ```sh
 (cd ak820-agent && cargo build --release)
@@ -258,10 +311,7 @@ ak820-agent/target/release/ak820 install --clock --radio --lockchan
 `--lockchan` over Bluetooth; leave off what you don't want. `install` copies
 the program into place and starts it at every login (a per-user Scheduled
 Task on Windows, a LaunchAgent on macOS). On macOS, `--lockchan` needs
-**Input Monitoring** for `ak820-agent` (System Settings, Privacy &
-Security). An unsigned build is asked for Automation consent again after
-every rebuild. [`ak820-agent/INSTALL-macos.txt`](ak820-agent/INSTALL-macos.txt)
-has the details.
+**Input Monitoring** for `ak820-agent`.
 
 ```sh
 ak820 status      # running? the last sync and push, the board's health
@@ -271,20 +321,19 @@ ak820 uninstall   # stop and remove it
 
 The installed copy is not on `PATH`: it lives in
 `~/Library/Application Support/ak820pro/bin` on macOS and
-`%LOCALAPPDATA%\ak820pro\bin` on Windows (from PowerShell,
-`& "$env:LOCALAPPDATA\ak820pro\bin\ak820.exe" status`). Give the clock ~15
-minutes after installing: it slews rather than jumping, and learns the USB
-timing as it goes.
+`%LOCALAPPDATA%\ak820pro\bin` on Windows.
+
+</details>
 
 ### 3. Remap in VIA
 
 The board is not in VIA's public list, so hand VIA the definition once per
 browser:
 
-1. Plug in the USB cable (the slider position does not matter), and **stop
-   the agent** while you use VIA (`ak820 uninstall`; `install` again after).
-   Two programs talking to the board at once can each get the other's
-   replies.
+1. Plug in the USB cable (the slider position does not matter), and **turn
+   AK820 Agent off** while you use VIA (the switch at the top of its window;
+   on again after). Two programs talking to the board at once can each get
+   the other's replies.
 2. In **Chrome or Edge**, open [usevia.app](https://usevia.app), click
    **Authorize device** and pick the AK820 PRO. VIA says it could not find a
    definition. That is expected.
@@ -298,7 +347,7 @@ browser:
 
 The layers are `WINBASE=0, WINFN=1, MACBASE=2, MACFN=3`, and the Win/Mac
 switch picks the base, so a remap usually belongs on **both 0 and 2**.
-`flash.sh` keeps your keymap across flashes. To save it yourself:
+Firmware updates, from the app or `flash.sh`, keep your keymap. To save it yourself:
 `hostagent/ak820keymap.py dump`.
 
 ## Shortcuts
@@ -358,13 +407,13 @@ A board updated with `flash.sh` keeps its own VIA keymap, where `Fn`+`M`,
 
 ## Updating the firmware from the app
 
-From the next release, AK820 Agent for Mac updates a keyboard that already
-runs this firmware. When a new release is out, the app's Firmware row offers
-it. The update takes about 20 seconds; keep the keyboard plugged in by USB
-until it finishes.
+AK820 Agent, on macOS and Windows, updates a keyboard that already runs
+this firmware. When a new release is out, the app's Firmware row offers it.
+The update takes about 20 seconds; keep the keyboard plugged in by USB until
+it finishes.
 
-- **Kept:** the keymap and the knob, the lighting, the settings profiles and
-  the current settings. They're backed up first and restored after. Macros
+- **Kept:** the keymap and the knob, the lighting, the settings profiles,
+  the current settings and the screen's orientation. They're backed up first and restored after. Macros
   are kept if they fit the new firmware. If they don't, the update stops
   before changing anything and offers to go on without them.
 - **Reset:**
@@ -375,7 +424,9 @@ until it finishes.
   - the clock's fine-tuning, relearned within minutes on USB;
   - the battery history.
 - **The backup** is kept in
-  `~/Library/Application Support/ak820pro/firmware/<the update>/backup`.
+  `~/Library/Application Support/ak820pro/firmware/<the update>/backup` on
+  macOS and `%LOCALAPPDATA%\ak820pro\firmware\<the update>\backup` on
+  Windows.
   Changes made on the keyboard after you click Update aren't in it.
 - **A release build** can't be put in update mode by the app, so the window
   asks you to press `Fn`+`Esc`. A dev build goes by itself.
@@ -389,13 +440,17 @@ until it finishes.
   digits and `stall>25` is 0, the firmware is fine; look for a program on
   the computer polling the keyboard.
 - **VIA misbehaves, or the agent logs failed pushes:** both are talking to
-  the board. Stop one.
+  the board. Turn AK820 Agent off while you use VIA.
+- **The screen is upside down with its colours inverted:** Screen
+  orientation, Flipped (the app's Troubleshooting, or the menu's
+  Diagnostics).
 - **The clock is off:** check the computer's clock first. Windows syncs
   only every ~9 hours out of the box (`w32tm /resync`).
-- **Nothing playing on the screen:** `ak820 probe` shows what the system
-  reports. On macOS over Bluetooth, check Input Monitoring.
-- **The board went dark mid-flash:** it is in the bootloader. Re-run
-  `flash.sh`.
+- **Nothing playing on the screen:** check that AK820 Agent is switched on.
+  On macOS over Bluetooth, check Input Monitoring (the app's Bluetooth
+  row).
+- **The board went dark mid-flash:** it is in the bootloader. Run the
+  update or `flash.sh` again.
 - **The board reset when you moved the slider:** the slider switches the
   power source, and most flips reboot the board. That is the hardware.
 - **The board froze, then came back by itself after ~12 s:** a watchdog
@@ -414,7 +469,7 @@ LEDs, hardware, the MCU, battery, power, the test bench.
 |---|---|
 | [`docs/`](docs/) | The topic docs; [`docs/power.md`](docs/power.md) is the battery-life reference |
 | [`site/`](site/) | The [battery calculator](https://jdlien.github.io/ak820-pro/power/), published from `main`; its numbers come from the firmware's power model (`scripts/power_model.py`) |
-| [`ak820-agent/`](ak820-agent/) | The agent: one Rust daemon for macOS and Windows |
+| [`ak820-agent/`](ak820-agent/) | The agent, one Rust daemon for macOS and Windows, and AK820 Agent: the Mac app (`macos-app/`, SwiftUI) and the Windows app (`windows-app/`) |
 | [`hostagent/`](hostagent/) | The tools `flash.sh` uses: keymap, lighting and profile backups, the battery log, the health counters |
 | [`scripts/`](scripts/) | Bench and test tooling, generators, the VIA sync check |
 | [`assets-src/`](assets-src/) | The fonts, the splash and the screen's asset image |
