@@ -4,6 +4,40 @@
     <title>AK820 Agent</title>
     <link>https://github.com/jdlien/ak820-pro</link>
     <item>
+      <title>AK820 Agent 0.7.0</title>
+      <pubDate>Fri, 11 Dec 2026 07:27:35 GMT</pubDate>
+      <sparkle:version>700</sparkle:version>
+      <sparkle:shortVersionString>0.7.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px -apple-system, BlinkMacSystemFont, sans-serif; line-height: 1.45; margin: 12px 16px; }
+  h3 { font-size: 13px; margin: 14px 0 4px; }
+  ul { margin: 4px 0; padding-left: 18px; }
+  li { margin: 3px 0; }
+  .note { opacity: 0.75; font-size: 12px; margin-top: 12px; }
+</style>
+<h3>Keyboard Settings</h3>
+<ul>
+  <li>Change every keyboard setting from your Mac: click Settings… in the Keyboard row. Lighting, the screen, the indicators and the power mode change live as you move the controls, each with a line on what it does.</li>
+  <li>Profiles: load, save, rename and delete them in the window. The one each side of the Win/Mac switch uses is marked.</li>
+  <li>Screen orientation: if your keyboard's screen shows upside down with its colors inverted, choose Flipped under Troubleshooting (or in the keyboard's menu, under Diagnostics).</li>
+  <li>Reset settings, under Troubleshooting, puts every setting back to its default and keeps your profiles.</li>
+</ul>
+<h3>New keyboard firmware, 0.7.0</h3>
+<ul>
+  <li>The settings window needs it to change settings; with older firmware it shows them read-only. Update from the Firmware row.</li>
+  <li>Jellybean follows the Saturation setting.</li>
+  <li>The keyboard's screen names a change made from the app, as its Fn keys do.</li>
+</ul>
+<p class="note">The settings window works over the USB cable.</p>
+      ]]></description>
+      <sparkle:fullReleaseNotesLink>https://github.com/jdlien/ak820-pro/releases/tag/v0.7.0</sparkle:fullReleaseNotesLink>
+      <ak820:minimumFirmware>v0.6.0</ak820:minimumFirmware>
+      <enclosure url="https://github.com/jdlien/ak820-pro/releases/download/v0.7.0/AK820Agent-0.7.0.dmg" type="application/octet-stream" sparkle:edSignature="rRm1o8DcCyGopeI+a536Kdmfc0W7/wuFXMXRQz3EohKJ8CRf7RnAIIyo9wf0/qUHZMLsm0Ek+G/vtHW5Le+BBA==" length="6023959"/>
+    </item>
+    <item>
       <title>AK820 Agent 0.6.2</title>
       <pubDate>Thu, 10 Dec 2026 14:49:10 GMT</pubDate>
       <sparkle:version>602</sparkle:version>
