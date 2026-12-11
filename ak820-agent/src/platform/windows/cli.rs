@@ -90,6 +90,7 @@ pub fn main() -> ExitCode {
         ["settings", "set", key, value] => settings_set(key, value),
         ["settings", "flush"] => settings_ask(r#"{"op":"flush"}"#, false),
         ["settings", "load", slot] => settings_load(slot),
+        ["settings", "profile", op, rest @ ..] => settings_profile(op, rest),
         ["usb"] => usb(),
         ["status"] => status(),
         ["--version"] | ["version"] => {
@@ -171,6 +172,9 @@ fn usage() {
          \x20 ak820 settings get [--json]      each setting as the keyboard's menu shows it\n\
          \x20 ak820 settings set KEY VALUE     one setting, VALUE its raw byte (get --json shows both)\n\
          \x20 ak820 settings load SLOT         a saved profile, 1-7 as the menu numbers them\n\
+         \x20 ak820 settings profile save|rename|delete|reset [SLOT] [NAME]\n\
+         \x20                                  a profile saved (no SLOT: a new one), renamed or deleted,\n\
+         \x20                                  or Reset settings\n\
          \x20 ak820 settings flush             the keyboard's deferred saves, now\n\
          \n\
          Provisioning stays in ak820ctl: it is the only thing that erases flash.\n\
@@ -1892,4 +1896,23 @@ fn settings_ask(request: &str, json: bool) -> Result<(), String> {
         }
     }
     if d["ok"] == true { Ok(()) } else { Err("not done".into()) }
+}
+
+/// `ak820 settings profile OP [SLOT] [NAME]`: a profile saved (no slot: a new
+/// one), renamed, deleted, or Reset settings, through the running agent as
+/// the window does it; SLOT 1-7 as the menu numbers them. The side the
+/// switch is on is read first and sent, as the window sends the side it saw.
+fn settings_profile(op: &str, rest: &[&str]) -> Result<(), String> {
+    let pipe = super::fw_plat::state_dir().join("settings.sock");
+    let side = crate::settings::ask(&pipe, r#"{"op":"describe","look":true}"#)?["side"].as_u64().unwrap_or(0);
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let mut v = serde_json::json!({ "op": op, "at": at, "side": side });
+    if let Some(slot) = rest.first() {
+        let n: u64 = slot.parse().ok().filter(|n| (1..=7).contains(n)).ok_or_else(|| format!("{slot:?} isn't a profile, 1-7"))?;
+        v["slot"] = serde_json::json!(n - 1);
+    }
+    if let Some(name) = rest.get(1) {
+        v["name"] = serde_json::json!(name);
+    }
+    settings_ask(&v.to_string(), false)
 }

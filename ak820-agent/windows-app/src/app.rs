@@ -552,6 +552,13 @@ pub fn offer_install(owner: Option<HWND>) {
                 }
                 Ok(file)
             });
+            // Nor under the settings window's last change: the handoff ends
+            // this process (moments: each request is bounded by 12 s).
+            let mut waited = 0;
+            while crate::settings_window::busy() && waited < 30 {
+                std::thread::sleep(Duration::from_millis(500));
+                waited += 1;
+            }
             match r.and_then(|file| update::hand_off(&offer, &file).map(|_| ())) {
                 Ok(()) => {}
                 Err(e) => {
@@ -611,7 +618,7 @@ pub fn view() -> View {
         warnings.push(f.clone());
     }
     if s.close_pending {
-        warnings.push("Closing when the switch is done.".into());
+        warnings.push(if s.busy.is_none() && crate::settings_window::busy() { "Closing when the keyboard has your last settings change." } else { "Closing when the switch is done." }.into());
     }
     let status = match (s.busy, on, clean) {
         (Some(b), _, _) => b.to_string(),
@@ -654,6 +661,7 @@ pub fn view() -> View {
         repair: installed && !busy && snap.observed.is_some() && !o.foreign && (clean.is_none() || stale_copy || not_reporting || (on && snap.flasher_stale)),
         warnings,
         keyboard: t.keyboard,
+        settings_button: true,
         now_playing: t.now_playing,
         clock: t.clock,
         firmware,
@@ -724,6 +732,7 @@ pub fn on_hit(hwnd: HWND, h: Hit) {
         }
         Hit::Install => offer_install(Some(hwnd)),
         Hit::Firmware => crate::fw_dialog::show(hwnd),
+        Hit::Settings => crate::settings_window::open(hwnd),
         Hit::OpenLog => crate::dialog::open(&model::log_path().to_string_lossy()),
         Hit::Help => crate::dialog::open("https://github.com/jdlien/ak820-pro#readme"),
     }
@@ -731,11 +740,14 @@ pub fn on_hit(hwnd: HWND, h: Hit) {
 
 /// The window asked to close: at once, unless a switch or an update is
 /// under way, which would leave no agent if cut short (codex, 6); then it
-/// closes when that is done.
+/// closes when that is done. The settings window closes with it, and the app
+/// waits for its last change and the keyboard's save (moments, each bounded
+/// by the pipe's 12 s).
 pub fn on_close(hwnd: HWND) {
+    crate::settings_window::close();
     let s = shared();
     let mut s = s.lock().unwrap();
-    if s.busy.is_some() || matches!(s.updates, Updates::Downloading(_)) {
+    if s.busy.is_some() || matches!(s.updates, Updates::Downloading(_)) || crate::settings_window::busy() {
         s.close_pending = true;
         drop(s);
         poke();
@@ -750,7 +762,7 @@ pub fn on_close(hwnd: HWND) {
 pub fn close_if_due(hwnd: HWND) {
     let s = shared();
     let s = s.lock().unwrap();
-    let due = s.close_pending && s.busy.is_none() && !matches!(s.updates, Updates::Downloading(_));
+    let due = s.close_pending && s.busy.is_none() && !matches!(s.updates, Updates::Downloading(_)) && !crate::settings_window::busy();
     let mut s = s;
     if due {
         s.closing = true;

@@ -47,6 +47,8 @@ pub enum Hit {
     Install,
     /// The Firmware row's button: the firmware update's window.
     Firmware,
+    /// The Keyboard row's button: the keyboard's settings window.
+    Settings,
     OpenLog,
     Help,
 }
@@ -61,6 +63,8 @@ pub struct View {
     pub warnings: Vec<String>,
     pub repair: bool,
     pub keyboard: String,
+    /// The Keyboard row's Settings button (the agent switched on).
+    pub settings_button: bool,
     pub now_playing: Option<(bool, String, String)>,
     pub clock: String,
     pub firmware: String,
@@ -87,46 +91,46 @@ const TILE: f32 = 24.0;
 const ICON: f32 = 44.0;
 
 #[derive(Clone, Copy)]
-struct Color(f32, f32, f32, f32);
+pub(crate) struct Color(pub f32, pub f32, pub f32, pub f32);
 
 impl Color {
-    const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> Color {
         Color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
     }
-    const fn a(self, a: f32) -> Color {
+    pub(crate) const fn a(self, a: f32) -> Color {
         Color(self.0, self.1, self.2, a)
     }
-    fn d2d(self) -> D2D1_COLOR_F {
+    pub(crate) fn d2d(self) -> D2D1_COLOR_F {
         D2D1_COLOR_F { r: self.0, g: self.1, b: self.2, a: self.3 }
     }
-    fn lighter(self, k: f32) -> Color {
+    pub(crate) fn lighter(self, k: f32) -> Color {
         Color(self.0 + (1.0 - self.0) * k, self.1 + (1.0 - self.1) * k, self.2 + (1.0 - self.2) * k, self.3)
     }
 }
 
 // The Mac's system tints, so both apps' rows read alike.
-const BLUE: Color = Color::rgb(0x0A, 0x84, 0xFF);
-const PINK: Color = Color::rgb(0xFF, 0x37, 0x5F);
-const ORANGE: Color = Color::rgb(0xFF, 0x9F, 0x0A);
-const GREEN: Color = Color::rgb(0x30, 0xD1, 0x58);
-const RED: Color = Color::rgb(0xFF, 0x45, 0x3A);
-const INDIGO: Color = Color::rgb(0x5E, 0x5C, 0xE6);
-const GRAY: Color = Color::rgb(0x8E, 0x8E, 0x93);
+pub(crate) const BLUE: Color = Color::rgb(0x0A, 0x84, 0xFF);
+pub(crate) const PINK: Color = Color::rgb(0xFF, 0x37, 0x5F);
+pub(crate) const ORANGE: Color = Color::rgb(0xFF, 0x9F, 0x0A);
+pub(crate) const GREEN: Color = Color::rgb(0x30, 0xD1, 0x58);
+pub(crate) const RED: Color = Color::rgb(0xFF, 0x45, 0x3A);
+pub(crate) const INDIGO: Color = Color::rgb(0x5E, 0x5C, 0xE6);
+pub(crate) const GRAY: Color = Color::rgb(0x8E, 0x8E, 0x93);
 
-struct Palette {
-    bg: Color,
-    group: Color,
-    border: Color,
-    text: Color,
-    secondary: Color,
-    hairline: Color,
-    warning: Color,
-    accent: Color,
-    button: Color,
-    button_hover: Color,
+pub(crate) struct Palette {
+    pub(crate) bg: Color,
+    pub(crate) group: Color,
+    pub(crate) border: Color,
+    pub(crate) text: Color,
+    pub(crate) secondary: Color,
+    pub(crate) hairline: Color,
+    pub(crate) warning: Color,
+    pub(crate) accent: Color,
+    pub(crate) button: Color,
+    pub(crate) button_hover: Color,
 }
 
-fn palette(dark: bool, accent: Color) -> Palette {
+pub(crate) fn palette(dark: bool, accent: Color) -> Palette {
     if dark {
         Palette {
             bg: Color::rgb(0x20, 0x20, 0x20),
@@ -166,7 +170,7 @@ pub fn system_dark() -> bool {
 /// AccentPalette`, eight RGBA shades from Light 3 to Dark 3). The raw
 /// `AccentColor` can be far too dark to read on a dark window (JD's purple,
 /// 12-07). Windows 11's default blues when the palette can't be read.
-fn accent(dark: bool) -> Color {
+pub(crate) fn accent(dark: bool) -> Color {
     let i = if dark { 1 } else { 4 };
     match read_binary("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", "AccentPalette") {
         Some(p) if p.len() >= 32 => Color::rgb(p[i * 4], p[i * 4 + 1], p[i * 4 + 2]),
@@ -265,11 +269,11 @@ thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-fn family_exists(dw: &IDWriteFactory, name: &str) -> bool {
+pub(crate) fn family_exists(dw: &IDWriteFactory, name: &str) -> bool {
     let mut coll = None;
     if unsafe { dw.GetSystemFontCollection(&mut coll, false) }.is_err() {
         return false;
@@ -333,16 +337,16 @@ fn make_formats(dw: &IDWriteFactory) -> windows::core::Result<Formats> {
     Ok(Formats { title, body, value, small, small_wrap, glyph, glyph_small, button, link, link_right })
 }
 
-fn rect(l: f32, t: f32, w: f32, h: f32) -> D2D_RECT_F {
+pub(crate) fn rect(l: f32, t: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }
 }
 
-fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+pub(crate) fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
 /// The text's width and height in a format, laid out within `max_w`.
-fn measure(dw: &IDWriteFactory, f: &IDWriteTextFormat, s: &str, max_w: f32) -> (f32, f32) {
+pub(crate) fn measure(dw: &IDWriteFactory, f: &IDWriteTextFormat, s: &str, max_w: f32) -> (f32, f32) {
     let t = wide(s);
     let Ok(layout) = (unsafe { dw.CreateTextLayout(&t, f, max_w, 10_000.0) }) else { return (0.0, 0.0) };
     let mut m = DWRITE_TEXT_METRICS::default();
@@ -501,7 +505,12 @@ fn paint(win: &mut Window) -> windows::core::Result<f32> {
     round(g1, 8.0, pal.group)?;
     outline(g1, 8.0, pal.border)?;
     let right = x0 + inner - 12.0;
-    row(y, '\u{E765}', BLUE, "Keyboard", &view.keyboard, right)?;
+    let mut kb_right = right;
+    if view.settings_button {
+        let bw = button("Settings…", right, y + ROW_H / 2.0, Hit::Settings, &mut hits)?;
+        kb_right = right - bw - 8.0;
+    }
+    row(y, '\u{E765}', BLUE, "Keyboard", &view.keyboard, kb_right)?;
     y += ROW_H;
     hairline(y)?;
     // Now playing gets the row's whole width: the title, the artist under it.
@@ -646,7 +655,7 @@ fn fit(hwnd: HWND, height: f32) {
     }
 }
 
-fn set_dark_title(hwnd: HWND, dark: bool) {
+pub(crate) fn set_dark_title(hwnd: HWND, dark: bool) {
     let v: i32 = dark as i32;
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &v as *const i32 as *const _, 4);
@@ -657,7 +666,7 @@ fn with<R>(f: impl FnOnce(&mut Window) -> R) -> Option<R> {
     WINDOW.with(|w| w.borrow_mut().as_mut().map(f))
 }
 
-fn to_dip(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
+pub(crate) fn to_dip(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
     let s = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
     let x = (lparam.0 & 0xFFFF) as i16 as f32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
