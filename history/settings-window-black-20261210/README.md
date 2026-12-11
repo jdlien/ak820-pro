@@ -76,3 +76,17 @@ profiles saved ("Delete one to save an…"); it now wraps beside the button.
   window used it for the menus' labels and the snapshot's path; both take a
   `wz` that has one.
 - The full-profiles note, above.
+
+## For JD's try: 0.6.3-dev.1 installed on gremlin (23:06)
+
+After codex's second round (READY), JD asked to try the window before the
+release. `pwsh scripts/release-windows.ps1 -Dev -Sign -DevVersion
+0.6.3-dev.1` from `cef358b`: every executable and Setup.exe signed by
+FullSpec Systems. `AK820Agent-win-Setup.exe --silent` installed it over
+0.6.2 (`sq.version` 0.6.3-dev.1), and the app's first launch refreshed the
+agent (`v0.6.2-63-gcef358b5`, managed `app`, the board present), the
+flasher beside it. The agent's first sync met the board lock the app held
+for the flasher's copy; the periodic one 15 s later set the clock (after
+-5.9 ms). The installed `ak820 settings get` reads black: editable, with
+profile writes. A dev build trusts the release key too, so the next
+release (newer than 0.6.3-dev.1) updates it as usual.
