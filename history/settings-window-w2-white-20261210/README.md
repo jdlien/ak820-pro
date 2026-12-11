@@ -102,3 +102,13 @@ leaving JD's profiles as they were: slot 3 renamed "BW test" and back to
 the Mac refused ("the Win/Mac switch moved since: not done"); no blit
 stall. Save, Save as New and Delete were not run on white (each would move
 the Mac side's profile); host tests cover them, JD's use owed.
+
+## 21:31: `ebabf5f4cf` (`0xa7b27c41`)
+
+Codex's P2 round taken (one round; its high finding now checked in the
+firmware): sub 11 refuses a write to a slot whose crc isn't the one the
+host showed; the menu steps back from a deleted profile's page or confirm.
+The app and agent from `c5aa26c`. `flash10.log`: every setting restored.
+Through the socket: a rename of slot 3 sent with a wrong crc refused ("that
+profile has changed since it was shown"), Bright White unchanged. Warren
+told to put black on this build, and of the crc field.
