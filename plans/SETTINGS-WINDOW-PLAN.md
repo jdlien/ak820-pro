@@ -23,11 +23,21 @@ AK820 Agent" and "One firmware for both screens" (`plans/BACKLOG.md`).
 - **Checked on white:** set, flush and refusals through the agent; the
   orientation flipped both ways, the health counters unchanged; a stale
   change refused.
+- **Windows (Warren, 12-10 night): built and checked live on black.** The
+  agent's named pipe (`7efdf2f`: per user and status folder, the user's
+  alone, the client checking its owner) and `ak820 settings` on Windows; the
+  window (`51e3f29`, `3c5fcb2`): Settings.swift's model and P2's protocol,
+  drawn with Direct2D as the main window is, Profiles with every write.
+  Black on `ebabf5f4cf`'s jump build (`0xfdfbc1f7`); a slider dragged, the
+  switch, a menu's choice, a rename and back, a Delete cancelled and a
+  Reload, each read back through the CLI and put back
+  (`history/settings-window-black-20261210/`). Not yet codex-reviewed; not
+  yet in JD's hands (the installed app is 0.6.2).
 - **Owed:** JD's eye on the flip's repaint (the dashboard, and the menu's
-  Orientation row both ways); JD's use of the window; the W2 gates that need
-  hands (a flip of the Win/Mac switch during a change, an animation flipped,
-  a hue change from the window with the knob's saturation editor open); S0;
-  Windows (Warren); the release.
+  Orientation row both ways); JD's use of the window, on both; the W2 gates
+  that need hands (a flip of the Win/Mac switch during a change, an
+  animation flipped, a hue change from the window with the knob's
+  saturation editor open); S0; codex on the Windows half; the release.
 
 ## The goal
 
