@@ -40,9 +40,9 @@ AK820 Agent" and "One firmware for both screens" (`plans/BACKLOG.md`).
   0.6.2).
 - **JD's eye on the flip (12-10):** the window's Screen orientation flips
   the screen upside down and inverted and back, "as advertised".
-- **Owed:** JD's use of the window on both computers (on the Mac, Save, Save
-  as New, Delete and Reset not yet run on a real keyboard; on Windows a
-  build of the app first); the menu's Orientation row both ways; the W2
+- **JD's use of the Mac window (12-11):** "fantastic, profile management
+  appears to work very well".
+- **Owed:** JD's use of the Windows window (a build of the app first); the menu's Orientation row both ways; the W2
   gates that need hands (a flip of the Win/Mac switch during a change, an
   animation flipped, a hue change from the window with the knob's
   saturation editor open); S0; the release.
