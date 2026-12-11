@@ -1108,7 +1108,9 @@ impl ClockLoop {
         let listed = P::listed();
         let present = !listed.is_empty();
 
-        if let Some(reason) = self.sched.due(wall, present) {
+        let requested = P::clock_sync_requested();
+        let due = if requested && present { Some(Reason::Requested) } else { self.sched.due(wall, present) };
+        if let Some(reason) = due {
             if reason == Reason::Enumerated {
                 std::thread::sleep(Duration::from_secs_f64(scheduler::ENUMERATED_SETTLE));
             }

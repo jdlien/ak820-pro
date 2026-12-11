@@ -361,6 +361,22 @@ foreach ($e in $exes) {
     Test-Pe $e.Src $e.Sub
     Copy-Item $e.Src (Join-Path $Stage $e.Name)
 }
+# Package the same focused Lighting and GIF editors opened by the native rows.
+$editorDir = Join-Path $Root "desktop"
+Push-Location $editorDir
+try {
+    & npm ci --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "installing editor dependencies failed (Node 22.12+ required)" }
+    & npm run build
+    if ($LASTEXITCODE -ne 0) { throw "building the editor failed" }
+    $env:AK820_PACKAGE_CLI = Join-Path $Agent "target\release\ak820.exe"
+    & node tools/package-editor.cjs win32
+    if ($LASTEXITCODE -ne 0) { throw "packaging the editor failed" }
+} finally {
+    Remove-Item Env:AK820_PACKAGE_CLI -ErrorAction SilentlyContinue
+    Pop-Location
+}
+Copy-Item (Join-Path $editorDir "dist\AK820 Agent Editor-win32-x64") (Join-Path $Stage "editor") -Recurse
 Copy-Item (Join-Path $Root "SonixFlasherC\LICENSE") (Join-Path $Stage "sonixflasher-LICENSE.txt")
 Copy-Item (Join-Path $Msys "mingw64\share\licenses\hidapi\LICENSE-bsd.txt") (Join-Path $Stage "hidapi-LICENSE.txt")
 Note "staged: $(( $exes | ForEach-Object { $_.Name }) -join ', '), the flasher's and hidapi's licences, and where the flasher's source is"

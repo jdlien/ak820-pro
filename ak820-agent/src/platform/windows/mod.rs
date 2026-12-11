@@ -52,6 +52,7 @@ impl From<windows::core::Error> for OsError {
 pub struct Native;
 
 impl crate::platform::Platform for Native {
+    fn clock_sync_requested() -> bool { crate::studio::sync_requested() }
     type Device = device::Device;
     type Media = smtc::MediaWorker;
     type Host = SystemHost;

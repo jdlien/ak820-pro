@@ -35,6 +35,7 @@ pub fn main() -> ExitCode {
         ["selftest"] => selftest(),
         ["probe"] => probe(),
         ["lighting"] => lighting(),
+        ["lighting", "save", "vivid-ripples"] => crate::firmware::cli::save_vivid_ripples(),
         ["health", flags @ ..] => health_cmd(flags),
         ["sleep", flags @ ..] => sleep_cmd(flags),
         ["rowisr", flags @ ..] => rowisr_cmd(flags),

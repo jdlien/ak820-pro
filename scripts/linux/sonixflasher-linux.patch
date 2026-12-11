@@ -1,0 +1,152 @@
+diff --git a/hid_wrappers.c b/hid_wrappers.c
+index e2fe08d..5eba14c 100644
+--- a/hid_wrappers.c
++++ b/hid_wrappers.c
+@@ -34,6 +34,7 @@ hid_device* hid_open(uint16_t vendor_id, uint16_t product_id, const wchar_t *ser
+     if (!handle) return NULL;
+ 
+     // Claim interface 0 (Sonix bootloaders expose flash capabilities here)
++    libusb_set_auto_detach_kernel_driver(handle, 1);
+     if (libusb_claim_interface(handle, 0) < 0) {
+         libusb_close(handle);
+         return NULL;
+@@ -122,6 +123,7 @@ hid_device* hid_open_location(uint16_t vendor_id, uint16_t product_id, uint8_t b
+     // With `alone`, another device with this VID and PID anywhere means
+     // nothing is opened: which one is meant can't be known.
+     if (found && !(alone && *elsewhere > 0) && libusb_open(found, &handle) == 0) {
++        libusb_set_auto_detach_kernel_driver(handle, 1);
+         if (libusb_claim_interface(handle, 0) < 0) {
+             libusb_close(handle);
+             handle = NULL;
+diff --git a/sonixflasher.c b/sonixflasher.c
+index 9b4b750..03ece63 100644
+--- a/sonixflasher.c
++++ b/sonixflasher.c
+@@ -102,7 +102,7 @@
+ #define RETRY_DELAY_MS 100
+ 
+ #define PROJECT_NAME "sonixflasher"
+-#define PROJECT_VER "2.0.8-ak820pro.12"
++#define PROJECT_VER "2.0.8-ak820pro.12-linux.1"
+ 
+ uint16_t           BLANK_CHECKSUM   = 0x0000;
+ uint16_t           CS0              = CS0_0;
+@@ -182,6 +182,10 @@ static bool past_deadline(void) {
+     return not_after_ns && clock_gettime_nsec_np(CLOCK_MONOTONIC) > not_after_ns;
+ #elif defined(_WIN32)
+     return not_after_ns && GetTickCount64() * 1000000ULL > not_after_ns;
++#elif defined(__linux__)
++    struct timespec now;
++    if (clock_gettime(CLOCK_BOOTTIME, &now) != 0) return true;
++    return not_after_ns && (unsigned long long)now.tv_sec * 1000000000ULL + now.tv_nsec > not_after_ns;
+ #else
+     return false;
+ #endif
+@@ -211,9 +215,58 @@ static void own_start_time(long *sec, long *usec) {
+             *usec                 = (long)(us % 1000000ULL);
+         }
+     }
++#elif defined(__linux__)
++    FILE *file = fopen("/proc/self/stat", "r");
++    char buffer[4096];
++    if (file && fgets(buffer, sizeof(buffer), file)) {
++        char *fields = strrchr(buffer, ')');
++        if (fields) {
++            char *save = NULL;
++            char *word = strtok_r(fields + 1, " ", &save);
++            for (int field = 3; field < 22 && word; ++field) word = strtok_r(NULL, " ", &save);
++            long hz = sysconf(_SC_CLK_TCK);
++            if (word && hz > 0) {
++                unsigned long long ticks = strtoull(word, NULL, 10);
++                *sec = (long)(ticks / hz);
++                *usec = (long)((ticks % hz) * 1000000ULL / hz);
++            }
++        }
++    }
++    if (file) fclose(file);
++    file = fopen("/proc/stat", "r");
++    long boot = 0;
++    while (file && fgets(buffer, sizeof(buffer), file)) {
++        if (sscanf(buffer, "btime %ld", &boot) == 1) break;
++    }
++    if (file) fclose(file);
++    if (boot > 0 && *sec > 0) *sec += boot;
++    else *sec = *usec = 0;
+ #endif
+ }
+ 
++#ifdef __linux__
++// The USB device's sysfs inode identifies this arrival at this physical port.
++static int linux_id_at(uint16_t vid, uint16_t pid, const char *location, uint64_t *out) {
++    char path[512], attribute[540];
++    if (!location || strlen(location) > 200 || strspn(location, "0123456789-.") != strlen(location)) return 0;
++    snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s", location);
++    const char *names[] = {"idVendor", "idProduct"};
++    unsigned expected[] = {vid, pid};
++    for (int i = 0; i < 2; ++i) {
++        snprintf(attribute, sizeof(attribute), "%s/%s", path, names[i]);
++        FILE *file = fopen(attribute, "r");
++        unsigned value = 0;
++        int parsed = file ? fscanf(file, "%x", &value) : 0;
++        if (file) fclose(file);
++        if (parsed != 1 || value != expected[i]) return 0;
++    }
++    struct stat st;
++    if (stat(path, &st) != 0) return 0;
++    *out = (uint64_t)st.st_ino;
++    return 1;
++}
++#endif
++
+ #ifdef _WIN32
+ // Started by an agent with no console: every console event is ignored, as
+ // the signals are elsewhere (a logoff or shutdown still ends the process).
+@@ -1548,7 +1601,7 @@ int main(int argc, char *argv[]) {
+     // --debug prints each payload between the window's check and its send:
+     // never with a checked flash.
+     if (debug && checked) refuse("--debug can't be combined with --sha256");
+-#if (defined(__APPLE__) && defined(USE_LIBUSB)) || defined(_WIN32)
++#if (defined(__APPLE__) && defined(USE_LIBUSB)) || defined(_WIN32) || defined(__linux__)
+     // The checked mode's erase waits on the admitted power's window.
+     if (checked && !not_after_ns) refuse("--not-after is required with --sha256");
+     if (past_deadline()) refuse("the power reading's window has passed: nothing opened");
+@@ -1577,6 +1630,8 @@ int main(int argc, char *argv[]) {
+         // just before and just after the open (codex, F2's first verify).
+         if (!expect_id) refuse("--registry-id is required with --sha256 and --reboot-only");
+         if (!loc_numeric) refuse("--registry-id needs --location as a macOS locationID");
++#elif defined(__linux__)
++        if (!expect_id) refuse("--registry-id is required with --sha256 and --reboot-only");
+ #elif defined(_WIN32)
+         // The device the agent authorized, by its arrival time: checked
+         // just before and just after the open, as the Mac's registry entry.
+@@ -1647,6 +1702,14 @@ int main(int argc, char *argv[]) {
+     printf("Opening device...\n");
+     int  elsewhere = 0;
+     bool strict    = checked || reboot_only;
++#ifdef __linux__
++    if (strict) {
++        uint64_t current = 0;
++        if (linux_id_at(vid, pid, location, &current) != 1 || current != expect_id) {
++            refuse("the USB arrival changed before opening; nothing opened");
++        }
++    }
++#endif
+ #if defined(__APPLE__) && defined(USE_LIBUSB)
+     if (strict) {
+         uint64_t now_id = 0;
+@@ -1743,6 +1806,15 @@ int main(int argc, char *argv[]) {
+         handle = OPEN_DEVICE();
+         attempt_no++;
+     }
++#ifdef __linux__
++    if (strict) {
++        uint64_t current = 0;
++        if (linux_id_at(vid, pid, location, &current) != 1 || current != expect_id) {
++            cleanup(handle);
++            refuse("the USB arrival changed while opening; nothing erased");
++        }
++    }
++#endif
+     if (location && elsewhere) printf("Note: %d other 0x%04x/0x%04x device(s) at other locations, not opened.\n", elsewhere, vid, pid);
+ 
+     if (handle) {

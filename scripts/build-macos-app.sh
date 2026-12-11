@@ -48,6 +48,13 @@ echo "==> the app (swift)"
 (cd "$APPSRC" && swift build -c release --arch arm64)
 BIN="$(cd "$APPSRC" && swift build -c release --arch arm64 --show-bin-path)/AK820Agent"
 
+echo "==> the shared Lighting and GIF editors (Node 22.12+)"
+SHA="$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')"
+[ -n "$SHA" ] || { echo "no Developer ID Application identity in the keychain" >&2; exit 1; }
+npm --prefix "$ROOT/desktop" ci --no-audit --no-fund
+npm --prefix "$ROOT/desktop" run build
+AK820_PACKAGE_CLI="$REL/ak820" AK820_SIGN_IDENTITY="$SHA" node "$ROOT/desktop/tools/package-editor.cjs" darwin
+
 echo "==> assembling $APP"
 rm -rf "$APP"; mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources" "$C/Library/LaunchAgents"
 cp "$BIN" "$C/MacOS/AK820 Agent"
@@ -58,6 +65,8 @@ cp "$SFBUILD/sonixflasher" "$C/MacOS/"
 cp "$REL/nowplaying-mediaremote.dylib" "$C/Frameworks/"
 cp "$PKG/Assets.car" "$PKG/AK820Agent.icns" "$PKG/bunny-white.pdf" "$C/Resources/"
 cp "$AGENT/firmware-releases.json" "$C/Resources/"
+mkdir -p "$C/Resources/Editor"
+ditto "$ROOT/desktop/dist/AK820 Agent Editor-darwin-$(node -p 'process.arch')/AK820 Agent Editor.app" "$C/Resources/Editor/AK820 Agent Editor.app"
 # Sparkle: linked by swift build, embedded here; its MIT notice ships with it.
 SPARKLE="$(find "$APPSRC/.build/artifacts" -type d -name Sparkle.framework -path '*macos*' | head -1)"
 [ -n "$SPARKLE" ] || { echo "Sparkle.framework not found: (cd ak820-agent/macos-app && swift package resolve)" >&2; exit 1; }
@@ -87,8 +96,6 @@ IFS=. read -r MA MI PA <<< "$VERSION"
 xattr -cr "$APP"
 
 echo "==> signing (inside-out)"
-SHA="$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')"
-[ -n "$SHA" ] || { echo "no Developer ID Application identity in the keychain" >&2; exit 1; }
 sign() { codesign --force --options runtime --timestamp --identifier "$2" --sign "$SHA" "$1" 2>&1 | grep -v 'replacing existing signature' || true; }
 # Sparkle's nested code first, then the framework (Sparkle's distribution docs;
 # its own signatures carry no Team ID, which notarization refuses).

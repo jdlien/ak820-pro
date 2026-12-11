@@ -10,8 +10,8 @@ scripts/build.sh; runnable standalone.
 """
 import json, re, sys, os
 
-KB = os.path.join(os.path.dirname(__file__), "..",
-                  "qmk_firmware-ak820pro", "keyboards", "a_jazz", "ak820pro")
+TREE = os.environ.get("AK820_QMK_HOME") or os.path.join(os.path.dirname(__file__), "..", "qmk_firmware-ak820pro")
+KB = os.path.join(TREE, "keyboards", "a_jazz", "ak820pro")
 
 
 def enum_count(header):

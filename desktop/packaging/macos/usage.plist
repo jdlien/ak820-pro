@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>NSMicrophoneUsageDescription</key><string>Use the microphone for keyboard Music Rhythm lighting when you select it.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Use playback audio for keyboard Music Rhythm lighting when you select it.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Use system playback audio for keyboard Music Rhythm lighting.</string>
+</dict></plist>

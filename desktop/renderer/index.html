@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AK820 Studio</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <a class="wordmark" href="#" aria-label="AK820 Studio home"><span class="brand-icon" aria-hidden="true">a<span>.</span></span><span>AK820 <strong id="editor-title">Lighting Editor</strong></span></a>
+      <div class="header-right"><span class="local-badge"><span></span> Local on your computer</span><span class="version" id="app-version"></span></div>
+    </header>
+    <main>
+      <section class="device-bar" aria-label="Keyboard connection">
+        <div class="device-icon" aria-hidden="true"><svg viewBox="0 0 28 24"><rect x="2" y="5" width="24" height="14" rx="3"/><path d="M6 9h1m3 0h1m3 0h1m3 0h1m3 0h1M6 12h1m3 0h1m3 0h1m3 0h1m3 0h1M7 15h12"/></svg></div>
+        <div class="device-copy"><div><strong id="device-name">Your keyboard</strong><span class="status-pill" id="connection-pill">Not connected</span></div><p id="connection-detail">Connect the USB data cable to save changes. The slider may stay on 2.4 GHz.</p></div>
+      </section>
+      <section class="lights" id="lighting-panel" aria-label="Lighting editor">
+        <div class="lighting-body">
+          <div class="section-top"><label>Lighting type <select id="light-type">
+            <option value="mode">Keyboard effects</option><option value="map">Per-key colors</option>
+            <option value="live">Custom effects and key groups</option><option value="music">Music Rhythm</option>
+          </select></label><button id="read-lighting" class="button button-secondary button-small" disabled>Read saved lighting</button></div>
+          <p id="light-guide"></p>
+          <div class="light-tools">
+            <label id="mode-field">Effect <select id="light-mode"></select></label>
+            <label id="live-field">Effect <select id="live-effect"></select></label>
+            <label id="color-field">Single color <input id="led-color" type="color" value="#46d7ae"></label>
+            <div id="palette-tools">
+              <label>Palette <select id="light-palette"><button type="button"><selectedcontent></selectedcontent></button></select></label>
+              <button id="edit-palette">Customize palette…</button>
+            </div>
+            <label id="bright-field">Brightness <input id="led-bright" type="range" min="1" max="5" value="5"></label>
+            <label id="speed-field">Speed <input id="led-speed" type="range" min="1" max="5" value="3"></label>
+            <label id="direction-field">Direction <select id="led-direction"></select></label>
+          </div>
+          <section id="curve-panel" aria-label="Brightness response">
+            <div class="curve-controls">
+              <label>Brightness curve <select id="brightness-curve"></select></label>
+              <button type="button" id="curve-sweep">Preview all levels</button>
+              <output id="curve-level" for="led-bright brightness-curve"></output>
+            </div>
+            <canvas id="curve-chart" width="480" height="112" aria-label="LED drive versus brightness slider position"></canvas>
+            <div id="curve-points" hidden></div>
+          </section>
+          <p id="output-hint"></p>
+          <button class="button button-primary" id="light-apply">Apply to keyboard</button>
+          <button class="button button-secondary" id="snapshot" hidden>Apply current colors as a still</button>
+          <button class="button button-secondary" id="preview-music" hidden>Preview music on screen</button>
+          <button class="button button-secondary" id="test-ripple" hidden>Test ripple</button>
+          <button class="button button-secondary" id="light-stop" hidden>Stop</button>
+          <p role="status" id="light-status"></p>
+          <div id="map-tools">
+            <h2 id="keyboard-preview-heading">Keyboard preview</h2>
+            <canvas id="key-map" tabindex="0" width="1248" height="500" aria-label="Keyboard lighting preview. Use the Key selector below or click keys to select."></canvas>
+            <details id="key-editor"><summary>Edit individual keys</summary><div class="light-tools">
+              <label>Key <select id="key-picker"></select></label><button id="select-key">Toggle key</button>
+              <button id="select-all">Select all</button><button id="select-none">Deselect all</button>
+              <button id="paint">Paint selection</button><button id="clear-map">Clear colors</button>
+              <button id="atlas">Shortcut Atlas</button><button id="topo">Topographic from key</button>
+              <button id="restore-map">Load last sent map</button><button id="assign">Set effect on selected keys</button>
+            </div>
+            <p id="selection"></p></details>
+          </div>
+          <div id="music-tools" class="light-tools">
+            <label>Audio <select id="audio-source"><option value="playback">System playback</option><option value="microphone">Microphone</option></select></label>
+            <label id="mic-field">Microphone <select id="mic-device"><option value="">System default</option></select></label>
+            <label>Rhythm <select id="music-style"><option>Bars</option><option>Pulse</option></select></label>
+            <label>Foreground <select id="music-palette"><option>Green/Yellow/Red</option><option>Rainbow</option><option>Reverse Rainbow</option><option>Gradient</option><option>Spectrum Cycle</option><option>Selected color</option></select></label>
+            <label>Background <select id="music-bg"><option>Off</option><option>White</option><option>Red</option><option>Orange</option><option>Yellow</option><option>Green</option><option>Cyan</option><option>Blue</option><option>Purple</option><option>Ambilight</option></select></label>
+            <label>Background brightness <input id="bg-bright" type="range" min="0" max="100" value="20"></label>
+            <label>Amplitude <input id="music-gain" type="range" min="1" max="20" value="6"></label>
+          </div>
+
+        </div>
+      </section>
+      <div class="workspace" id="gif-panel" aria-label="GIF editor" hidden>
+        <div class="preview-column">
+        <section class="preview-panel" aria-labelledby="preview-title">
+          <div class="section-top"><h2 id="preview-title">Screen preview</h2><span class="micro-label">128 × 128 PX</span><button id="play-button" class="icon-button" aria-label="Pause preview" title="Pause preview">Ⅱ</button></div>
+          <div class="preview-stage">
+            <div class="preview-glow"></div>
+            <div class="keyboard-fragment" aria-hidden="true"><div class="key key-one">esc</div><div class="key key-two">F1</div><div class="key key-three">F2</div><div class="knob"><span></span></div><div class="key key-bottom-one"></div><div class="key key-bottom-two"></div><div class="key key-bottom-three"></div></div>
+            <div class="screen-bezel"><div class="screen-top"><span>AK820</span><span>PRO</span></div><canvas id="screen" width="128" height="128" aria-label="Keyboard display preview"></canvas><div class="screen-bottom"><span></span><span></span><span></span></div></div>
+            <span id="preview-label" class="preview-tag">NO SAVED UPLOAD</span>
+          </div>
+          <div class="preview-controls"><div class="preview-track"><div id="preview-progress"></div></div><span id="preview-counter">—</span></div>
+          <div class="preview-stats"><div><span>FRAMES</span><strong id="frame-count">—</strong></div><div><span>DURATION</span><strong id="duration">—</strong></div><div><span>FRAME DATA</span><strong id="memory">—</strong></div></div>
+          <p id="preview-note" class="preview-note"></p><button id="preview-source" class="text-button" hidden>View last upload</button>
+        </section>
+        </div>
+        <div class="editor-column">
+          <section class="editor-panel" aria-labelledby="animation-title">
+            <div class="section-top"><h2 id="animation-title"><span class="section-number">01</span> Your animation</h2><span class="micro-label" id="file-type">GIF + IMAGES</span></div>
+            <input id="file-input" type="file" accept=".gif,.png,.jpg,.jpeg,.webp" hidden>
+            <button class="dropzone" id="dropzone" type="button"><span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 28 28"><rect x="3" y="3" width="22" height="22" rx="5"/><circle cx="10" cy="10" r="2"/><path d="m4 21 7-7 5 5 4-4 5 5"/></svg><span>+</span></span><strong id="drop-title">Drop something you love</strong><span id="drop-description">Drag a GIF here, or <em>browse files</em></span><small>GIF, PNG, JPG or WebP · Up to 20 MB</small></button>
+            <div class="file-detail" id="file-detail" hidden><span id="file-description"></span><button id="replace-button" class="text-button">Replace</button></div>
+            <div class="edit-controls">
+              <div class="control-row"><span class="control-label" id="fit-label">Screen fit</span><div class="segmented" role="group" aria-labelledby="fit-label"><button id="fit-cover" class="selected" aria-pressed="true">Fill screen</button><button id="fit-contain" aria-pressed="false">Fit image</button></div></div>
+              <div class="control-row"><label class="control-label" for="fps">Frame rate<span>Sampled frames per second</span></label><div class="number-input"><input id="fps" type="number" min="2" max="30" value="10"><span>fps</span></div></div>
+              <div class="control-row"><label class="control-label" for="frame-limit">Frame limit<span id="frame-limit-hint">243-frame keyboard limit</span></label><div class="number-input"><input id="frame-limit" type="number" min="1" max="243" value="60"><span>frames</span></div></div>
+              <div class="trim-control" id="trim-control" hidden><div><label class="control-label" for="trim-start">Start at</label><output id="trim-value" for="trim-start">0.0 s</output></div><input id="trim-start" type="range" min="0" max="0" step="0.1" value="0"></div>
+            </div>
+            <div id="processing-status" class="processing-status" hidden><span id="processing-text">Preparing your image…</span><button id="cancel-button" class="text-button">Cancel</button></div>
+            <div class="upload-area"><button id="screen-playback" class="button button-secondary" disabled>Show on keyboard</button><button id="read-keyboard" class="button button-secondary" disabled>Read animation from keyboard</button><button id="cancel-upload" class="text-button" hidden>Cancel transfer</button><button id="upload-button" class="button button-primary" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V3m-4 4 4-4 4 4M4 12v4a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-4"/></svg><span>Send to keyboard</span><span aria-hidden="true">↗</span></button><p id="upload-hint">Choose a file and connect your keyboard to begin.</p><div class="upload-progress" id="upload-progress" hidden><div role="progressbar" aria-label="Uploading animation" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="upload-meter"><span></span></div><span id="upload-percent">0%</span></div></div>
+          </section>
+        </div>
+      </div>
+      <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+      <footer><span><span class="footer-dot"></span> <span id="editor-purpose">Saved lighting runs with the editor closed.</span></span><span>GIF upload via USB <span class="footer-divider">/</span> Files stay on your computer</span></footer>
+    </main>
+  </div>
+  <dialog id="palette-editor" aria-labelledby="palette-heading">
+    <form id="palette-form">
+      <h2 id="palette-heading">Customize palette</h2>
+      <label>Palette name <input id="palette-name" maxlength="40" required placeholder="My palette"></label>
+      <p>Choose 2 to 8 colors in playback order. Use a new name to save a copy.</p>
+      <div id="palette-stops"></div>
+      <div class="light-tools"><button type="button" id="add-stop">Add color</button><button type="button" id="remove-stop">Remove last color</button></div>
+      <p id="palette-error" role="status"></p>
+      <button type="button" id="cancel-palette">Cancel</button>
+      <button type="submit">Save palette</button>
+    </form>
+  </dialog>
+  <script type="module" src="./bundle.js"></script>
+</body>
+</html>

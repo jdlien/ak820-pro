@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+from pathlib import Path
+import sys
+try:
+    path = Path('/sys' + sys.argv[1]) / 'device'
+    identity = (path / 'uevent').read_text().splitlines()
+    report = (path / 'report_descriptor').read_bytes()
+except (OSError, IndexError):
+    sys.exit(1)
+raw = bytes.fromhex('0660ff0961a1010962150026ff009520750881020963150026ff00952075089102c0')
+if any(i in identity for i in ('HID_ID=0003:00000C45:00008009', 'HID_ID=0003:00000C45:0000FDFD')):
+    sys.exit(0 if report == raw else 1)
+if 'HID_ID=0005:00000C45:0000FEFE' in identity:
+    sys.exit(0 if report.startswith(bytes.fromhex('05010906')) else 1)
+sys.exit(1)

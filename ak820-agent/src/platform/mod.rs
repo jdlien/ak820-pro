@@ -104,6 +104,9 @@ pub trait Platform {
         false
     }
 
+    /// A manual sync requested by the desktop app. Consumed once by the daemon.
+    fn clock_sync_requested() -> bool { false }
+
     /// Start the lock-LED channel's sender thread (`crate::lockchan::sender`)
     /// with this platform's keyboard, owner lock and input tick, if it has
     /// one: now-playing over Bluetooth, where there is no raw HID. The
@@ -187,6 +190,11 @@ pub mod macos;
 #[cfg(target_os = "macos")]
 pub use self::macos::{cli_main, daemon_main, Native, SystemHost};
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use self::linux::{cli_main, daemon_main, Native, SystemHost};
+
 /// What a firmware update needs from the platform, under the same names on
 /// both: `crate::firmware::{hw, agent, cli}` call it as `plat`.
 #[cfg(windows)]
@@ -205,3 +213,6 @@ pub enum FirmwareTick {
     /// re-enumeration).
     Ended,
 }
+
+#[cfg(target_os = "linux")]
+pub use self::linux::fw_plat as fw;

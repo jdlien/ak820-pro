@@ -59,6 +59,8 @@ pub const ENUMERATED_SETTLE: f64 = 2.0;
 /// Why a sync is due. First match wins, in this order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
+    /// The desktop app requested a sync.
+    Requested,
     /// Present now, not present last loop.
     Enumerated,
     /// The loop gap says the host slept.
@@ -70,6 +72,7 @@ pub enum Reason {
 impl Reason {
     pub fn word(self) -> &'static str {
         match self {
+            Reason::Requested => "requested",
             Reason::Enumerated => "enumerated",
             Reason::Wake => "wake",
             Reason::Periodic => "periodic",

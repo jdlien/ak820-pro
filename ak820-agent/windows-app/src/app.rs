@@ -673,6 +673,7 @@ pub fn view() -> View {
         settings_button: true,
         now_playing: t.now_playing,
         clock: t.clock,
+        lighting: "Effects and colors".to_string(),
         firmware,
         firmware_button,
         healthy: t.healthy,
@@ -742,6 +743,18 @@ pub fn on_hit(hwnd: HWND, h: Hit) {
         Hit::Install => offer_install(Some(hwnd)),
         Hit::Firmware => crate::fw_dialog::show(hwnd),
         Hit::Settings => crate::settings_window::open(hwnd),
+        Hit::Editor | Hit::GifEditor | Hit::SyncClock => {
+            let args=if h==Hit::SyncClock {vec!["studio","sync"]}else{vec!["studio","gui",if h==Hit::GifEditor {"gif"}else{"lighting"}]};
+            std::thread::spawn(move || {
+                let result=(|| -> Result<(),String> {
+                    use std::os::windows::process::CommandExt;
+                    let cli=std::env::current_exe().map_err(|e|e.to_string())?.with_file_name("ak820.exe");
+                    let output=std::process::Command::new(cli).args(args).creation_flags(0x0800_0000).output().map_err(|e|e.to_string())?;
+                    if output.status.success(){Ok(())}else{Err(String::from_utf8_lossy(&output.stderr).trim().into())}
+                })();
+                if let Err(error)=result { shared().lock().unwrap().failure=Some(error);poke(); }
+            });
+        }
         Hit::OpenLog => crate::dialog::open(&model::log_path().to_string_lossy()),
         Hit::Help => crate::dialog::open("https://github.com/jdlien/ak820-pro#readme"),
     }

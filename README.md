@@ -4,8 +4,20 @@
 
 # AK820 Pro — the "Jackrabbit" firmware
 
+## Fork Notes
+
+This fork extends [jdlien’s AK820 Pro firmware and Agent](https://github.com/jdlien/ak820-pro).
+
+- **Linux support.** The native Rust/GTK Agent brings keyboard settings, profiles, clock sync, media info and firmware updates to Linux. [Linux installation](ak820-agent/linux-app/README.md)
+- **Linux receiver sleep fix.** The Agent adds enable and disable controls for [Luke’s original 2.4 GHz receiver keepalive](https://github.com/druby-luke/ak820-dongle-linux-fix/tree/2db908d9e34d07e31053526d5d1693107c1d23a0).
+- **Linux Caps Lock fix.** An optional keyd profile turns Caps Lock off on keypress so an overlapping letter can be typed in lowercase.
+- **GIF upload UI.** Fit and preview a GIF, then upload it to the keyboard LCD over USB.
+- **Lighting effects UI.** Edit RGB palettes, set per-key colors, assign effects to key groups, and adjust ripple speed and brightness curves. Preview effects or stream audio-reactive lighting to the keyboard.
+
+![AK820 lighting editor showing the Flowing effect, a brightness curve and the per-key color preview](docs/images/lighting-editor.png)
+
 Replacement firmware for the **AJAZZ AK820 Pro**, built on QMK, and
-**AK820 Agent**, its companion app for macOS and Windows. Change every
+**AK820 Agent**, its companion app for Linux, macOS and Windows. Change every
 setting from your computer or from a menu on the keyboard, keep sets of
 settings as profiles, and update the firmware from the app. Remap any key,
 layer or the knob in VIA, from a browser. The keyboard's 0.85″ screen
@@ -15,7 +27,8 @@ hours. On battery, expect a week or more between charges with the lights
 on, and two to four weeks in the power-saving modes, from figures measured
 on the bench rather than guessed.
 
-**[Download the app](https://downloads.jdlien.com/)** ·
+**[Upstream Mac and Windows downloads](https://downloads.jdlien.com/)** ·
+**[Linux build and install](ak820-agent/linux-app/README.md)** ·
 **[Releases](https://github.com/jdlien/ak820-pro/releases)** ·
 **[Battery calculator](https://jdlien.github.io/ak820-pro/power/)** ·
 **[Get started](#get-started)** ·
@@ -173,7 +186,7 @@ feature costs, and how all of it was measured: [docs/power.md](docs/power.md).
 
 ### AK820 Agent: now playing, the clock and firmware updates
 
-AK820 Agent is a small native app for macOS and Windows. Switch it on once,
+AK820 Agent is a small native app for Linux, macOS and Windows. Switch it on once,
 and its agent runs in the background from then on, at every login; the
 window is for the settings and for checking on it. It shows the track
 playing on your computer and keeps the keyboard's clock right, in every
@@ -185,9 +198,9 @@ connection mode:
   the keyboard's lock-light report (it never touches Caps Lock).
 
 It reads the system's own now-playing service (MediaRemote on macOS, SMTC on
-Windows), so Spotify, Apple Music, foobar2000 and any browser show up
-without per-app support. The app updates itself, and offers each new
-firmware release in its Firmware row
+Windows and MPRIS on Linux), so Spotify, Apple Music, foobar2000 and any browser show up
+without per-app support. Linux desktop upgrades use Debian packages. The macOS and Windows apps have built-in
+app updaters. The Agent offers keyboard firmware updates in its Firmware row
 ([below](#updating-the-firmware-from-the-app)).
 
 ### Brightness, finely tuned, with no flicker
@@ -205,7 +218,7 @@ a product.
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | The firmware, VIA | ✓ | ✓ | ✓ |
-| AK820 Agent (settings, now playing, clock, firmware updates) | ✓ macOS 15 or later, Apple silicon | ✓ | none |
+| AK820 Agent (settings, now playing, clock, firmware updates) | ✓ macOS 15 or later, Apple silicon | ✓ | ✓ Ubuntu 24.04 |
 | The first flash from stock (a clone of this repository) | ✓ | ✓ (MSYS2) | not tested |
 
 - **VIA macros are effectively gone.** The profiles take the EEPROM's space,
@@ -267,6 +280,8 @@ name, `PATH` order, a macOS-only flag). They are written up in
 [docs/hardware.md](docs/hardware.md#building-and-flashing-on-windows-msys2).
 
 ### 2. Install AK820 Agent
+
+**Linux:** [Build and install the fork’s Ubuntu package](ak820-agent/linux-app/README.md).
 
 Download it from **[downloads.jdlien.com](https://downloads.jdlien.com/)**
 (the Mac's disk image is also on
@@ -469,7 +484,7 @@ LEDs, hardware, the MCU, battery, power, the test bench.
 |---|---|
 | [`docs/`](docs/) | The topic docs; [`docs/power.md`](docs/power.md) is the battery-life reference |
 | [`site/`](site/) | The [battery calculator](https://jdlien.github.io/ak820-pro/power/), published from `main`; its numbers come from the firmware's power model (`scripts/power_model.py`) |
-| [`ak820-agent/`](ak820-agent/) | The agent, one Rust daemon for macOS and Windows, and AK820 Agent: the Mac app (`macos-app/`, SwiftUI) and the Windows app (`windows-app/`) |
+| [`ak820-agent/`](ak820-agent/) | The agent, one Rust daemon for Linux, macOS and Windows, and AK820 Agent: the Linux app ([`linux-app/`](ak820-agent/linux-app/), GTK), the Mac app (`macos-app/`, SwiftUI) and the Windows app (`windows-app/`) |
 | [`hostagent/`](hostagent/) | The tools `flash.sh` uses: keymap, lighting and profile backups, the battery log, the health counters |
 | [`scripts/`](scripts/) | Bench and test tooling, generators, the VIA sync check |
 | [`assets-src/`](assets-src/) | The fonts, the splash and the screen's asset image |

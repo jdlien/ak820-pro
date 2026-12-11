@@ -39,3 +39,11 @@ ak820-agent/windows-app/target/
 ak820-agent/windows-app/dist/
 # Signing credentials and the update key (scripts/release-windows.ps1); never committed
 .env.release
+
+/.linux-tools/
+/dist/
+/desktop/node_modules/
+/desktop/dist/
+/desktop/screenshots/
+/desktop/renderer/bundle.js
+/.studio-qmk/

@@ -24,6 +24,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../.git/refs");
     println!("cargo:rerun-if-changed=../.git/packed-refs");
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=linux-app/src");
     println!("cargo:rerun-if-changed=Cargo.toml");
 
     let describe = Command::new("git")

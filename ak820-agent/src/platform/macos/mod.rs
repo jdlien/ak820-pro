@@ -40,6 +40,7 @@ use crate::logfile::Log;
 pub struct Native;
 
 impl crate::platform::Platform for Native {
+    fn clock_sync_requested() -> bool { crate::studio::sync_requested() }
     type Device = device::Device;
     type Media = media::MediaRemoteSource;
     type Host = SystemHost;

@@ -1,0 +1,13 @@
+# Grant the active desktop user the QMK configuration interface.
+ACTION!="add|change", GOTO="ak820_agent_end"
+# The signed firmware updater opens only this bootloader's USB device.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0c45", ATTR{idProduct}=="7140", TAG+="uaccess"
+SUBSYSTEM!="hidraw", GOTO="ak820_agent_end"
+ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="8009", PROGRAM="/usr/lib/ak820-agent/interface-access %p", TAG+="uaccess"
+ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="fdfd", ATTRS{product}=="2.4G Dongle", PROGRAM="/usr/lib/ak820-agent/interface-access %p", TAG+="uaccess"
+# Keep systemd tracking an attached receiver through change events. The
+# companion package's optional add rule owns keepalive activation.
+ACTION=="change", ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="fdfd", ATTRS{product}=="2.4G Dongle", TAG+="systemd"
+# Bluetooth's keyboard LED output carries the firmware's lock-light channel.
+KERNELS=="0005:0C45:FEFE.*", PROGRAM="/usr/lib/ak820-agent/interface-access %p", TAG+="uaccess"
+LABEL="ak820_agent_end"

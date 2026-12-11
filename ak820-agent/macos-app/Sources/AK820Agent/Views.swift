@@ -138,7 +138,29 @@ struct MainView: View {
                 Hairline()
                 NowPlayingRow(track: model.nowPlaying)
                 Hairline()
-                Row("clock.fill", .orange, "Clock", model.clockText)
+                Row(symbol: "clock.fill", tint: .orange, label: "Clock") {
+                    HStack(spacing: 8) {
+                        Text(model.clockText)
+                        Button("Sync now") { model.syncClock() }.controlSize(.small)
+                            .disabled(!model.on || model.firmwareBusy)
+                    }
+                }
+                Hairline()
+                Row(symbol: "sparkles", tint: .purple, label: "Lighting") {
+                    HStack(spacing: 8) {
+                        Text("Effects and colors")
+                        Button("Customize") { model.openEditor("lighting") }
+                            .controlSize(.small).disabled(model.firmwareBusy)
+                    }
+                }
+                Hairline()
+                Row(symbol: "photo.on.rectangle", tint: .pink, label: "GIF") {
+                    HStack(spacing: 8) {
+                        Text("Keyboard screen")
+                        Button("Edit…") { model.openEditor("gif") }
+                            .controlSize(.small).disabled(model.firmwareBusy)
+                    }
+                }
                 Hairline()
                 Row(symbol: "checkmark.seal.fill", tint: model.healthy ? .green : .red, label: "Firmware") {
                     HStack(spacing: 8) {

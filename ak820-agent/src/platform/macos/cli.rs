@@ -55,6 +55,7 @@ pub fn main() -> ExitCode {
         ["info"] => info(),
         ["health", flags @ ..] => health(flags),
         ["lighting"] => lighting(),
+        ["lighting", "save", "vivid-ripples"] => crate::firmware::cli::save_vivid_ripples(),
         ["selftest"] => selftest(),
         ["clock", flags @ ..] => clock(flags),
         ["probe", flags @ ..] => probe(flags),

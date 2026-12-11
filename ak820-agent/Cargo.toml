@@ -3,7 +3,7 @@ name = "ak820-agent"
 version = "0.7.0"
 license = "GPL-3.0-or-later"
 edition = "2021"
-description = "Clock sync and now-playing for the AJAZZ AK820 Pro LCD (Windows and macOS)"
+description = "Clock sync and now-playing for the AJAZZ AK820 Pro LCD (Linux, Windows, and macOS)"
 
 [lib]
 name = "ak820_agent"
@@ -44,6 +44,12 @@ serde_json = "=1.0.157"
 # ../jdrgb/docs/ups-wedge-incident.md and plans/AK820-AGENT-PLAN.md.
 # Windows only: every use of it is under `src/platform/windows/`. Phase 0 of the
 # cross-platform plan moved it here so the neutral crate builds and tests on macOS.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.191"
+gtk = "0.18.2"
+gio = "0.18.4"
+glib = "0.18.5"
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "=0.62.2"
 features = [
@@ -72,6 +78,7 @@ features = [
     "Win32_Security_Authorization",              # ConvertSidToStringSidW: the per-user names carry the SID
     "Win32_Globalization",                       # CompareStringOrdinal: final paths compared as NTFS does
     "Win32_System_Registry",                     # Velopack's uninstall entry: the installation-presence fact
+    "Win32_System_Pipes",
     "Wdk_System_Threading",                      # NtQueryInformationProcess: a process's command line, for the clock-entry checks
     "Win32_System_Pipes",                        # the settings window's pipe (settings_pipe.rs)
     "Win32_System_JobObjects",                   # firmware updates: the task's job, which the flasher must outlive (S1-W)

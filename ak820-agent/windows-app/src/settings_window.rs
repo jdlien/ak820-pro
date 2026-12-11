@@ -5,7 +5,7 @@
 //! each a name, its explanation, and its control. A change goes to the
 //! keyboard as the control moves; a slider keeps its own value while it's
 //! dragged. The rules of what is sent and when are the model's
-//! (kb_settings.rs).
+//! (ak820_agent::settings_model).
 //!
 //! Its own window, owned by the main one, opened from the Keyboard row's
 //! Settings button. Closing it hides it: the model lives on to send the last

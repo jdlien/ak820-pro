@@ -49,6 +49,9 @@ pub enum Hit {
     Firmware,
     /// The Keyboard row's button: the keyboard's settings window.
     Settings,
+    Editor,
+    GifEditor,
+    SyncClock,
     OpenLog,
     Help,
 }
@@ -67,6 +70,7 @@ pub struct View {
     pub settings_button: bool,
     pub now_playing: Option<(bool, String, String)>,
     pub clock: String,
+    pub lighting: String,
     pub firmware: String,
     /// The Firmware row's button ("Update to v0.6.1…", "Updating…",
     /// "Finish…"), opening the firmware window.
@@ -501,7 +505,7 @@ fn paint(win: &mut Window) -> windows::core::Result<f32> {
         Some((_, _, artist)) if !artist.is_empty() => 50.0,
         _ => ROW_H,
     };
-    let g1 = rect(x0, y, inner, ROW_H * 3.0 + np_h);
+    let g1 = rect(x0, y, inner, ROW_H * 5.0 + np_h);
     round(g1, 8.0, pal.group)?;
     outline(g1, 8.0, pal.border)?;
     let right = x0 + inner - 12.0;
@@ -536,7 +540,16 @@ fn paint(win: &mut Window) -> windows::core::Result<f32> {
     }
     y += np_h;
     hairline(y)?;
-    row(y, '\u{E121}', ORANGE, "Clock", &view.clock, right)?;
+    let clock_right=if view.on { right-button("Sync now",right,y+ROW_H/2.0,Hit::SyncClock,&mut hits)?-8.0 }else{right};
+    row(y, '\u{E121}', ORANGE, "Clock", &view.clock, clock_right)?;
+    y += ROW_H;
+    hairline(y)?;
+    let customize_width = button("Customize", right, y + ROW_H / 2.0, Hit::Editor, &mut hits)?;
+    row(y, '\u{E146}', INDIGO, "Lighting", &view.lighting, right-customize_width-8.0)?;
+    y += ROW_H;
+    hairline(y)?;
+    let gif_width = button("Edit…", right, y + ROW_H / 2.0, Hit::GifEditor, &mut hits)?;
+    row(y, '\u{EB9F}', PINK, "GIF", "Keyboard screen", right-gif_width-8.0)?;
     y += ROW_H;
     hairline(y)?;
     let mut fw_right = right;

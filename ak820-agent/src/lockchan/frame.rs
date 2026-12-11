@@ -26,6 +26,8 @@ pub trait LockLights {
     fn clock_latency_ms(&self) -> Option<i32> {
         None
     }
+    /// Estimated timing may set the civil clock, but cannot train its rate trim.
+    fn clock_latency_estimated(&self) -> bool { false }
     /// The most a data write may take, from the previous write's completion
     /// to its own (R3-6): the receiver's [`RECEIVER_GAP`], less a
     /// margin for how far a completion can trail the board's arrival on this

@@ -46,7 +46,7 @@ const PS_SAVED_V1: u8 = 0x01;
 
 /// The effects the menu offers, in its order, by their stable ids
 /// (`rgb_effects.c`; `hostagent/ak820profiles.py`'s `EFFECTS`).
-const EFFECTS: [(u8, &str); 10] = [
+const EFFECTS: [(u8, &str); 11] = [
     (1, "Solid"),
     (2, "Alphas/Mods"),
     (4, "Cycle All"),
@@ -57,6 +57,7 @@ const EFFECTS: [(u8, &str); 10] = [
     (13, "Rain"),
     (11, "Rain RGB"),
     (12, "Drift"),
+    (15, "Custom"),
 ];
 const ALPHAS_MODS: u8 = 2;
 
@@ -1029,6 +1030,21 @@ mod tests {
         for f in d["sections"].as_array().unwrap().iter().flat_map(|s| s["fields"].as_array().unwrap()) {
             assert!(!f["explain"].as_str().unwrap().is_empty(), "{f}");
         }
+    }
+
+    #[test]
+    fn custom_effect_has_a_named_dropdown_choice() {
+        let mut r = white();
+        r[PR_EFFECT] = 15;
+        let d = describe(&r, Caps::default());
+        let effect = find(&d, "effect");
+        assert_eq!(effect["raw"], 15);
+        assert_eq!(effect["display"], "Custom");
+        assert!(effect["choices"].as_array().unwrap().contains(&json!({ "value": 15, "label": "Custom" })));
+
+        r[PR_EFFECT] = 255;
+        let d = describe(&r, Caps::default());
+        assert_eq!(find(&d, "effect")["display"], "Unknown (255)");
     }
 
     #[test]

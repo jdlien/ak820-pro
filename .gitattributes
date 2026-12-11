@@ -31,3 +31,9 @@ deps.lock       text eol=lf
 *.rs            text eol=lf
 *.toml          text eol=lf
 Cargo.lock      text eol=lf
+
+# Linux build inputs and udev's directly executed helper.
+*.patch         text eol=lf whitespace=-blank-at-eol
+*.rules         text eol=lf
+*.desktop       text eol=lf
+ak820-agent/linux-app/packaging/interface-access text eol=lf

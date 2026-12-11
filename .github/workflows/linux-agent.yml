@@ -1,0 +1,33 @@
+name: Linux Agent and editors
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libusb-1.0-0-dev
+      - run: cargo test --locked --manifest-path ak820-agent/Cargo.toml
+      - run: ./scripts/package-linux.sh
+      - run: npm --prefix desktop test
+      - name: Check the Debian package
+        run: |
+          deb=$(ls dist/ak820-agent_*_amd64.deb)
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/ak820-package"
+          test -x "$RUNNER_TEMP/ak820-package/usr/bin/ak820"
+          test -f "$RUNNER_TEMP/ak820-package/usr/share/applications/ak820-agent.desktop"
+          test -f "$RUNNER_TEMP/ak820-package/usr/lib/ak820-agent/editor/resources/app/renderer/bundle.js"

@@ -338,6 +338,30 @@ final class Model: ObservableObject {
         NSWorkspace.shared.open(log)
     }
 
+    func openEditor(_ kind: String) { runHostCommand(["studio", "gui", kind]) }
+    func syncClock() { runHostCommand(["studio", "sync"]) }
+
+    private func runHostCommand(_ arguments: [String]) {
+        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ak820")
+        Task {
+            let error = await Task.detached { () -> String? in
+                let process = Process()
+                let output = Pipe()
+                process.executableURL = executable
+                process.arguments = arguments
+                process.standardOutput = output
+                process.standardError = output
+                do {
+                    try process.run()
+                    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    process.waitUntilExit()
+                    return process.terminationStatus == 0 ? nil : text
+                } catch { return error.localizedDescription }
+            }.value
+            if let error { warning = error }
+        }
+    }
+
     // MARK: - Older agents
 
     /// An agent installed by hand from the repository, or a leftover of the

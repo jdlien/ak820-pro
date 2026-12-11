@@ -1,0 +1,56 @@
+{
+  "upstream_url": "https://github.com/jdlien/qmk_firmware.git",
+  "base_commit": "b4e2960b4f093334919cd5429a14818ac4046dcd",
+  "studio_commit": "0a293c007726a957a47a699e763b11687ce5679d",
+  "bundle": "studio-qmk.bundle",
+  "bundle_sha256": "a665feeb02115043300977e9afe208209b04d0f5817714fb2141bcd75f318c72",
+  "editor_protocol": 1,
+  "bench_build": {
+    "token": "0x907f8d9c",
+    "flavor": "fpb",
+    "extraflags": "-DAK820PRO_LCD_VARIANT_FPB",
+    "git_head": "68d6a8d9192b4038dab9e14bb2942df234f66acc",
+    "dirty": false,
+    "qmk_builddate": "2026-12-11-12:06:45",
+    "bin": "via-fpb-68d6a8d9-20261211-120704.bin",
+    "bin_sha256": "6fa79b27afccb579058283b8900931ff6b34022bf22e115db81702e3a5c2c679",
+    "elf": "via-fpb-68d6a8d9-20261211-120704.elf",
+    "elf_sha256": "b5ffa236ed6069a10fb1acc55bf12b7b1be0ba1ac4ad4faa209b5a15b0b7f1ed"
+  },
+  "typing_test_build": {
+    "token": "0x7312c95a",
+    "flavor": "fpb",
+    "extraflags": "-DAK820PRO_LCD_VARIANT_FPB",
+    "git_head": "41f58e242b4a85f77dac6a28db859580ded9fc7b",
+    "dirty": false,
+    "qmk_builddate": "2026-12-11-13:43:38",
+    "bin": "via-fpb-41f58e24-20261211-134407.bin",
+    "bin_sha256": "cf7c24663b131829853af684e811be4fff2fca264ab2f764ddeff7efd4f210d1",
+    "elf": "via-fpb-41f58e24-20261211-134407.elf",
+    "elf_sha256": "a48fbd5841d2d162693b7b76762d7462cdb2ec540bc418a503beed3b3ef3a434"
+  },
+  "ripple_speed_build": {
+    "token": "0x4edb5899",
+    "flavor": "fpb",
+    "extraflags": "-DAK820PRO_LCD_VARIANT_FPB",
+    "git_head": "d7c868e06ac8d53555b42f48e07ad8daceaaa9b1",
+    "dirty": false,
+    "qmk_builddate": "2026-12-11-14:07:50",
+    "bin": "via-fpb-d7c868e0-20261211-140837.bin",
+    "bin_sha256": "cdba80e327057aeb56ac2282ebd70fd505f8bc9f053d394bf0026c0d2f414d82",
+    "elf": "via-fpb-d7c868e0-20261211-140837.elf",
+    "elf_sha256": "b0c63401112fb32cc94a9617b77f7a899325c874fa1f68f79ab10864b0bcaf09"
+  },
+  "keyboard_settings_build": {
+    "token": "0xf175e7e5",
+    "flavor": "fpb",
+    "extraflags": "-DAK820PRO_LCD_VARIANT_FPB",
+    "git_head": "0a293c007726a957a47a699e763b11687ce5679d",
+    "dirty": false,
+    "qmk_builddate": "2026-12-11-15:00:14",
+    "bin": "via-fpb-0a293c00-20261211-150054.bin",
+    "bin_sha256": "c26d7fdea03c6dd0182a1eab118b301696f7a2677e04f5727001038943ade002",
+    "elf": "via-fpb-0a293c00-20261211-150054.elf",
+    "elf_sha256": "7f59eaa7fe8f95a38c1fbe513f900b58e86d86b23fcac94b3b432e08c1b98b19"
+  }
+}

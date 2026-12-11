@@ -1,0 +1,107 @@
+'use strict';
+// Exercise the real renderer with a fake keyboard. Never opens hardware or audio.
+const {app,BrowserWindow}=require('electron');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
+const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ak820-editor-ui-'));
+app.setPath('userData',scratch);
+let window;
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const evaluate=code=>window.webContents.executeJavaScript(code);
+async function until(expression){for(let i=0;i<150;i++){if(await evaluate(expression))return;await wait(40);}throw Error('Timed out: '+expression);}
+app.whenReady().then(async()=>{
+  window=new BrowserWindow({show:false,width:1240,height:900,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false,preload:path.join(__dirname,'ui-preload.cjs')}});
+  const errors=[];window.webContents.on('console-message',event=>{if(event.level==='error')errors.push(event.message);});
+  await window.loadFile(path.join(__dirname,'../renderer/index.html'));
+  await until("document.getElementById('connection-pill').textContent==='Connected'");
+  await until("document.getElementById('light-status').textContent.includes('Loaded the lighting')");
+  assert.deepEqual(await evaluate("[...['led-color','led-speed','led-bright'].map(id=>document.getElementById(id).value)]"),['#cc6611','5','4']);
+  await evaluate("__editorTest.status({connected:true})");
+  assert.equal(await evaluate('__editorTest.calls().lightingReads'),1);
+  await evaluate("__editorTest.openMode('gif');__editorTest.status({connected:false});__editorTest.status({connected:true})");
+  assert.equal(await evaluate('__editorTest.calls().lightingReads'),1);
+  await evaluate("__editorTest.openMode('lighting');const slider=document.getElementById('led-speed');slider.value=2;slider.dispatchEvent(new Event('input'))");
+  await wait(160);
+  assert.equal(await evaluate("document.getElementById('led-speed').value"),'2');
+  assert.equal(await evaluate('__editorTest.calls().lightingReads'),2);
+  assert.equal(await evaluate('__editorTest.calls().lighting.length'),0);
+  assert.equal(await evaluate('__editorTest.calls().statusReads'),1);
+  assert.equal(await evaluate("document.querySelector('#light-palette selectedcontent .palette-swatches').children.length"),7);
+  assert.equal(await evaluate(`document.querySelector('#light-palette option[value="Pastel Rainbow"] .palette-swatches').children.length`),6);
+  await evaluate("__editorTest.status({editorSupported:false,fixedRipples:true});document.getElementById('light-apply').click()");
+  await until('__editorTest.calls().fixedRippleSaves===1');
+  await evaluate("__editorTest.status({editorSupported:true,fixedRipples:false})");
+  assert.equal(await evaluate("document.querySelectorAll('[role=tab]').length"),0);
+  assert.equal(await evaluate("document.getElementById('diagnostics-panel')===null"),true);
+  await evaluate("document.getElementById('light-mode').value='15';document.getElementById('light-mode').dispatchEvent(new Event('change'));document.getElementById('light-apply').click()");
+  await until('__editorTest.calls().lighting.length===1');
+  let request=await evaluate('__editorTest.calls().lighting[0]');
+  assert.equal(request.type,'mode');assert.equal(request.mode,15);assert.equal(request.palette[0],'#ff003c');
+  await evaluate("document.getElementById('edit-palette').click();document.getElementById('palette-name').value='My Neon';document.getElementById('add-stop').click();document.getElementById('palette-form').requestSubmit()");
+  await until("!document.getElementById('palette-editor').open");
+  await evaluate("document.getElementById('light-apply').click()");
+  await until('__editorTest.calls().lighting.length===2');
+  assert.equal((await evaluate('__editorTest.calls().lighting[1]')).palette.length,8);
+  await evaluate("document.getElementById('light-type').value='live';document.getElementById('light-type').dispatchEvent(new Event('change'));document.getElementById('light-apply').click()");
+  await until('__editorTest.calls().lighting.length===3');
+  request=await evaluate('__editorTest.calls().lighting[2]');assert.equal(request.type,'live');assert.equal(request.assignments.length,81);
+  // Sample the same key on a static pattern so animation timing cannot affect the comparison.
+  const comparison = await evaluate(`(() => {
+    const get=id=>document.getElementById(id);
+    function change(id,value,event='change') {
+      const el=get(id);el.value=value;el.dispatchEvent(new Event(event,{bubbles:true}));
+    }
+    change('light-type','mode');change('light-mode','1');change('led-bright','3','input');
+    const key=get('key-map').getContext('2d');
+    const sample=()=>Math.max(...key.getImageData(10,10,1,1).data.slice(0,3));
+    const levels=['factory','soft','linear','bright'].map(name=>{
+      change('brightness-curve',name);return sample();
+    });
+    change('brightness-curve','custom');
+    const point=get('curve-points').querySelectorAll('input')[2];
+    point.value=650;point.dispatchEvent(new Event('input',{bubbles:true}));
+    const adjusted=sample();
+    get('curve-sweep').click();
+    const sweep=get('curve-level').textContent;
+    const savedSlider=get('led-bright').value;
+    get('curve-sweep').click();
+    return {levels,adjusted,sweep,savedSlider,restored:sample(),writes:__editorTest.calls().lighting.length};
+  })()`);
+  const [factory,soft,linear,bright]=comparison.levels;
+  assert.ok(factory<soft && soft<linear && linear<bright,JSON.stringify(comparison));
+  assert.ok(comparison.adjusted<bright && comparison.adjusted>linear);
+  assert.equal(comparison.restored,comparison.adjusted);
+  assert.match(comparison.sweep,/Preview 20%/);
+  assert.equal(comparison.savedSlider,'3');
+  assert.equal(comparison.writes,3);
+  await evaluate("document.getElementById('light-apply').click()");
+  await until('__editorTest.calls().lighting.length===4');
+  assert.deepEqual((await evaluate('__editorTest.calls().lighting[3]')).curve,{name:'custom',points:[360,640,650,960]});
+  const screenshots=path.join(__dirname,'../screenshots');fs.mkdirSync(screenshots,{recursive:true});
+  await wait(120);fs.writeFileSync(path.join(screenshots,'lighting.png'),(await window.webContents.capturePage()).toPNG());
+  await evaluate("__editorTest.openMode('gif')");
+  const fixture=Buffer.from('R0lGODlhAQABAIAAAAD/AP///yH5BAAKAAAALAAAAAABAAEAAAIBRAA7','base64');
+  await evaluate(`{
+    const bytes=Uint8Array.from(atob('${fixture.toString('base64')}'),c=>c.charCodeAt(0));
+    const transfer=new DataTransfer();transfer.items.add(new File([bytes],'test.gif',{type:'image/gif'}));
+    document.getElementById('file-input').files=transfer.files;document.getElementById('file-input').dispatchEvent(new Event('change'));
+  }`);
+  await until("!document.getElementById('upload-button').disabled");
+  await evaluate("document.getElementById('upload-button').click()");
+  await until("document.getElementById('upload-percent').textContent==='25%'");
+  assert.equal(await evaluate("document.getElementById('cancel-upload').hidden"),false);
+  await evaluate("document.getElementById('cancel-upload').click()");
+  await until("document.getElementById('message').textContent.includes('cancelled')");
+  await until("!document.getElementById('upload-button').disabled");
+  await evaluate("document.getElementById('upload-button').click()");
+  await until("document.getElementById('message').textContent.includes('checksum verified')");
+  assert.equal((await evaluate('__editorTest.calls().uploads[0]')).bytes,32768);
+  await evaluate("document.getElementById('read-keyboard').click()");
+  await until("document.getElementById('preview-label').textContent==='READ FROM KEYBOARD'");
+  assert.equal(await evaluate("document.getElementById('duration').textContent"),'0.3 s');
+  assert.deepEqual(await evaluate("[...document.getElementById('screen').getContext('2d').getImageData(10,10,1,1).data]"),[0,255,0,255]);
+  await wait(120);fs.writeFileSync(path.join(screenshots,'gif.png'),(await window.webContents.capturePage()).toPNG());
+  window.setContentSize(760,800);await wait(150);await wait(120);fs.writeFileSync(path.join(screenshots,'narrow.png'),(await window.webContents.capturePage()).toPNG());
+  assert.deepEqual(errors,[]);
+  console.log('Editor UI passed: passive Agent state, fixed-firmware save, palette swatches, stored ripples, eight-color palette, grouped scene, GIF upload/cancel/readback, separate lighting/GIF views, and no tabs or diagnostics.');
+  window.destroy();app.exit(0);
+}).catch(error=>{console.error(error);app.exit(1);});

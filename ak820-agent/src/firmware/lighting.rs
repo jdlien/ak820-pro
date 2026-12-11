@@ -206,3 +206,129 @@ mod tests {
         assert_eq!(MINE.to_string(), "effect 9, hue 191, sat 255, val 125, speed 60");
     }
 }
+
+/// Selects the effect, then checks the persisted state in a separate request.
+/// The keyboard's normal settled EEPROM write runs outside the HID callback.
+pub fn save_vivid_ripples(wire: &impl Wire) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+    let first = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos() as u32
+        ^ SEQUENCE.fetch_add(1, Ordering::Relaxed).rotate_left(16);
+    let mut nonce = first;
+    let mut request = |operation| -> Result<(bool, bool), String> {
+        let mut packet = [SET_VALUE, 0x14, operation, 0, 0, 0, 0];
+        nonce = nonce.wrapping_add(1);
+        packet[3..7].copy_from_slice(&nonce.to_le_bytes());
+        let reply = via_rw::xfer_on(wire, &packet, packet.len(), BUDGET)
+            .map_err(|e| format!("Vivid Ripples firmware did not answer: {e}"))?;
+        if reply[7] != 1 || reply[8] > 1 || reply[9] > 1 || reply[10] > 1 {
+            return Err("The keyboard returned an unrecognized lighting reply.".into());
+        }
+        if reply[10] == 1 {
+            return Err("The keyboard reported a settings storage failure. Vivid Rainbow Ripples could not be confirmed saved.".into());
+        }
+        Ok((reply[8] == 1, reply[9] == 1))
+    };
+
+    // Check support read-only before requesting any changes to lighting.
+    let (active, saved) = request(1)?;
+    if active && saved {
+        return Ok(());
+    }
+    if !request(2)?.0 {
+        return Err("The keyboard did not activate Vivid Rainbow Ripples.".into());
+    }
+
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(150));
+        match request(1)? {
+            (true, true) => return Ok(()),
+            (false, _) => return Err("The keyboard changed effects before the save completed.".into()),
+            (true, false) => {}
+        }
+    }
+    Err("Vivid Rainbow Ripples is active, but the keyboard did not confirm the save.".into())
+}
+
+#[cfg(test)]
+mod vivid_tests {
+    use super::*;
+    use crate::hid::exchange::Sent;
+    use std::{cell::{Cell, RefCell}, time::Duration};
+
+    #[derive(Default)]
+    struct Board {
+        version: u8,
+        fail_on_save: bool,
+        active: Cell<bool>,
+        saves: Cell<usize>,
+        polls: Cell<usize>,
+        reply: RefCell<Option<Vec<u8>>>,
+    }
+
+    impl Wire for Board {
+        fn write_report(&self, report: &[u8], _: Duration) -> Result<Sent, HidError> {
+            assert_eq!(&report[1..3], &[SET_VALUE, 0x14]);
+            match report[3] {
+                1 if self.saves.get() > 0 => self.polls.set(self.polls.get() + 1),
+                1 => {}
+                2 => {
+                    self.active.set(true);
+                    self.saves.set(self.saves.get() + 1);
+                }
+                op => panic!("unexpected op {op}"),
+            }
+            let mut reply = report.to_vec();
+            reply[8] = self.version;
+            reply[9] = self.active.get().into();
+            reply[10] = (self.polls.get() >= 2).into();
+            reply[11] = (self.fail_on_save && self.polls.get() >= 2).into();
+            self.reply.replace(Some(reply));
+            Ok(Sent::Yes)
+        }
+
+        fn read_report(&self, _: Duration) -> Result<Option<Vec<u8>>, HidError> {
+            Ok(self.reply.take())
+        }
+    }
+
+    #[test]
+    fn vivid_ripples_waits_for_the_persisted_state() {
+        let board = Board { version: 1, ..Board::default() };
+        save_vivid_ripples(&board).unwrap();
+        assert_eq!(board.saves.get(), 1);
+        assert_eq!(board.polls.get(), 2);
+        save_vivid_ripples(&board).unwrap();
+        assert_eq!(board.saves.get(), 1);
+    }
+
+    #[test]
+    fn vivid_ripples_saves_an_active_but_unsaved_effect() {
+        let board = Board { version: 1, active: Cell::new(true), ..Board::default() };
+        save_vivid_ripples(&board).unwrap();
+        assert_eq!(board.saves.get(), 1);
+        assert_eq!(board.polls.get(), 2);
+    }
+
+    #[test]
+    fn vivid_ripples_reports_storage_failure_even_with_matching_readback() {
+        let board = Board { version: 1, fail_on_save: true, ..Board::default() };
+        let error = save_vivid_ripples(&board).unwrap_err();
+        assert!(error.contains("storage failure"));
+        assert_eq!(board.saves.get(), 1);
+        assert_eq!(board.polls.get(), 2);
+    }
+
+    #[test]
+    fn old_firmware_never_receives_a_lighting_write() {
+        let board = Board::default();
+        assert!(save_vivid_ripples(&board).is_err());
+        assert_eq!(board.saves.get(), 0);
+    }
+}

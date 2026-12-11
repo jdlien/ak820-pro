@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AK820 Agent
+Comment=Clock and now playing for the AJAZZ AK820 Pro
+Exec=/usr/bin/ak820 gui
+Icon=ak820-agent
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=AJAZZ;AK820;QMK;Jackrabbit;keyboard;
+StartupWMClass=ak820

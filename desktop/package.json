@@ -1,0 +1,27 @@
+{
+  "name": "ak820-agent-editor",
+  "version": "0.3.1",
+  "private": true,
+  "description": "Lighting palettes, persistent effects and GIF uploads for AK820 Agent QMK firmware",
+  "main": "main.cjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "esbuild renderer/app.js --bundle --format=iife --outfile=renderer/bundle.js",
+    "start": "npm run build && electron .",
+    "test": "node --test test/*.test.cjs",
+    "package": "npm run package:win",
+    "package:win": "npm run build && node tools/package-editor.cjs win32",
+    "package:linux": "npm run build && node tools/package-editor.cjs linux",
+    "package:mac": "npm run build && node tools/package-editor.cjs darwin"
+  },
+  "dependencies": {
+    "gifuct-js": "^2.1.2"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "electron": "^42.0.0",
+    "esbuild": "^0.28.2"
+  }
+}

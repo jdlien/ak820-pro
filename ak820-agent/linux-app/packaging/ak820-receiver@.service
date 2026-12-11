@@ -1,0 +1,9 @@
+[Unit]
+Description=Apply AK820 receiver sleep fix setting (%i)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -x /run/ak820-receiver-admin.lock /usr/bin/ak820 receiver-admin %i
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes

@@ -26,7 +26,7 @@ fn firmware_flags(flags: &[&str], restore: bool) -> Result<(bool, bool), String>
 
 /// The board lock, held for the command's life: an update in progress, or
 /// another backup or restore, refuses this one.
-fn board_lock() -> Result<plat::BoardLock, String> {
+pub(crate) fn board_lock() -> Result<plat::BoardLock, String> {
     let lock = plat::take_board_waiting(std::time::Duration::from_secs(3))?
         .ok_or_else(|| {
             "the keyboard stayed busy for 3 s (an update, a backup or a restore, or another ak820 command using it): try again when it's done"
@@ -49,7 +49,7 @@ fn board_lock() -> Result<plat::BoardLock, String> {
 
 /// The one keyboard on USB: its handle, the location that handle was opened
 /// at, and its build token, all from the same handle.
-fn the_keyboard() -> Result<(String, plat::Device, u32), String> {
+pub(crate) fn the_keyboard() -> Result<(String, plat::Device, u32), String> {
     use crate::firmware::pipeline::Board;
     let n = plat::listed().len();
     if n != 1 {
@@ -63,6 +63,14 @@ fn the_keyboard() -> Result<(String, plat::Device, u32), String> {
 
 fn local_stamp() -> String {
     crate::logfile::stamp(&plat::SystemHost)
+}
+
+pub fn save_vivid_ripples() -> Result<(), String> {
+    let _lock = board_lock()?;
+    let (_, dev, _) = the_keyboard()?;
+    crate::firmware::lighting::save_vivid_ripples(&dev)?;
+    println!("Vivid Rainbow Ripples saved to the keyboard.");
+    Ok(())
 }
 
 pub fn firmware_backup(dir: &str, flags: &[&str]) -> Result<(), String> {

@@ -1,8 +1,6 @@
-//! The keyboard's settings as the agent describes them
-//! (plans/SETTINGS-WINDOW-PLAN.md), the Mac's `KeyboardSettings`
-//! (Settings.swift) for Windows: the app never opens the keyboard. It asks
-//! the agent over its pipe (`ak820_agent::settings::ask`) and the window
-//! draws whatever the agent's field table says.
+//! Shared state for the Linux and Windows Keyboard Settings windows.
+//! Each window sends requests through its platform transport and renders
+//! the fields returned by the Agent.
 //!
 //! The model does no I/O, so its rules are tested here: [`Model::next_request`] gives
 //! the one request to send, the window's worker sends it, and
@@ -546,6 +544,22 @@ mod tests {
         m.done(Ok(json!({ "ok": false, "busy": false, "why": "the keyboard refused it: invalid" })));
         assert_eq!(m.last_error.as_deref(), Some("The keyboard refused it: invalid."));
         assert!(matches!(m.state(), State::Loaded(_)), "the settings stay shown");
+    }
+
+    #[test]
+    fn opening_while_the_keyboard_is_reserved_waits_for_retry() {
+        let mut m = Model::default();
+        m.start();
+        assert_eq!(req(&mut m)["op"], "describe");
+        let reason = "A firmware operation owns the keyboard";
+        m.done(Ok(crate::settings::refusal(reason, true)));
+        assert_eq!(m.state(), &State::Unavailable(sentence(reason)));
+        m.poll();
+        assert!(m.next_request().is_none());
+        m.retry();
+        assert_eq!(req(&mut m)["op"], "describe");
+        m.done(Ok(loaded(true, 1)));
+        assert!(matches!(m.state(), State::Loaded(_)));
     }
 
     #[test]

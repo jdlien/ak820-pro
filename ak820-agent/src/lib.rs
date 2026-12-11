@@ -22,11 +22,14 @@ pub mod radio;
 pub mod raw81;
 pub mod rowdiag;
 pub mod settings;
+pub mod settings_model;
 pub mod sleepdiag;
 pub mod smtc;
 pub mod status;
 pub mod text;
 pub mod via;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod studio;
 
 /// `git describe` of the tree this was built from, baked in by `build.rs`.
 /// A Releases build says its tag; a development build says

@@ -1053,7 +1053,8 @@ impl<P: Platform> Core<P> {
         // at the anchor against the scheduler's reference, which a step in
         // the warm-up or the preamble would otherwise slip past (codex, the
         // trim's verify, 1).
-        let stepped = self.clock.host_stepped(time.now());
+        let stepped = self.clock.host_stepped(time.now())
+            || self.lights.as_ref().is_some_and(|lights| lights.clock_latency_estimated());
         let (wall_ref, offset_ref) = self.clock.wall_ref();
         let step_seen = Cell::new(false);
         let ctl = ClockCtl { ctl: Ctl { h, owner }, epochs, platform, time, taken: &taken };
@@ -1312,6 +1313,7 @@ mod tests {
         /// at the rig's start; the local offset, and a change of it at a
         /// Unix second (DST).
         latency: Option<i32>,
+        estimated_latency: bool,
         wall: Option<(Instant, i64)>,
         offset_s: i64,
         offset_change: Option<(i64, i64)>,
@@ -1339,6 +1341,7 @@ mod tests {
         fn clock_latency_ms(&self) -> Option<i32> {
             self.kb.borrow().latency
         }
+        fn clock_latency_estimated(&self) -> bool { self.kb.borrow().estimated_latency }
         fn user(&mut self) -> Option<u8> {
             let k = self.kb.borrow();
             (!k.unknown).then_some(k.user)
@@ -2338,6 +2341,20 @@ mod tests {
         assert_eq!(r.h.status().clock_frames, 1, "not before ten minutes");
         run_until(&mut r, first + clk::EVERY + Duration::from_secs(10));
         assert_eq!(r.h.status().clock_frames, 2);
+    }
+
+    #[test]
+    fn estimated_clock_latency_never_trains_the_boards_rate_trim() {
+        let mut r = clock_rig(Some(0));
+        r.kb.borrow_mut().estimated_latency = true;
+        let t0 = granted(&mut r, title("A"));
+        run_until(&mut r, t0 + Duration::from_secs(20));
+        r.t.0.set(t0 + clk::QUARANTINE + clk::EVERY);
+        let after = r.t.now() + Duration::from_secs(20);
+        run_until(&mut r, after);
+        let frames = clock_frames(&r, 0);
+        assert!(frames.len() >= 2);
+        assert!(frames.iter().all(|(_, body)| body[9] == crate::lockchan::CLOCK_F_STEPPED));
     }
 
     #[test]
