@@ -110,6 +110,19 @@ struct ProfileRow: View {
     @State private var newName = ""
     @State private var confirmSave = false
     @State private var confirmDelete = false
+    /// The profile, its crc and the switch's side as they were at the click
+    /// that opened a dialog: the 1 s poll re-renders the row and moves the
+    /// side under an open dialog, and the write must be the one confirmed (a
+    /// flip during "Replace…?" would save the other side's settings; codex on
+    /// Warren's Windows window, carried here).
+    @State private var target = Target(slot: 0, crc: nil, side: 0, name: "")
+    struct Target {
+        var slot: Int
+        var crc: Int?
+        var side: Int
+        var name: String
+    }
+    private func capture() { target = Target(slot: field.raw, crc: field.crc, side: settings.currentSide, name: field.name) }
 
     var body: some View {
         let active = field.active == true, modified = field.modified == true
@@ -121,17 +134,27 @@ struct ProfileRow: View {
                     Button(active ? "Reload" : "Load") { settings.load(field.raw) }
                 }
                 if writes && active && modified {
-                    Button("Save") { confirmSave = true }
+                    Button("Save") {
+                        capture()
+                        confirmSave = true
+                    }
                 }
                 if writes {
                     Menu {
                         Button("Rename…") {
+                            capture()
                             newName = field.name.hasPrefix("Profile ") && field.name.count <= 9 ? "" : field.name
                             renaming = true
                         }
-                        Button("Save Current Settings Here…") { confirmSave = true }
+                        Button("Save Current Settings Here…") {
+                            capture()
+                            confirmSave = true
+                        }
                         Divider()
-                        Button("Delete…", role: .destructive) { confirmDelete = true }
+                        Button("Delete…", role: .destructive) {
+                            capture()
+                            confirmDelete = true
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -167,22 +190,22 @@ struct ProfileRow: View {
                 }
             }
         }
-        .alert("Rename “\(field.name)”", isPresented: $renaming) {
+        .alert("Rename “\(target.name)”", isPresented: $renaming) {
             TextField("Name", text: $newName)
                 .onChange(of: newName) { _, v in
                     let k = keyboardName(v)
                     if k != v { newName = k }
                 }
-            Button("Rename") { settings.profile("rename", slot: field.raw, name: newName, crc: field.crc) }
+            Button("Rename") { settings.profile("rename", slot: target.slot, name: newName, crc: target.crc, side: target.side) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Up to 12 characters, as the keyboard's screen shows them. Leave it empty for “Profile \(field.raw + 1)”.")
+            Text("Up to 12 characters, as the keyboard's screen shows them. Leave it empty for “Profile \(target.slot + 1)”.")
         }
-        .confirmationDialog("Replace “\(field.name)” with the current settings?", isPresented: $confirmSave) {
-            Button("Replace") { settings.profile("save", slot: field.raw, crc: field.crc) }
+        .confirmationDialog("Replace “\(target.name)” with the current settings?", isPresented: $confirmSave) {
+            Button("Replace") { settings.profile("save", slot: target.slot, crc: target.crc, side: target.side) }
         }
-        .confirmationDialog("Delete “\(field.name)”?", isPresented: $confirmDelete) {
-            Button("Delete", role: .destructive) { settings.profile("delete", slot: field.raw, crc: field.crc) }
+        .confirmationDialog("Delete “\(target.name)”?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) { settings.profile("delete", slot: target.slot, crc: target.crc, side: target.side) }
         } message: {
             Text("Its settings stay as they are; only the saved profile goes.")
         }
@@ -196,6 +219,7 @@ struct SaveNewRow: View {
     @ObservedObject var settings = KeyboardSettings.shared
     @State private var naming = false
     @State private var name = ""
+    @State private var seen = 0   /* the switch's side at the click */
 
     var body: some View {
         HStack {
@@ -206,6 +230,7 @@ struct SaveNewRow: View {
             Spacer()
             Button("Save as New Profile…") {
                 name = ""
+                seen = settings.currentSide
                 naming = true
             }
             .disabled(full)
@@ -217,7 +242,7 @@ struct SaveNewRow: View {
                     if k != v { name = k }
                 }
             Button("Save") {
-                if name.isEmpty { settings.profile("save") } else { settings.profile("save", name: name) }
+                settings.profile("save", name: name.isEmpty ? nil : name, side: seen)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -231,10 +256,14 @@ struct ActionRow: View {
     let field: SettingsField
     @ObservedObject var settings = KeyboardSettings.shared
     @State private var confirming = false
+    @State private var seen = 0   /* the switch's side at the click */
 
     var body: some View {
         LabeledContent {
-            Button("Reset…") { confirming = true }
+            Button("Reset…") {
+                seen = settings.currentSide
+                confirming = true
+            }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(field.name)
@@ -242,7 +271,7 @@ struct ActionRow: View {
             }
         }
         .confirmationDialog("Reset every setting to its default?", isPresented: $confirming) {
-            Button("Reset Settings", role: .destructive) { settings.profile(field.key) }
+            Button("Reset Settings", role: .destructive) { settings.profile(field.key, side: seen) }
         } message: {
             Text(field.explain)
         }

@@ -223,9 +223,13 @@ final class KeyboardSettings: ObservableObject {
 
     /// A profile saved (a slot; none, a new one, with its name if given),
     /// renamed, deleted, or Reset settings: each its own request, in order.
-    func profile(_ op: String, slot: Int? = nil, name: String? = nil, crc: Int? = nil) {
+    /// The switch's side as the window last saw it: a dialog takes it at the
+    /// click that opens it, not when its button runs (a poll moves it).
+    var currentSide: Int { side }
+
+    func profile(_ op: String, slot: Int? = nil, name: String? = nil, crc: Int? = nil, side seen: Int? = nil) {
         writes += 1
-        var body: [String: Any] = ["op": op, "side": side]
+        var body: [String: Any] = ["op": op, "side": seen ?? side]
         if let slot { body["slot"] = slot }
         if let name { body["name"] = name }
         if let crc { body["crc"] = crc }   // the profile as shown: refused if its slot has changed since
