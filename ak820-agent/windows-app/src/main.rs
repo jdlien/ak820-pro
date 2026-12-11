@@ -64,7 +64,7 @@ fn main() {
     }
     let weekly = args.iter().any(|a| a == "--update-check");
     // A debug build's previews do nothing, so they open beside the app.
-    let preview = cfg!(debug_assertions) && args.iter().any(|a| a == "--preview" || a == "--fw-preview");
+    let preview = cfg!(debug_assertions) && args.iter().any(|a| a == "--preview" || a == "--fw-preview" || a == "--describe");
     // One window or check per user; a second launch brings the window forward.
     let _instance = single_instance();
     if _instance.is_none() && !preview {
@@ -99,6 +99,24 @@ fn single_instance() -> Option<Held> {
 }
 
 fn window() {
+    // A debug build's render of the settings window from a saved describe
+    // answer: no window, no agent.
+    #[cfg(debug_assertions)]
+    if let (Some(i), Some(j)) = (
+        std::env::args().position(|a| a == "--settings-snapshot"),
+        std::env::args().position(|a| a == "--describe"),
+    ) {
+        let (out, file) = (std::env::args().nth(i + 1).unwrap_or_default(), std::env::args().nth(j + 1).unwrap_or_default());
+        let dark = std::env::args().any(|a| a == "--dark");
+        let r = std::fs::read_to_string(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+            .and_then(|d| ak820_agent_app::settings_window::render_from(std::path::Path::new(&out), dark, d).map_err(|e| e.to_string()));
+        if let Err(e) = r {
+            log::line(&format!("settings snapshot from {file}: {e}"));
+        }
+        return;
+    }
     let hwnd = match ui::create(Box::new(|e| {
         let hwnd = unsafe { FindWindowW(ui::CLASS, None) }.unwrap_or_default();
         match e {

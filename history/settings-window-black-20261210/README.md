@@ -63,9 +63,12 @@ click hit.
 
 `--settings-snapshot PATH [--dark|--light]` (debug builds) renders the
 window's content whole into a PNG at 1.5x once it has read the keyboard,
-for review without a screen: `window-dark.png`, `window-light.png`.
-They predate one fix: with all seven profiles saved, the Save as New row's
-note was cut off; it now wraps beside the button.
+for review without a screen; with `--describe FILE` it draws a saved
+answer (`ak820 settings get --json`) instead, with no agent and no window.
+`window-dark.png` and `window-light.png` are black's answer from after the
+checks, drawn that way at 22:00 with the note's fix in. The first renders,
+at 21:49, showed the Save as New row's note cut off with all seven
+profiles saved ("Delete one to save an…"); it now wraps beside the button.
 
 ## Found and fixed on the way
 

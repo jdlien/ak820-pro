@@ -1270,8 +1270,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             #[cfg(debug_assertions)]
             snapshot_if_asked();
             let owner = with(|w| w.owner);
-            if let Some(o) = owner {
-                // The app's pending close, waiting for the last change.
+            if let (Some(o), false) = (owner, busy()) {
+                // The app's pending close, waiting for the last change: told
+                // once the window's work is done, not at every answer of a
+                // drag (the main window's view reads files).
                 unsafe {
                     let _ = PostMessageW(Some(o), ui::WM_APP_REFRESH, WPARAM(0), LPARAM(0));
                 }
@@ -1327,6 +1329,14 @@ fn snapshot_if_asked() {
     unsafe { PostQuitMessage(0) };
 }
 
+/// `--settings-snapshot PATH --describe FILE`: the window drawn from a saved
+/// describe answer (`ak820 settings get --json`), no agent or window needed.
+#[cfg(debug_assertions)]
+pub fn render_from(path: &std::path::Path, dark: bool, describe: serde_json::Value) -> windows::core::Result<()> {
+    model(|m| m.state = Some(State::Loaded(describe)));
+    render_png(path, dark)
+}
+
 #[cfg(debug_assertions)]
 fn render_png(path: &std::path::Path, dark: bool) -> windows::core::Result<()> {
     use windows::Win32::Foundation::GENERIC_WRITE;
@@ -1335,7 +1345,8 @@ fn render_png(path: &std::path::Path, dark: bool) -> windows::core::Result<()> {
         WICBitmapCacheOnLoad, WICBitmapEncoderNoCache,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    let Some((d2d, dw)) = with(|w| (w.d2d.clone(), w.dw.clone())) else { return Ok(()) };
+    let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+    let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
     let fmt = make_formats(&dw)?;
     let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
     let scale = 1.5f32;
