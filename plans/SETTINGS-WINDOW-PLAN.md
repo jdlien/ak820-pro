@@ -275,7 +275,9 @@ open at the same moment.
   needs no firmware: the agent already reads the block for backups (subs 0
   and 7). Load is one new sub around `prof_load()`, busy by the same rules
   as sub 9, its label on the screen as the Next and Previous keys name it.
-- **P2, Save, Save new, Rename, Delete:** a sub for each around the
+- **P2: BUILT 12-10** (firmware `65b249ffb1`, sub 11, with Reset settings;
+  host `9a98b36`), on white; JD wanted it in the release too. Was:
+  **Save, Save new, Rename, Delete:** a sub for each around the
   firmware's own, and the window's controls. Rename is the payoff: a name
   typed in a text field, not spelled with the knob. Delete and overwrite
   ask first, as the menu does.

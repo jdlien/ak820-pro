@@ -1,0 +1,62 @@
+agent paused 21:21:52
+firmware : ak820pro-builds/out/via-jump-65b249ffb1-20261210-212151.bin
+built    : Dec 10 21:21:51 2026  (262144 bytes)  <- confirm this is your build
+
+== backing up the VIA keymap ==
+saved 720 bytes, 4 layers, 1 encoder(s), 0 of 18 macro bytes used -> /Users/jdlien/Documents/ak820pro-keymap.json
+   saved: /Users/jdlien/Documents/ak820pro-keymap.json  Dec 10 21:21:52 2026  (1952 bytes)
+
+== backing up the RGB lighting ==
+lighting saved to /Users/jdlien/Documents/ak820pro-lighting.json
+  effect 1, hue 178, sat 0, val 174, speed 231
+   saved: /Users/jdlien/Documents/ak820pro-lighting.json  Dec 10 21:21:52 2026  (83 bytes)
+
+== backing up the settings profiles and the live settings ==
+profiles and live settings saved to /Users/jdlien/Documents/ak820pro-profiles.json
+profiles (W, M: the slot each side of the Win/Mac switch loads; the switch on the Mac):
+    slot 1: Purple/Blue: Alphas/Mods h178 s219 v125, screen 100%, clock 12h:ss, music elapsed
+ W  slot 2: Rainbow Slow: Cycle L-R h178 s255 v168, screen 100%, clock 24h:ss, music elapsed
+  M slot 3: Bright White: Solid h178 s0 v255, screen 100%, clock 12h:ss, music elapsed
+    slot 4: empty
+    slot 5: empty
+    slot 6: empty
+    slot 7: empty
+    Windows's settings as left: Cycle L-R h178 s255 v168, screen 100%, clock 24h:ss, music elapsed
+live: Solid on h178 s0 v174 speed 231, screen 100%, locks 1, charging 0, clock 12h:ss, music elapsed, battery both, font regular, power Always on
+   saved: /Users/jdlien/Documents/ak820pro-profiles.json  Dec 10 21:21:52 2026  (3296 bytes)
+
+== dumping the battery log ==
+# 14 entries (log v8, one per 900 s), newest 785 s ago
+   saved: /Users/jdlien/Documents/ak820pro-battlogs/log-20261210-212152-preflash.csv  Dec 10 21:21:52 2026  (1807 bytes)
+
+== asking the firmware to jump to the bootloader ==
+jump sent: no reply, so the board is resetting into its bootloader
+bootloader detected (0C45:7140)
+== flashing ==
+Device succesfully flashed!
+
+Flashing done. Rebooting.
+
+== waiting for the board to come back ==
+== restoring the VIA keymap ==
+restored 720 bytes across 4 layers from /Users/jdlien/Documents/ak820pro-keymap.json, read back and verified
+(VIA reads the keymap at connect -- reload the tab to see it)
+== restoring the settings profiles and the live settings ==
+live settings restored and flushed
+profiles restored and read back
+profiles (W, M: the slot each side of the Win/Mac switch loads; the switch on the Mac):
+    slot 1: Purple/Blue: Alphas/Mods h178 s219 v125, screen 100%, clock 12h:ss, music elapsed
+ W  slot 2: Rainbow Slow: Cycle L-R h178 s255 v168, screen 100%, clock 24h:ss, music elapsed
+  M slot 3: Bright White: Solid h178 s0 v255, screen 100%, clock 12h:ss, music elapsed
+    slot 4: empty
+    slot 5: empty
+    slot 6: empty
+    slot 7: empty
+    Windows's settings as left: Cycle L-R h178 s255 v168, screen 100%, clock 24h:ss, music elapsed
+live: Solid on h178 s0 v174 speed 231, screen 100%, locks 1, charging 0, clock 12h:ss, music elapsed, battery both, font regular, power Always on
+
+raw HID: OK -- board is healthy
+== clock: left to the daemon (it syncs on the board's return; see `ak820 status`) ==
+done.
+flash.sh exit 0 at 21:22:15
+agent resumed 21:22:15

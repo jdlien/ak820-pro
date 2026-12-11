@@ -91,3 +91,14 @@ user's actions. JD's look: the section titled by the switch's side
 side's profile tagged, no note. `flash8.log`: every setting restored. The
 agent read: Bright White the Mac's (modified, JD's own use), Rainbow Slow
 tagged Windows.
+
+## 21:22: `65b249ffb1` (`0xb5c80891`), profiles' P2
+
+Sub 11, a profile's write (save, rename, delete, Reset settings); the app
+and agent from `9a98b36` with Save, Save as New, Rename, Delete and Reset in
+the window. `flash9.log`: every setting restored. Checked through the agent,
+leaving JD's profiles as they were: slot 3 renamed "BW test" and back to
+"Bright White"; a rename sent for the Windows side while the switch is on
+the Mac refused ("the Win/Mac switch moved since: not done"); no blit
+stall. Save, Save as New and Delete were not run on white (each would move
+the Mac side's profile); host tests cover them, JD's use owed.
