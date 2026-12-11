@@ -1124,7 +1124,8 @@ mod tests {
             std::fs::write(r.root.join("image.bin"), i).unwrap();
         });
         expect(why, "SHA-256");
-        // A downgrade from v0.7.0; the other panel's build.
+        // A downgrade from a later release (the fixture's invented v9.0.0, clear of
+        // any real tag); the other panel's build.
         expect(refused("downgrade", Keyboard::with_token(0x77777777), Hw::good(), |_| {}), "no downgrades");
         expect(refused("panel", Keyboard::with_token(0x3F74B1D3), Hw::good(), |_| {}), "fpb");
     }

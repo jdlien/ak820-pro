@@ -403,7 +403,7 @@ pub mod tests {
     {{"tag": "v0.6.0", "flavor": "daily", "token": "0xd9f6c353", "assets_crc": "5c829f45"}},
     {{"tag": "v0.6.0", "flavor": "fpb", "token": "0x3f74b1d3", "assets_crc": "5c829f45"}},
     {{"tag": "v0.6.1", "flavor": "daily", "token": "0x11111111", "assets_crc": "5c829f45"}},
-    {{"tag": "v0.7.0", "flavor": "daily", "token": "0x77777777", "assets_crc": "5c829f45"}},
+    {{"tag": "v9.0.0", "flavor": "daily", "token": "0x77777777", "assets_crc": "5c829f45"}},
     {{"tag": "v0.1.0", "flavor": "daily", "token": "0x01010101", "assets_crc": "{old}"}}{bundled}]}}"#,
             len = image.len(),
             sha = sha256_hex(image),
@@ -462,7 +462,7 @@ pub mod tests {
         assert_eq!(select(&r, &v060, "daily", false).unwrap().token, "0x11111111");
         assert!(select(&r, &v060, "fpb", false).is_err(), "the release ships no fpb");
         assert!(select(&r, &identify(&r, 0x3F74B1D3), "daily", false).is_err(), "the other panel's build");
-        assert!(select(&r, &identify(&r, 0x77777777), "daily", false).is_err(), "a downgrade from v0.7.0");
+        assert!(select(&r, &identify(&r, 0x77777777), "daily", false).is_err(), "a downgrade from a later release (v9.0.0, invented)");
         assert!(select(&r, &identify(&r, 0x01010101), "daily", false).is_err(), "the assets changed since");
         assert!(select(&r, &Source::Unknown, "daily", false).is_err());
         // An unknown build's assets can't be known: refused while any release
@@ -500,7 +500,7 @@ pub mod tests {
         assert!(validate(&parse(&feed.replace(r#""tag": "v0.1.0""#, r#""tag": "v0.1""#)), BUNDLED).is_err());
         assert!(validate(&parse(&feed.replacen(r#""token": "0x11111111", "length""#, r#""token": "0x22222222", "length""#, 1)), BUNDLED).is_err());
         // A second row for one release and flavour; another CRC for a release; a second daily build.
-        let twice = feed.replace(r#"{"tag": "v0.7.0", "flavor": "daily", "token": "0x77777777""#, r#"{"tag": "v0.6.1", "flavor": "daily", "token": "0x77777777""#);
+        let twice = feed.replace(r#"{"tag": "v9.0.0", "flavor": "daily", "token": "0x77777777""#, r#"{"tag": "v0.6.1", "flavor": "daily", "token": "0x77777777""#);
         assert!(validate(&parse(&twice), BUNDLED).unwrap_err().contains("two v0.6.1 daily rows"));
         let crc = feed.replace(r#""tag": "v0.6.0", "flavor": "fpb", "token": "0x3f74b1d3", "assets_crc": "5c829f45""#, r#""tag": "v0.6.0", "flavor": "fpb", "token": "0x3f74b1d3", "assets_crc": "0badf00d""#);
         assert_ne!(crc, feed);
