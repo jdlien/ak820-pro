@@ -72,6 +72,18 @@
       "flavor": "fpb",
       "token": "0x3f74b1d3",
       "assets_crc": "5c829f45"
+    },
+    {
+      "tag": "v0.7.0",
+      "flavor": "daily",
+      "token": "0xc444ffde",
+      "assets_crc": "5c829f45"
+    },
+    {
+      "tag": "v0.7.0",
+      "flavor": "fpb",
+      "token": "0x45d6b4b7",
+      "assets_crc": "5c829f45"
     }
   ]
 }
