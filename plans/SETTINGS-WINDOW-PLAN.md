@@ -5,6 +5,13 @@ listed at the end). The plan's reviews are done; the rest are on the code,
 W2 and W3, two to four rounds each. The backlog's two entries, together: "A settings window in
 AK820 Agent" and "One firmware for both screens" (`plans/BACKLOG.md`).
 
+## Released: v0.7.0 (12-11)
+
+Tag `c2c4fe5`, firmware `ebabf5f4cf` (daily `0xc444ffde`, fpb `0x45d6b4b7`),
+both apps 0.7.0; Windows published by Warren, the firmware upload and the
+Mac release by JD; both feeds verified. What the release went without is in
+the Owed line below.
+
 ## Status (12-10, evening)
 
 - **Built:** W1 (`1b9ca4d`), W4a (`2ef12da`), W2 on the firmware branch

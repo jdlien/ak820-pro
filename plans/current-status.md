@@ -8,21 +8,22 @@ look there for the detail behind anything summarized here.
 
 ## Where things stand
 
-**In progress since 12-10: the settings window and the screen's orientation**
-([`SETTINGS-WINDOW-PLAN.md`](SETTINGS-WINDOW-PLAN.md), its Status first).
-AK820 Agent's Keyboard Settings edits every live setting through the agent
-(a socket; HC_PROFILES sub 9, one field at a time), and the orientation
-(Standard, Flipped) is a setting in the window and in the menu's
-Diagnostics. Profiles too: the list, Load, Save, Save as New, Rename,
-Delete, and Reset settings (subs 10 and 11). Built and on white (firmware
-branch `settings-window` at `ebabf5f4cf`, a `build.sh jump` build: dev no
-longer fits; the app from `c5aa26c`); codex's rounds on the code, P1 and P2
-taken. Windows built by Warren overnight (a named pipe, the window in
-Direct2D), checked live on black on the same firmware (`3aedc14`,
-`history/settings-window-black-20261210/`); his codex round on it running.
-Owed: JD's use of both windows (Save, Save as New, Delete and Reset not yet
-run on a real keyboard), the hand gates, S0, the release (firmware v0.7.0,
-both apps).
+**v0.7.0, released 12-11 on both platforms: Keyboard Settings.** Tag
+`c2c4fe5`; firmware `ebabf5f4cf` (`ak820pro-jdlien` fast-forwarded from
+v0.6.0, pinned in `deps.lock`; daily `0xc444ffde`, fpb `0x45d6b4b7`, the
+first firmware the apps' own updater offers owners); the agent and both apps
+0.7.0. The window edits every live setting through the agent (subs 9-11:
+one field, a profile's load, its save, rename and delete, Reset settings),
+the screen orientation is a setting (the window's Troubleshooting, the
+menu's Diagnostics), Jellybean follows Saturation. JD used the Mac window
+(12-11: "fantastic") and the Windows one on gremlin; Warren published
+Windows and installed it there; JD ran the firmware upload and the Mac
+release; both feeds verify. [`SETTINGS-WINDOW-PLAN.md`](SETTINGS-WINDOW-PLAN.md)
+has the record. Not run before it, JD's choice: the three hand gates (a
+Win/Mac flip during a change, an animation flipped, a change with the
+knob's saturation editor open), the menu's Orientation row both ways, S0.
+White still runs the jump build of the same source (`0xa7b27c41`), black
+its own (`0xfdfbc1f7`): moving either to the release is JD's call.
 
 **v0.6.2, released 12-10 on both platforms: firmware updates from the app.**
 The Mac (F2, F3) and Windows (F4, Warren's) run one shared update core
