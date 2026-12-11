@@ -1,0 +1,60 @@
+firmware : ak820pro-builds/out/via-jump-ebabf5f4cfa-20261210-214053.bin
+built    : 2026-12-10 21:40:53.350611000 -0600  (262144 bytes)  <- confirm this is your build
+
+== backing up the VIA keymap ==
+saved 720 bytes, 4 layers, 1 encoder(s), 0 of 18 macro bytes used -> C:/Users/jdlien/Documents/ak820pro-keymap.json
+   saved: /c/Users/jdlien/Documents/ak820pro-keymap.json  2026-12-10 21:41:25.021797500 -0600  (1988 bytes)
+
+== backing up the RGB lighting ==
+lighting saved to C:/Users/jdlien/Documents/ak820pro-lighting.json
+  effect 2, hue 137, sat 204, val 175, speed 82
+   saved: /c/Users/jdlien/Documents/ak820pro-lighting.json  2026-12-10 21:41:27.762600400 -0600  (91 bytes)
+
+== backing up the settings profiles and the live settings ==
+profiles and live settings saved to C:/Users/jdlien/Documents/ak820pro-profiles.json
+profiles (W, M: the slot each side of the Win/Mac switch loads; the switch on Windows):
+ W  slot 1: Cyan-Magenta: Alphas/Mods h138 s204 v175, screen 68%, clock 24h:ss, music elapsed
+    slot 2: RGB Cycle: Cycle All h43 s255 v255, screen 42%, clock 24h:ss, music elapsed
+    slot 3: Bright White: Solid h77 s0 v255, screen 100%, clock 24h:ss, music elapsed
+    slot 4: Light Purple: Solid h177 s219 v255, screen 60%, clock 24h:ss, music elapsed
+    slot 5: Deep Purple: Solid h181 s255 v249, screen 60%, clock 24h:ss, music elapsed
+    slot 6: Dim Magenta: Alphas/Mods h239 s214 v41, screen 68%, clock 24h:ss, music elapsed
+  M slot 7: Bright Magen: Alphas/Mods h239 s214 v255, screen 100%, clock 24h:ss, music elapsed
+    the Mac's settings as left: Alphas/Mods h239 s214 v255, screen 100%, clock 24h:ss, music elapsed
+live: Alphas/Mods on h137 s204 v175 speed 82, screen 70%, locks 1, charging 0, clock 24h:ss, music elapsed, battery both, font regular, power Balanced
+   saved: /c/Users/jdlien/Documents/ak820pro-profiles.json  2026-12-10 21:41:30.638714400 -0600  (5254 bytes)
+
+== dumping the battery log ==
+# 53 entries (log v8, one per 900 s), newest 258 s ago
+   saved: /c/Users/jdlien/Documents/ak820pro-battlogs/log-20261210-214136-preflash.csv  2026-12-10 21:41:36.573489100 -0600  (6136 bytes)
+
+== asking the firmware to jump to the bootloader ==
+jump sent: no reply, so the board is resetting into its bootloader
+bootloader detected (0C45:7140)
+== flashing ==
+Device succesfully flashed!
+
+Flashing done. Rebooting.
+
+== waiting for the board to come back ==
+== restoring the VIA keymap ==
+restored 720 bytes across 4 layers from C:/Users/jdlien/Documents/ak820pro-keymap.json, read back and verified
+(VIA reads the keymap at connect -- reload the tab to see it)
+== restoring the settings profiles and the live settings ==
+live settings restored and flushed
+profiles restored and read back
+profiles (W, M: the slot each side of the Win/Mac switch loads; the switch on Windows):
+ W  slot 1: Cyan-Magenta: Alphas/Mods h138 s204 v175, screen 68%, clock 24h:ss, music elapsed
+    slot 2: RGB Cycle: Cycle All h43 s255 v255, screen 42%, clock 24h:ss, music elapsed
+    slot 3: Bright White: Solid h77 s0 v255, screen 100%, clock 24h:ss, music elapsed
+    slot 4: Light Purple: Solid h177 s219 v255, screen 60%, clock 24h:ss, music elapsed
+    slot 5: Deep Purple: Solid h181 s255 v249, screen 60%, clock 24h:ss, music elapsed
+    slot 6: Dim Magenta: Alphas/Mods h239 s214 v41, screen 68%, clock 24h:ss, music elapsed
+  M slot 7: Bright Magen: Alphas/Mods h239 s214 v255, screen 100%, clock 24h:ss, music elapsed
+    the Mac's settings as left: Alphas/Mods h239 s214 v255, screen 100%, clock 24h:ss, music elapsed
+live: Alphas/Mods on h137 s204 v175 speed 82, screen 70%, locks 1, charging 0, clock 24h:ss, music elapsed, battery both, font regular, power Balanced
+
+raw HID: OK -- board is healthy
+== clock: NOT synced -- no running daemon owns it; `ak820 install --clock` makes one ==
+done.
+exit 0

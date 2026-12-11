@@ -20,7 +20,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
@@ -45,7 +45,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::kb_settings::{Effect, Model, State};
-use crate::ui::{self, inside, measure, rect, wide, Color, Palette};
+use crate::ui::{self, inside, measure, rect, Color, Palette};
+
+/// A string for a PCWSTR: NUL-terminated (ui::wide is not, for DrawText).
+fn wz(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
 
 const CLASS: PCWSTR = w!("AK820AgentSettings");
 const TITLE: PCWSTR = w!("Keyboard Settings");
@@ -389,7 +394,7 @@ fn hue_color(h: f32) -> Color {
 }
 
 struct Painter<'a> {
-    rt: &'a ID2D1HwndRenderTarget,
+    rt: &'a ID2D1RenderTarget,
     dw: &'a IDWriteFactory,
     fmt: &'a Formats,
     pal: Palette,
@@ -729,7 +734,12 @@ fn draw_loaded(p: &Painter, m: &Model, drag: Option<&Drag>, d: &Value, w: f32, h
         let profiles = title.starts_with("Profiles");
         let save_new = profiles && writes;
         let heights: Vec<f32> = fields.iter().map(|f| if f["kind"] == "profile" { profile_h(f) } else { setting_h(p, f, w) }).collect();
-        let total: f32 = heights.iter().sum::<f32>() + if save_new { 44.0 } else { 0.0 };
+        // The section's last row: its note, when all seven are saved, wrapped
+        // beside the button.
+        const FULL_NOTE: &str = "All seven profiles are saved. Delete one to save another.";
+        let note_w = w - 36.0 - p.button_w("Save as New Profile…");
+        let save_new_h = if s["full"] == true { (p.wrapped_h(FULL_NOTE, &p.fmt.small_wrap, note_w) + 20.0).max(44.0) } else { 44.0 };
+        let total: f32 = heights.iter().sum::<f32>() + if save_new { save_new_h } else { 0.0 };
         if total > 0.0 {
             let g = rect(x0, y, w, total);
             p.round(g, 8.0, p.pal.group)?;
@@ -756,14 +766,10 @@ fn draw_loaded(p: &Painter, m: &Model, drag: Option<&Drag>, d: &Value, w: f32, h
                 unsafe { p.rt.FillRectangle(&rect(x0 + 12.0, ry - 0.5, w - 12.0, 1.0), &b) };
             }
             let full = s["full"] == true;
-            let bw = p.button("Save as New Profile…", x0 + w - 12.0, ry + 22.0, Hit::SaveNew, !full, hits)?;
+            let bw = p.button("Save as New Profile…", x0 + w - 12.0, ry + save_new_h / 2.0, Hit::SaveNew, !full, hits)?;
             if full {
-                p.text(
-                    "All seven profiles are saved. Delete one to save another.",
-                    &p.fmt.small,
-                    rect(x0 + 12.0, ry, w - 36.0 - bw, 44.0),
-                    p.pal.secondary,
-                )?;
+                let nh = p.wrapped_h(FULL_NOTE, &p.fmt.small_wrap, w - 36.0 - bw);
+                p.wrapped(FULL_NOTE, &p.fmt.small_wrap, x0 + 12.0, ry + (save_new_h - nh) / 2.0, w - 36.0 - bw, p.pal.secondary)?;
             }
         }
         y += total;
@@ -774,6 +780,31 @@ fn draw_loaded(p: &Painter, m: &Model, drag: Option<&Drag>, d: &Value, w: f32, h
         y += 20.0;
     }
     Ok(y + PAD - 20.0)
+}
+
+/// The window's content for the model's state, in a view `vw` by `vh`: its
+/// height.
+fn draw_content(p: &Painter, drag: Option<&Drag>, vw: f32, vh: f32, hits: &mut Vec<(D2D_RECT_F, Hit)>) -> windows::core::Result<f32> {
+    let w = vw - 2.0 * PAD - GUTTER;
+    MODEL.with(|m| -> windows::core::Result<f32> {
+        let m = m.borrow();
+        match m.state() {
+            State::Loading => {
+                p.text("Reading the keyboard's settings…", &p.fmt.button, rect(0.0, 0.0, vw, vh), p.pal.secondary)?;
+                Ok(vh)
+            }
+            State::Unavailable(why) => {
+                let th = p.wrapped_h(why, &p.fmt.center_wrap, (vw - 60.0).max(100.0));
+                let top = ((vh - (48.0 + 12.0 + th + 16.0 + 26.0)) / 2.0).max(PAD);
+                p.text("\u{E765}", &p.fmt.glyph_big, rect(0.0, top, vw, 48.0), p.pal.secondary)?;
+                p.wrapped(why, &p.fmt.center_wrap, 30.0, top + 60.0, (vw - 60.0).max(100.0), p.pal.text)?;
+                let bw = p.button_w("Try Again");
+                p.button("Try Again", (vw + bw) / 2.0, top + 60.0 + th + 16.0 + 13.0, Hit::TryAgain, true, hits)?;
+                Ok(vh)
+            }
+            State::Loaded(d) => draw_loaded(p, &m, drag, d, w, hits),
+        }
+    })
 }
 
 fn paint(win: &mut Win) -> windows::core::Result<()> {
@@ -790,26 +821,7 @@ fn paint(win: &mut Win) -> windows::core::Result<()> {
         rt.Clear(Some(&p.pal.bg.d2d()));
         rt.SetTransform(&Matrix3x2::translation(0.0, -win.scroll));
     }
-    let w = vw - 2.0 * PAD - GUTTER;
-    let drawn = MODEL.with(|m| -> windows::core::Result<f32> {
-        let m = m.borrow();
-        match m.state() {
-            State::Loading => {
-                p.text("Reading the keyboard's settings…", &p.fmt.button, rect(0.0, 0.0, vw, vh), p.pal.secondary)?;
-                Ok(vh)
-            }
-            State::Unavailable(why) => {
-                let th = p.wrapped_h(why, &p.fmt.center_wrap, (vw - 60.0).max(100.0));
-                let top = ((vh - (48.0 + 12.0 + th + 16.0 + 26.0)) / 2.0).max(PAD);
-                p.text("\u{E765}", &p.fmt.glyph_big, rect(0.0, top, vw, 48.0), p.pal.secondary)?;
-                p.wrapped(why, &p.fmt.center_wrap, 30.0, top + 60.0, (vw - 60.0).max(100.0), p.pal.text)?;
-                let bw = p.button_w("Try Again");
-                p.button("Try Again", (vw + bw) / 2.0, top + 60.0 + th + 16.0 + 13.0, Hit::TryAgain, true, &mut hits)?;
-                Ok(vh)
-            }
-            State::Loaded(d) => draw_loaded(&p, &m, win.drag.as_ref(), d, w, &mut hits),
-        }
-    });
+    let drawn = draw_content(&p, win.drag.as_ref(), vw, vh, &mut hits);
     let content_h = drawn.unwrap_or(win.content_h);
     unsafe { rt.SetTransform(&Matrix3x2::identity()) };
     // The scroll bar: a thin thumb when the content is taller than the view.
@@ -901,7 +913,7 @@ fn screen_point(hwnd: HWND, r: &D2D_RECT_F, scroll: f32) -> POINT {
 fn menu(hwnd: HWND, pt: POINT, items: &[(u32, &str, bool)]) -> u32 {
     let Ok(m) = (unsafe { CreatePopupMenu() }) else { return 0 };
     for &(id, label, checked) in items {
-        let t = wide(label);
+        let t = wz(label);
         let flags = if id == 0 { MF_SEPARATOR } else if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
         unsafe {
             let _ = AppendMenuW(m, flags, id as usize, PCWSTR(t.as_ptr()));
@@ -1151,6 +1163,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 let cy = y + win.scroll;
                 let hit = win.hits.iter().find(|(r, _)| inside(r, x, cy)).map(|(_, h)| h.clone());
+                #[cfg(debug_assertions)]
+                crate::log::line(&format!("settings window: down at {x:.0},{cy:.0}: {hit:?} ({} regions, dpi {}, lparam {:#x})", win.hits.len(), unsafe { GetDpiForWindow(hwnd) }, lparam.0));
                 if let Some(Hit::Slider { key, min, max, x0, w }) = hit {
                     let mut d = Drag { key, min, max, x0, w, value: 0 };
                     d.value = slider_value(&d, x);
@@ -1253,6 +1267,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let effect = answer.and_then(|a| model(|m| m.done(a)));
             pump();
             redraw();
+            #[cfg(debug_assertions)]
+            snapshot_if_asked();
             let owner = with(|w| w.owner);
             if let Some(o) = owner {
                 // The app's pending close, waiting for the last change.
@@ -1283,6 +1299,84 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// A debug build's snapshot, for review without a screen
+// ---------------------------------------------------------------------------
+
+/// `--settings-snapshot PATH [--dark|--light]`: once the window has read the
+/// keyboard, its content, whole, as a PNG at 1.5x; then the app quits.
+#[cfg(debug_assertions)]
+static SNAPSHOT: Mutex<Option<(std::path::PathBuf, Option<bool>)>> = Mutex::new(None);
+
+#[cfg(debug_assertions)]
+pub fn snapshot_when_read(path: std::path::PathBuf, dark: Option<bool>) {
+    *SNAPSHOT.lock().unwrap() = Some((path, dark));
+}
+
+#[cfg(debug_assertions)]
+fn snapshot_if_asked() {
+    if model(|m| matches!(m.state(), State::Loading)) {
+        return;
+    }
+    let Some((path, dark)) = SNAPSHOT.lock().unwrap().take() else { return };
+    let r = render_png(&path, dark.unwrap_or_else(ui::system_dark));
+    crate::log::line(&format!("settings snapshot {}: {r:?}", path.display()));
+    unsafe { PostQuitMessage(0) };
+}
+
+#[cfg(debug_assertions)]
+fn render_png(path: &std::path::Path, dark: bool) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::GENERIC_WRITE;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+        WICBitmapCacheOnLoad, WICBitmapEncoderNoCache,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    let Some((d2d, dw)) = with(|w| (w.d2d.clone(), w.dw.clone())) else { return Ok(()) };
+    let fmt = make_formats(&dw)?;
+    let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+    let scale = 1.5f32;
+    let props = D2D1_RENDER_TARGET_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0 * scale,
+        dpiY: 96.0 * scale,
+        ..Default::default()
+    };
+    let draw = |w: u32, h: u32, vh: f32| -> windows::core::Result<(windows::Win32::Graphics::Imaging::IWICBitmap, f32)> {
+        let bmp = unsafe { wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)? };
+        let rt = unsafe { d2d.CreateWicBitmapRenderTarget(&bmp, &props)? };
+        let p = Painter { rt: &rt, dw: &dw, fmt: &fmt, pal: ui::palette(dark, ui::accent(dark)), hover: None, dark };
+        unsafe {
+            rt.BeginDraw();
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt.Clear(Some(&p.pal.bg.d2d()));
+        }
+        let h = draw_content(&p, None, START_W, vh, &mut Vec::new())?;
+        unsafe { rt.EndDraw(None, None)? };
+        Ok((bmp, h))
+    };
+    // Measured first, then drawn whole.
+    let (_, h) = draw(8, 8, START_H)?;
+    let vh = h.max(MIN_H);
+    let (bmp, _) = draw((START_W * scale).ceil() as u32, (vh * scale).ceil() as u32, vh)?;
+    let stream = unsafe { wic.CreateStream()? };
+    let wpath = wz(&path.to_string_lossy());
+    unsafe { stream.InitializeFromFilename(PCWSTR(wpath.as_ptr()), GENERIC_WRITE.0)? };
+    let enc = unsafe { wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())? };
+    unsafe { enc.Initialize(&stream, WICBitmapEncoderNoCache)? };
+    let mut frame = None;
+    unsafe { enc.CreateNewFrame(&mut frame, std::ptr::null_mut())? };
+    let frame = frame.ok_or_else(windows::core::Error::empty)?;
+    unsafe {
+        frame.Initialize(None)?;
+        frame.WriteSource(&bmp, std::ptr::null())?;
+        frame.Commit()?;
+        enc.Commit()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

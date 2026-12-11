@@ -181,6 +181,27 @@ fn window() {
     if std::env::args().any(|a| a == "--fw-open") {
         app::on_hit(hwnd, ui::Hit::Firmware);
     }
+    // And the keyboard's settings window, on the running agent.
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|a| a == "--settings-open") {
+        app::on_hit(hwnd, ui::Hit::Settings);
+    }
+    // Its content as a PNG once it has read the keyboard, then quit:
+    // `--settings-snapshot PATH [--dark|--light]`, for review without a screen.
+    #[cfg(debug_assertions)]
+    if let Some(i) = std::env::args().position(|a| a == "--settings-snapshot") {
+        if let Some(path) = std::env::args().nth(i + 1) {
+            let dark = if std::env::args().any(|a| a == "--dark") {
+                Some(true)
+            } else if std::env::args().any(|a| a == "--light") {
+                Some(false)
+            } else {
+                None
+            };
+            ak820_agent_app::settings_window::snapshot_when_read(path.into(), dark);
+            app::on_hit(hwnd, ui::Hit::Settings);
+        }
+    }
     ui::run();
 }
 
