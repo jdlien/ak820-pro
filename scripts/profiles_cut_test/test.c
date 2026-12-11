@@ -167,6 +167,7 @@ uint8_t env_orient(void) { return orient; }
 bool    env_flipped(void) { return orient == ENV_ORIENT_FLIPPED; }
 void    env_orient_set(uint8_t o) { if (o <= ENV_ORIENT_FLIPPED && orient != o) { kb_dirty = true; orient = o; } }
 void    env_set_shown(uint8_t field, uint8_t v) { (void)field; (void)v; }
+void    env_prof_done(uint8_t op, uint8_t slot, uint8_t st) { (void)op; (void)slot; (void)st; }
 static const uint8_t fx_mode[3] = {1, 2, 3}, fx_id[3] = {1, 2, 4};
 uint8_t env_effects(void) { return 3; }
 uint8_t env_effect_mode(uint8_t i) { return i < 3 ? fx_mode[i] : 0; }
@@ -420,7 +421,7 @@ static void restore_sweep(void) {
     for (int i = 0; i < n && i < 160; i++) memcpy(r_log[i], steplog[base + i], sizeof r_log[0]);
     uint8_t ls = last_state(), ll = last_lcd();
     hid(7, 0, 0);
-    bool confirmed = rpt[9] == 1u + PROF_SIDE_MAC && (rpt[10] & (uint8_t)~0x18u) == 0x84u;   /* settled on the Mac, the switch there (bits 3-4: subs 9 and 10, 12-10) */
+    bool confirmed = rpt[9] == 1u + PROF_SIDE_MAC && (rpt[10] & (uint8_t)~0x38u) == 0x84u;   /* settled on the Mac, the switch there (bits 3-5: subs 9-11, 12-10) */
     reboot(true); settle_all();
     int rb = look();
     flip(false); settle_all();

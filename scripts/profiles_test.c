@@ -104,6 +104,9 @@ void    menu_font_set(uint8_t f) { fk_font_sets++; env_font_set(f); call("F"); }
 static int     fk_shown;
 static uint8_t fk_shown_field;
 void           env_set_shown(uint8_t field, uint8_t v) { (void)v; fk_shown++; fk_shown_field = field; }
+static int     fk_done;
+static uint8_t fk_done_op, fk_done_slot;
+void           env_prof_done(uint8_t op, uint8_t slot, uint8_t st) { (void)st; fk_done++; fk_done_op = op; fk_done_slot = slot; }
 /* The effects: modes 1, 2, 4 with stable ids 1, 2, 4 (a build with Breathing,
  * id 3, disabled). */
 static const uint8_t fx_mode[3] = {1, 2, 3}, fx_id[3] = {1, 2, 4};
@@ -571,8 +574,8 @@ static void test_hid_live(void) {
     fk_recovering = false;
     int ext = fk_external[ME_DOM_RGB];
     CHECK(hid(6, 0, 0) && rpt[4] == PROF_OK && fk_flushes == 1 && fk_external[ME_DOM_RGB] == ext + 1);
-    /* An unknown sub: unhandled (9 is the setter since 12-10). Dev's 0x40 save and 0x41 delete. */
-    CHECK(!hid(11, 0, 0) && !hid(0x43, 0, 0));
+    /* An unknown sub: unhandled (9-11 are the settings window's since 12-10). Dev's 0x40 save and 0x41 delete. */
+    CHECK(!hid(12, 0, 0) && !hid(0x43, 0, 0));
     CHECK(hid(0x40, 1, 0) && rpt[5] == PROF_OK && prof_active() == 1);
     CHECK(hid(0x41, 1, 0) && rpt[5] == PROF_OK && prof_active() == 0xFF);
     /* P5b: the flush writes the pending active slot too. */
@@ -1339,6 +1342,57 @@ static void test_load(void) {
     prof_test_reset();
 }
 
+/* 12-10, sub 11 (the settings window's P2): a profile's write. */
+static uint8_t wr11(uint8_t op, uint8_t slot, uint8_t seen, const char *name) {
+    memset(rpt, 0, sizeof rpt);
+    rpt[0] = 0x07; rpt[1] = 0x13; rpt[2] = 0x10; rpt[3] = 11;
+    rpt[4] = op; rpt[5] = slot; rpt[6] = seen;
+    if (name) memcpy(&rpt[7], name, strlen(name) < PROF_NAME ? strlen(name) : PROF_NAME);
+    return prof_hid(rpt) ? 1 : 0;
+}
+
+static void test_write(void) {
+    reset();
+    uint8_t r[PROF_REC];
+    char    nm[PROF_NAME + 1];
+    CHECK(hid(7, 0, 0) && (rpt[10] & 32u));
+    /* Save new: the first free slot, active, named in the band, a preview cancelled first. */
+    int ext = fk_external[ME_DOM_RGB];
+    fk_rgb.h = 33;
+    CHECK(wr11(PWR_SAVE, 0xFF, 0, NULL) && rpt[31] == PROF_OK && rpt[30] == 0 && prof_active() == 0);
+    CHECK(fk_done == 1 && fk_done_op == PWR_SAVE && fk_external[ME_DOM_RGB] == ext + 1 && prof_take_changed());
+    CHECK(prof_slot(0, r) && r[PR_HUE] == 33);
+    CHECK(wr11(PWR_SAVE, 0xFF, 0, NULL) && rpt[31] == PROF_OK && rpt[30] == 1);
+    /* Rename, then a save over it keeps the name. */
+    CHECK(wr11(PWR_RENAME, 0, 0, "Desk") && rpt[31] == PROF_OK && fk_done_op == PWR_RENAME);
+    CHECK(prof_slot(0, r) && (prof_name(0, r, nm), strcmp(nm, "Desk") == 0));
+    fk_rgb.h = 44;
+    CHECK(wr11(PWR_SAVE, 0, 0, NULL) && rpt[31] == PROF_OK && prof_slot(0, r) && r[PR_HUE] == 44);
+    CHECK((prof_name(0, r, nm), strcmp(nm, "Desk") == 0));
+    CHECK(wr11(PWR_RENAME, 0, 0, "Bad\x7F") && rpt[31] == PROF_INVALID);   /* outside 0x20-0x7E */
+    CHECK(wr11(PWR_RENAME, 5, 0, "Nope") && rpt[31] == PROF_INVALID);       /* an empty slot */
+    CHECK(wr11(PWR_RENAME, 0, 0, "") && rpt[31] == PROF_OK && prof_slot(0, r) &&
+          (prof_name(0, r, nm), strcmp(nm, "Profile 1") == 0));
+    /* Delete: the side forgets it. */
+    CHECK(wr11(PWR_DELETE, 1, 0, NULL) && rpt[31] == PROF_OK && !prof_slot(1, r) && fk_done_op == PWR_DELETE);
+    /* Seven saved: Save new refused, nothing written. */
+    for (int i = 0; i < 6; i++) CHECK(wr11(PWR_SAVE, 0xFF, 0, NULL) && rpt[31] == PROF_OK);
+    CHECK(prof_free_slot() == 0xFF && wr11(PWR_SAVE, 0xFF, 0, NULL) && rpt[31] == PROF_INVALID);
+    /* The side seen, and busy. */
+    settle();
+    prof_switch(false);
+    ticks(3);
+    CHECK(wr11(PWR_DELETE, 2, 2, NULL) && rpt[31] == PROF_BAD && prof_slot(2, r));   /* on Windows, the host saw the Mac */
+    prof_switch(true);
+    CHECK(wr11(PWR_DELETE, 2, 0, NULL) && rpt[31] == PROF_BUSY && prof_slot(2, r));  /* a flip settling */
+    ticks(3);
+    /* Reset settings: the defaults, the profiles kept. */
+    fk_rgb.h = 99;
+    CHECK(wr11(PWR_RESET, 0, 2, NULL) && rpt[31] == PROF_OK && fk_rgb.h == 36 && prof_slot(0, r) && fk_done_op == PWR_RESET);
+    CHECK(wr11(9, 0, 0, NULL) && rpt[31] == PROF_BAD);
+    prof_test_reset();
+}
+
 /* 12-10, the screen's orientation in PR_BVIEW's bits 5-6: the live record
  * carries it, a restore applies it (a record from before: the build's
  * default), both bits set is invalid; a profile stores it and a load leaves
@@ -1398,6 +1452,7 @@ int main(void) {
     test_set_field();
     test_orientation();
     test_load();
+    test_write();
     if (fails) {
         printf("%d check(s) failed\n", fails);
         return 1;
