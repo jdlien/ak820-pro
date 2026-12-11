@@ -73,6 +73,7 @@ features = [
     "Win32_Globalization",                       # CompareStringOrdinal: final paths compared as NTFS does
     "Win32_System_Registry",                     # Velopack's uninstall entry: the installation-presence fact
     "Wdk_System_Threading",                      # NtQueryInformationProcess: a process's command line, for the clock-entry checks
+    "Win32_System_Pipes",                        # the settings window's pipe (settings_pipe.rs)
     "Win32_System_JobObjects",                   # firmware updates: the task's job, which the flasher must outlive (S1-W)
     "Win32_Devices_Properties",                  # firmware updates: a USB device's location path and arrival time -- opens nothing
     # WinRT, for the media half (phase 1).

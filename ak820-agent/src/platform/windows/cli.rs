@@ -85,6 +85,11 @@ pub fn main() -> ExitCode {
             [profiles] => fw::firmware_import(dir, keymap, lighting, Some(profiles)),
             _ => Err("firmware import DIR KEYMAP.json LIGHTING.json [PROFILES.json]".into()),
         },
+        ["settings", "get"] => settings_ask(r#"{"op":"describe"}"#, false),
+        ["settings", "get", "--json"] => settings_ask(r#"{"op":"describe"}"#, true),
+        ["settings", "set", key, value] => settings_set(key, value),
+        ["settings", "flush"] => settings_ask(r#"{"op":"flush"}"#, false),
+        ["settings", "load", slot] => settings_load(slot),
         ["usb"] => usb(),
         ["status"] => status(),
         ["--version"] | ["version"] => {
@@ -160,6 +165,13 @@ fn usage() {
          \x20   [--drop-macros] [--flasher PATH] [--anyway]  the update end to end, as the agent runs it\n\
          \x20 ak820 firmware status | cancel ID | resume [--flasher PATH] [--anyway]\n\
          \x20 ak820 firmware retry ID [--flasher PATH] [--anyway] | check-feed FEED SIG\n\
+         \n\
+         The keyboard's settings, through the running agent as AK820 Agent's settings window\n\
+         changes them (set and load write the board; firmware from 12-10 on):\n\
+         \x20 ak820 settings get [--json]      each setting as the keyboard's menu shows it\n\
+         \x20 ak820 settings set KEY VALUE     one setting, VALUE its raw byte (get --json shows both)\n\
+         \x20 ak820 settings load SLOT         a saved profile, 1-7 as the menu numbers them\n\
+         \x20 ak820 settings flush             the keyboard's deferred saves, now\n\
          \n\
          Provisioning stays in ak820ctl: it is the only thing that erases flash.\n\
          Setting the clock stays in the daemon: one owner, or the learner is wrong."
@@ -1845,4 +1857,39 @@ fn lockchan_send(artist: &str, title: &str) -> Result<(), String> {
     }
     drop(guard);
     Ok(())
+}
+
+/// `ak820 settings set KEY VALUE`: one setting changed through the running
+/// agent, as the window changes it (VALUE the field's raw byte, as `get
+/// --json` shows it), then the settings as read back.
+fn settings_set(key: &str, value: &str) -> Result<(), String> {
+    let v: u8 = value.parse().map_err(|_| format!("{value:?} isn't a byte, 0-255"))?;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    settings_ask(&serde_json::json!({ "op": "set", "key": key, "value": v, "at": at }).to_string(), false)
+}
+
+/// `ak820 settings load SLOT`: a saved profile (1-7, as the menu numbers them)
+/// loaded through the running agent, as the window's Load.
+fn settings_load(slot: &str) -> Result<(), String> {
+    let n: u8 = slot.parse().ok().filter(|n| (1..=7).contains(n)).ok_or_else(|| format!("{slot:?} isn't a profile, 1-7"))?;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    settings_ask(&serde_json::json!({ "op": "load", "slot": n - 1, "at": at }).to_string(), false)
+}
+
+/// One request to the running agent's settings pipe (beside its status file,
+/// as the Mac's socket), printed as `ak820 settings` prints it on the Mac.
+fn settings_ask(request: &str, json: bool) -> Result<(), String> {
+    let d = crate::settings::ask(&super::fw_plat::state_dir().join("settings.sock"), request)?;
+    if d["ok"] == true && d.get("sections").is_none() {
+        println!("done");
+        return Ok(());
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&d).map_err(|e| e.to_string())?);
+    } else {
+        for l in crate::settings::lines(&d) {
+            println!("{l}");
+        }
+    }
+    if d["ok"] == true { Ok(()) } else { Err("not done".into()) }
 }

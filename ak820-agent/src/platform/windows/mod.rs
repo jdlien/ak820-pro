@@ -20,6 +20,7 @@ pub mod lock_lights;
 pub mod path;
 pub mod process;
 pub mod radio_lock;
+pub mod settings_pipe;
 pub mod smtc;
 pub mod task;
 pub mod usb_tree;

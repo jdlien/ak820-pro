@@ -268,6 +268,29 @@ pub fn user_sid() -> Result<String, String> {
     sid_string(current_user_sid()?.sid())
 }
 
+/// Is the kernel object behind `h` owned by the current user? The handle
+/// needs `READ_CONTROL`. A named pipe's client asks before it writes: only
+/// this user's own processes (or an administrator's) can make a pipe this
+/// user owns, so a name another account made first is never told anything
+/// (the settings pipe).
+pub fn owned_by_current_user(h: HANDLE) -> Result<bool, String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    let me = current_user_sid()?;
+    let mut owner = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let r = unsafe {
+        GetSecurityInfo(h, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, Some(&mut owner), None, None, None, Some(&mut sd))
+    };
+    if r != ERROR_SUCCESS {
+        return Err(format!("its owner: {}", windows::core::Error::from_hresult(r.to_hresult())));
+    }
+    let same = !owner.is_invalid() && unsafe { EqualSid(owner, me.sid()) }.is_ok();
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    Ok(same)
+}
+
 /// Security attributes for a per-user named object: a protected DACL
 /// granting this user and SYSTEM, no one else (the plan's "Identity": the
 /// lifecycle mutex and the managed daemon's stop event).

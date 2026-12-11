@@ -780,8 +780,30 @@ const SERVE_MAX: usize = 4;
 /// How long the socket's thread waits for the loop's answer: the loop serves
 /// requests at its next pass, which a request wakes; a clock transaction in
 /// progress is the longest it waits.
-#[cfg(unix)]
 const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One connection's requests, a line each, queued for the loop and each
+/// answered within [`ANSWER_WITHIN`], until the client closes: the pipe's
+/// (Windows), as the socket's thread does it.
+#[cfg(windows)]
+fn converse(read: impl std::io::Read, mut write: impl std::io::Write, qt: &std::sync::mpsc::Sender<Pending>, wt: &std::sync::mpsc::Sender<()>) {
+    use std::io::BufRead;
+    for line in std::io::BufReader::new(read).lines() {
+        let Ok(line) = line else { return };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (rt, rr) = std::sync::mpsc::channel();
+        if qt.send(Pending { request: parse(&line), reply: rt }).is_err() {
+            return;
+        }
+        let _ = wt.send(());
+        let answer = rr.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| refusal("the agent didn't answer in time", true));
+        if writeln!(write, "{answer}").and_then(|_| write.flush()).is_err() {
+            return;
+        }
+    }
+}
 
 impl Server {
     /// A server that never hears anything (no socket, or one that couldn't be
@@ -845,9 +867,16 @@ impl Server {
         Ok(Server { queue, wake, _keep: None, backlog: Default::default() })
     }
 
-    #[cfg(not(unix))]
-    pub fn start(_path: &std::path::Path) -> Result<Server, String> {
-        Ok(Server::none())
+    /// Windows: a named pipe standing for the socket at `path`, per user and
+    /// status folder, owned by the user and open to the user alone
+    /// (`platform/windows/settings_pipe.rs`). A name already taken (another
+    /// agent, or another account first) is refused.
+    #[cfg(windows)]
+    pub fn start(path: &std::path::Path) -> Result<Server, String> {
+        let (qt, queue) = std::sync::mpsc::channel::<Pending>();
+        let (wt, wake) = std::sync::mpsc::channel::<()>();
+        crate::platform::windows::settings_pipe::listen(path, std::sync::Arc::new(move |conn: std::fs::File| converse(&conn, &conn, &qt, &wt)))?;
+        Ok(Server { queue, wake, _keep: None, backlog: Default::default() })
     }
 
     /// The requests waiting, up to [`SERVE_MAX`], each answered by `answer`
@@ -890,6 +919,17 @@ pub fn ask(path: &std::path::Path, request: &str) -> Result<Value, String> {
     writeln!(s, "{request}").map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).map_err(|e| e.to_string())?;
+    serde_json::from_str(&line).map_err(|e| format!("the agent's answer: {e}"))
+}
+
+/// The same over the agent's pipe (Windows): `path` names the socket it
+/// stands for, beside the status file. Checked as the agent's own (its
+/// owner this user) before anything is written.
+#[cfg(windows)]
+pub fn ask(path: &std::path::Path, request: &str) -> Result<Value, String> {
+    let deadline = std::time::Instant::now() + ANSWER_WITHIN + std::time::Duration::from_secs(2);
+    let mut c = crate::platform::windows::settings_pipe::connect(path, std::time::Duration::from_secs(2))?;
+    let line = c.exchange(request, deadline)?;
     serde_json::from_str(&line).map_err(|e| format!("the agent's answer: {e}"))
 }
 
@@ -1072,6 +1112,43 @@ mod tests {
         std::fs::write(&plain, "x").unwrap();
         assert!(Server::start(&plain).is_err());
         assert_eq!(std::fs::read_to_string(&plain).unwrap(), "x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows: the pipe as the socket, its name the agent's alone, and a
+    /// client answered on each connection, one after another.
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_queues_wakes_and_answers() {
+        let dir = std::env::temp_dir().join(format!("ak820-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.sock");
+        // Nobody serving: said plainly.
+        let e = ask(&path, r#"{"op":"describe"}"#).unwrap_err();
+        assert!(e.contains("isn't answering"), "{e}");
+        let server = Server::start(&path).unwrap();
+        // The name is this agent's: a second start is refused.
+        assert!(Server::start(&path).is_err());
+        for round in 0..3 {
+            let client = std::thread::spawn({
+                let path = path.clone();
+                move || ask(&path, r#"{"op":"describe"}"#)
+            });
+            let t = std::time::Instant::now();
+            server.wait(std::time::Duration::from_secs(5));
+            assert!(t.elapsed() < std::time::Duration::from_secs(4), "woken, not timed out (round {round})");
+            let mut seen = 0;
+            server.serve(|r| {
+                seen += 1;
+                assert_eq!(r, &Ok(Request::Describe { look: false }));
+                describe(&white(), Caps::default())
+            });
+            assert_eq!(seen, 1);
+            let v = client.join().unwrap().unwrap();
+            assert_eq!(v["ok"], true);
+            assert_eq!(v["sections"][0]["title"], "Lighting");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
